@@ -84,12 +84,22 @@ fn failure_reason(error: &commutator_rpc::RpcError) -> &'static str {
 pub(crate) fn pull_request_link(url: &str) -> Option<String> {
     let url = url::Url::parse(url).ok()?;
     if url.scheme() != "https"
-        || url.host_str() != Some("github.com")
         || url.port().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
     {
         return None;
+    }
+    // A GitLab merge request, on any host: `group/sub/project/-/merge_requests/N`.
+    if url.host_str() != Some("github.com") {
+        let (project, rest) = url.path().trim_matches('/').split_once("/-/merge_requests/")?;
+        let number = rest.split('/').next()?.parse::<u64>().ok().filter(|n| *n > 0)?;
+        let valid = project.split('/').count() >= 2
+            && project.split('/').all(|part| {
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            });
+        let host = url.host_str()?;
+        return valid.then(|| format!("https://{host}/{project}/-/merge_requests/{number}"));
     }
     let mut segments = url.path_segments()?;
     let (owner, repository) = (segments.next()?, segments.next()?);
@@ -117,10 +127,9 @@ pub fn open(url: &str, window: &mut Window, cx: &mut App) {
 }
 
 pub fn open_on_device(url: &str, device: Option<String>, window: &mut Window, cx: &mut App) {
-    // The native view reads github.com through `gh`; pull requests on other
-    // hosts open in the browser.
-    let on_github = url::Url::parse(url).is_ok_and(|url| url.host_str() == Some("github.com"));
-    if !on_github
+    // The native view reads GitHub through `gh` and GitLab through `glab`.
+    let native = pull_request_link(url).is_some();
+    if !native
         || settings::current(cx).pull_request_destination == PullRequestDestination::External
     {
         cx.open_url(url);
@@ -628,9 +637,10 @@ impl PullRequestDetailPage {
         page
     }
 
-    /// The pull request's number and title, from the details or else the
-    /// board's preview row.
-    pub(crate) fn identity(&self) -> (Option<u64>, String) {
+    /// The pull request's number (`#12`, GitLab's `!12`) and title, from the
+    /// details or else the board's preview row.
+    pub(crate) fn identity(&self) -> (Option<String>, String) {
+        let sigil = if handoff::is_gitlab(&self.url) { "!" } else { "#" };
         self.detail
             .as_ref()
             .map(|detail| (detail.number, detail.title.clone()))
@@ -641,7 +651,7 @@ impl PullRequestDetailPage {
             })
             .map_or_else(
                 || (None, "Pull request".to_owned()),
-                |(number, title)| (Some(number), title),
+                |(number, title)| (Some(format!("{sigil}{number}")), title),
             )
     }
 
@@ -1075,7 +1085,7 @@ impl PullRequestDetailPage {
         let (detail, preview) = (self.detail.clone(), self.preview.clone());
         let (detail, preview) = (detail.as_ref(), preview.as_ref());
         let (number, title) = self.identity();
-        let number = number.map(|n| format!("#{n}")).unwrap_or_default();
+        let number = number.unwrap_or_default();
         let url = detail.map_or(self.url.clone(), |d| d.url.clone());
         let repo = handoff::repository(&url);
         let state = detail.map(|d| d.state.to_ascii_uppercase());
@@ -3847,9 +3857,14 @@ mod tests {
                 "{link}"
             );
         }
+        assert_eq!(
+            pull_request_link("https://ci.example.net/a/b/c/-/merge_requests/7/diffs").as_deref(),
+            Some("https://ci.example.net/a/b/c/-/merge_requests/7")
+        );
         for link in [
             "http://github.com/a/b/pull/12",
             "https://gitlab.com/a/b/pull/12",
+            "https://gitlab.com/b/-/merge_requests/7",
             "https://github.com/a/b/issues/12",
             "https://github.com/a/b/pull/0",
             "https://github.com/a/b/pull/x",

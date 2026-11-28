@@ -98,7 +98,7 @@ impl Shell {
         let page = self.chat_pull_requests.get(&id)?.page.read(cx);
         let (number, title) = page.identity();
         let detail = match number {
-            Some(number) => format!("#{number} {title}"),
+            Some(number) => format!("{number} {title}"),
             None => title.clone(),
         };
         Some((title.into(), detail.into()))

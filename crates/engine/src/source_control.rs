@@ -471,6 +471,20 @@ impl GitHubCli {
         head: Option<&str>,
         base: Option<&str>,
     ) -> Result<serde_json::Value, ChangeRequestError> {
+        if let Some((project, iid)) = gitlab::merge_request_url(url) {
+            // ponytail: GitLab reads the latest revision; head/base pins are GitHub's.
+            let key = format!("{diff}:{}::", gitlab_url(&project, iid));
+            let github = self.clone();
+            return self
+                .cached_pr_request(key, refresh, async move {
+                    if diff {
+                        github.gitlab_diff(&project, iid).await
+                    } else {
+                        github.gitlab_detail(&project, iid).await
+                    }
+                })
+                .await;
+        }
         let url = validated_pull_request_url(url)?;
         for oid in [head, base].into_iter().flatten() {
             if !commutator_proto::change_request_assessment::valid_head_oid(oid) {
@@ -503,10 +517,16 @@ impl GitHubCli {
         url: &str,
         body: &str,
     ) -> Result<commutator_proto::ChangeRequestComment, ChangeRequestError> {
-        let url = validated_pull_request_url(url)?;
         if body.trim().is_empty() || body.len() > 60_000 {
             return Err(ChangeRequestError::Decode);
         }
+        if let Some((project, iid)) = gitlab::merge_request_url(url) {
+            let url = gitlab_url(&project, iid);
+            let comment = self.gitlab_comment(&project, iid, &url, body).await;
+            self.evict_detail(&url).await;
+            return comment;
+        }
+        let url = validated_pull_request_url(url)?;
         let parsed = reqwest::Url::parse(&url).map_err(|_| ChangeRequestError::Decode)?;
         let parts: Vec<_> = parsed.path().trim_matches('/').split('/').collect();
         let endpoint = format!(
@@ -552,6 +572,11 @@ impl GitHubCli {
     /// Explicit user action only; never retried. A refusal comes back as
     /// `gh`'s own first line, which says why (conflicts, a branch rule).
     pub async fn act(&self, url: &str, action: &ChangeRequestAction) -> Result<(), ActError> {
+        if let Some((project, iid)) = gitlab::merge_request_url(url) {
+            let done = self.gitlab_act(&project, iid, action).await;
+            self.evict_detail(&gitlab_url(&project, iid)).await;
+            return done;
+        }
         let url = validated_pull_request_url(url).map_err(ActError::Request)?;
         let args: Vec<String> = match action {
             ChangeRequestAction::Approve => vec!["pr".into(), "review".into(), url.clone(), "--approve".into()],
@@ -604,10 +629,22 @@ impl GitHubCli {
         line: &ReviewLine,
         body: &str,
     ) -> Result<commutator_proto::ChangeRequestComment, ChangeRequestError> {
-        let url = validated_pull_request_url(url)?;
         if !line.valid() || !valid_comment_body(body) {
             return Err(ChangeRequestError::Decode);
         }
+        if let Some((project, iid)) = gitlab::merge_request_url(url) {
+            let url = gitlab_url(&project, iid);
+            // A GitLab position names the diff's base too.
+            let detail = self.detail_request(&url, false, false, None, None).await?;
+            let base = detail["baseRefOid"].as_str().unwrap_or_default().to_owned();
+            if !commutator_proto::change_request_assessment::valid_head_oid(&base) {
+                return Err(ChangeRequestError::Decode);
+            }
+            let comment = self.gitlab_line_comment(&project, iid, &url, line, body, &base).await;
+            self.evict_detail(&url).await;
+            return comment;
+        }
+        let url = validated_pull_request_url(url)?;
         let parsed = reqwest::Url::parse(&url).map_err(|_| ChangeRequestError::Decode)?;
         let parts: Vec<_> = parsed.path().trim_matches('/').split('/').collect();
         let endpoint = format!("repos/{}/{}/pulls/{}/comments", parts[0], parts[1], parts[3]);
@@ -649,10 +686,16 @@ impl GitHubCli {
         thread: &str,
         body: &str,
     ) -> Result<commutator_proto::ChangeRequestComment, ChangeRequestError> {
-        let url = validated_pull_request_url(url)?;
         if !valid_node_id(thread) || !valid_comment_body(body) {
             return Err(ChangeRequestError::Decode);
         }
+        if let Some((project, iid)) = gitlab::merge_request_url(url) {
+            let url = gitlab_url(&project, iid);
+            let comment = self.gitlab_reply(&project, iid, &url, thread, body).await;
+            self.evict_detail(&url).await;
+            return comment;
+        }
+        let url = validated_pull_request_url(url)?;
         let value = self
             .graphql_write(
                 "mutation($thread:ID!,$body:String!) { addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread,body:$body}) { comment { id url body createdAt author { login } } } }",
@@ -677,10 +720,16 @@ impl GitHubCli {
     /// `resolveReviewThread` / `unresolveReviewThread`): whether it's
     /// resolved now.
     pub async fn set_thread_resolved(&self, url: &str, thread: &str, resolved: bool) -> Result<bool, ChangeRequestError> {
-        let url = validated_pull_request_url(url)?;
         if !valid_node_id(thread) {
             return Err(ChangeRequestError::Decode);
         }
+        if let Some((project, iid)) = gitlab::merge_request_url(url) {
+            let url = gitlab_url(&project, iid);
+            let now = self.gitlab_resolve(&project, iid, thread, resolved).await;
+            self.evict_detail(&url).await;
+            return now;
+        }
+        let url = validated_pull_request_url(url)?;
         let mutation = if resolved { "resolveReviewThread" } else { "unresolveReviewThread" };
         let value = self
             .graphql_write(
@@ -2305,6 +2354,11 @@ fn rest_comment(value: &serde_json::Value) -> Result<commutator_proto::ChangeReq
         created_at: value["created_at"].as_str().unwrap_or_default().into(),
         ..Default::default()
     })
+}
+
+/// A merge request's canonical page, the key its reads are cached under.
+fn gitlab_url(project: &gitlab::GitLabProject, iid: u64) -> String {
+    format!("https://{}/{}/-/merge_requests/{iid}", project.host, project.path)
 }
 
 fn validated_pull_request_url(raw: &str) -> Result<String, ChangeRequestError> {

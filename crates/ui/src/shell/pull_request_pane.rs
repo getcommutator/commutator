@@ -730,7 +730,7 @@ impl Shell {
         for (ix, (number, title, loading)) in rows.into_iter().enumerate() {
             let is_active = active == Some(ix);
             let label: SharedString = match number {
-                Some(number) => format!("#{number} {title}"),
+                Some(number) => format!("{number} {title}"),
                 None => title.clone(),
             }
             .into();
