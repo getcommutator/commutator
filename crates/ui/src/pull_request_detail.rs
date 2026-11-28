@@ -397,6 +397,9 @@ struct CodeReview {
     tree_scroll: gpui::ScrollHandle,
     /// The file last ticked or unticked, which a shift-click extends from.
     last_viewed: Option<usize>,
+    /// The floating scrollbars of the review stream and the file tree.
+    stream_bar: crate::popover::MenuScrollbarState,
+    tree_bar: crate::popover::MenuScrollbarState,
 }
 
 impl Default for CodeReview {
@@ -411,6 +414,8 @@ impl Default for CodeReview {
             jumped: None,
             tree_scroll: gpui::ScrollHandle::new(),
             last_viewed: None,
+            stream_bar: Default::default(),
+            tree_bar: Default::default(),
         }
     }
 }

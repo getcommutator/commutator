@@ -700,12 +700,22 @@ impl PullRequestDetailPage {
     }
 
     fn file_tree(
-        &self,
+        &mut self,
         active: Option<usize>,
         wide: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let tree_rail = crate::popover::rail_for(
+            self,
+            crate::popover::RailAccess {
+                bar: |page: &mut Self| &mut page.review.tree_bar,
+                scroll: |page: &Self| page.review.tree_scroll.clone(),
+            },
+            "pr-tree-scrollbar",
+            theme,
+            cx,
+        );
         let entries = tree(&self.parsed_diff().files, &self.file_query);
         let mut list = div()
             .id("pr-file-list")
@@ -862,21 +872,42 @@ impl PullRequestDetailPage {
                     .child(div().flex_1().min_w_0().child(self.file_search.clone())),
             )
             .child(
-                div().flex_1().min_h_0().relative().child(
-                    crate::edge_fade::edge_faded(16.0, true, true, list)
-                        .fade_overflow_y(&self.review.tree_scroll),
-                ),
+                div()
+                    .id("pr-tree-frame")
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .on_hover(cx.listener(|page, hovered: &bool, _, cx| {
+                        if page.review.tree_bar.set_list_hovered(*hovered) {
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        crate::edge_fade::edge_faded(16.0, true, true, list)
+                            .fade_overflow_y(&self.review.tree_scroll),
+                    )
+                    .children(tree_rail),
             )
             .into_any_element()
     }
 
     pub(super) fn code_workspace(
-        &self,
+        &mut self,
         theme: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let _ = window;
+        let stream_rail = crate::popover::list_rail_for(
+            self,
+            crate::popover::ListRailAccess {
+                bar: |page: &mut Self| &mut page.review.stream_bar,
+                list: |page: &Self| page.review.list.clone(),
+            },
+            "pr-code-scrollbar",
+            theme,
+            cx,
+        );
         let wide = self.code_pane_width.is_some_and(|width| width >= WIDE_MIN);
         let loading = self.diff.is_none();
         let active = self.active_file();
@@ -1016,6 +1047,12 @@ impl PullRequestDetailPage {
                     .with_sizing_behavior(gpui::ListSizingBehavior::Auto),
                 )
                 .children(self.sticky_header(theme, cx))
+                .children(stream_rail)
+                .on_hover(cx.listener(|page, hovered: &bool, _, cx| {
+                    if page.review.stream_bar.set_list_hovered(*hovered) {
+                        cx.notify();
+                    }
+                }))
             }
         });
         let editor = div()

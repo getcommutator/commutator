@@ -495,6 +495,8 @@ pub struct PullRequestsPage {
     bar_width: Option<f32>,
     /// The Project submenu's artwork, as the sidebar draws it.
     project_icons: crate::shell::project_icon::ProjectIcons,
+    /// The list's floating scrollbar.
+    list_bar: popover::MenuScrollbarState,
     /// The filter whose submenu shows beside the Filters card.
     opened: Option<FilterKey>,
     /// The Author and Labels submenus' search.
@@ -543,6 +545,12 @@ impl PullRequestsPage {
             }),
         ];
         let picks = crate::settings::current(cx).pull_request_picks;
+        // The list has no scroll handle: its rail repaints on the scroll handler.
+        let rows = ListState::new(0, gpui::ListAlignment::Top, px(600.0));
+        let page = cx.weak_entity();
+        rows.set_scroll_handler(move |_, _, cx| {
+            let _ = page.update(cx, |_, cx| cx.notify());
+        });
         Self {
             state,
             picks,
@@ -559,13 +567,14 @@ impl PullRequestsPage {
             query: String::new(),
             shown: Vec::new(),
             lines: Vec::new(),
-            list: ListState::new(0, gpui::ListAlignment::Top, px(600.0)),
+            list: rows,
             selected_url: None,
             sort_menu: popover::Popup::default(),
             filter_menu: popover::Popup::default(),
             quick_menu: popover::Popup::default(),
             bar_width: None,
             project_icons: Default::default(),
+            list_bar: Default::default(),
             opened: None,
             sub_search,
             sub_query: String::new(),
@@ -2101,9 +2110,30 @@ impl Render for PullRequestsPage {
                     theme.text_muted,
                 ))
                 .into_any_element(),
-            None => list(self.list.clone(), cx.processor(Self::render_line))
-                .size_full()
-                .into_any_element(),
+            None => {
+                let rail = popover::list_rail_for(
+                    self,
+                    popover::ListRailAccess {
+                        bar: |page: &mut Self| &mut page.list_bar,
+                        list: |page: &Self| page.list.clone(),
+                    },
+                    "pr-board-scrollbar",
+                    &theme,
+                    cx,
+                );
+                div()
+                    .id("pr-board-list")
+                    .relative()
+                    .size_full()
+                    .on_hover(cx.listener(|page, hovered: &bool, _, cx| {
+                        if page.list_bar.set_list_hovered(*hovered) {
+                            cx.notify();
+                        }
+                    }))
+                    .child(list(self.list.clone(), cx.processor(Self::render_line)).size_full())
+                    .children(rail)
+                    .into_any_element()
+            }
         };
         let _ = window;
         div()
