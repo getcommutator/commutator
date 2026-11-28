@@ -9162,8 +9162,8 @@ impl Composer {
                         cwd,
                         sandbox: SandboxLevel::WorkspaceWrite,
                         auto_approve: false,
-                        access: Default::default(),
-                        plan: false,
+                        access: resolved.access,
+                        plan: resolved.plan,
                         code_mode: false,
                         resume: None,
                         attachments: attachment_paths,
@@ -10792,6 +10792,21 @@ impl Render for Composer {
                 self.pickers
                     .update(cx, |pickers, cx| pickers.render_footer(cx))
             });
+            // The access chip leads whichever row is showing more (rendered
+            // once: its popover mounts on it). Side chats keep their parent's.
+            let access_in_draft = new_thread_chrome_opacity >= session_chrome_opacity;
+            let access = (!self.side_chat
+                && new_thread_chrome_opacity.max(session_chrome_opacity) > 0.0)
+                .then(|| {
+                    self.pickers
+                        .update(cx, |pickers, cx| pickers.render_access_selector(cx))
+                })
+                .flatten();
+            let (draft_access, session_access) = if access_in_draft {
+                (access, None)
+            } else {
+                (None, access)
+            };
             if (session_chrome_opacity > 0.0 || new_thread_chrome_opacity > 0.0)
                 && !self.side_chat
             {
@@ -10825,6 +10840,8 @@ impl Render for Composer {
                                 .flex()
                                 .items_center()
                                 .opacity(new_thread_chrome_opacity)
+                                .gap(px(4.0))
+                                .children(draft_access)
                                 .children(new_thread_git_selectors)
                                 .child(div().flex_1())
                                 .child(
@@ -10845,6 +10862,9 @@ impl Render for Composer {
                                 .flex()
                                 .items_center()
                                 .opacity(session_chrome_opacity)
+                                .children(session_access.map(|access| {
+                                    div().flex_none().pl(px(10.0)).child(access)
+                                }))
                                 .child(div().flex_1().min_w_0().children(footer.flatten()))
                                 .child(
                                     // The footer row's own 4px gap: the PR badge

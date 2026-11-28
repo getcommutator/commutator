@@ -174,6 +174,13 @@ icon_assets![
     (CHECKLIST, "checklist"),
     (WIDGET, "widget"),
     (MAGIC_STICK_3, "magic-stick-3"),
+    // The composer's access modes (Zeron's Solar picks): a raised hand
+    // (supervised), the wand above (auto-accept edits), a shield (the
+    // agent's own reviewer), an open padlock (full access); plan mode's map.
+    (HAND_SHAKE, "hand-shake"),
+    (SHIELD_CHECK, "shield-check"),
+    (LOCK_KEYHOLE_UNLOCKED, "lock-keyhole-unlocked"),
+    (MAP_ARROW_RIGHT, "map-arrow-right"),
     (WIFI_OFF, "wifi-off"),
     (CLOSE_CIRCLE, "close-circle"),
     // Hand-drawn info glyph in the Solar Linear style (like the terminal/
@@ -436,6 +443,11 @@ mod tests {
             GIT_BRANCH,
             CLOSE_CIRCLE,
             FOLDER_TREE,
+            HAND_SHAKE,
+            MAGIC_STICK_3,
+            SHIELD_CHECK,
+            LOCK_KEYHOLE_UNLOCKED,
+            MAP_ARROW_RIGHT,
         ] {
             let bytes = Assets.load(path).unwrap().unwrap();
             let image = renderer.render_single_frame(&bytes, 1.0).unwrap();
