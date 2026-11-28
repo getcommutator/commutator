@@ -493,6 +493,8 @@ pub struct PullRequestsPage {
     /// The bar's width at the last layout, which decides how many filters
     /// sit on it.
     bar_width: Option<f32>,
+    /// The Project submenu's artwork, as the sidebar draws it.
+    project_icons: crate::shell::project_icon::ProjectIcons,
     /// The filter whose submenu shows beside the Filters card.
     opened: Option<FilterKey>,
     /// The Author and Labels submenus' search.
@@ -563,6 +565,7 @@ impl PullRequestsPage {
             filter_menu: popover::Popup::default(),
             quick_menu: popover::Popup::default(),
             bar_width: None,
+            project_icons: Default::default(),
             opened: None,
             sub_search,
             sub_query: String::new(),
@@ -1114,7 +1117,7 @@ fn menu_item(
     let hover = theme.element_hover;
     div()
         .id(gpui::ElementId::Name(id))
-        .h(px(28.0))
+        .h(px(popover::PICKER_ROW_HEIGHT))
         .px(px(8.0))
         .flex()
         .items_center()
@@ -1534,6 +1537,32 @@ impl PullRequestsPage {
                     }
                 }
                 repos.sort();
+                // The project a repository belongs to: named so on GitHub, or
+                // (GitLab) a checkout named for it on the device that listed it.
+                // ponytail: GitLab matches by folder name; key by remote if two clash.
+                let state = self.state.read(cx);
+                let spaces: HashMap<String, commutator_proto::Space> = repos
+                    .iter()
+                    .filter_map(|repo| {
+                        let device = self
+                            .rows
+                            .iter()
+                            .find(|row| row.item.repository.eq_ignore_ascii_case(repo))
+                            .map(|row| row.device.clone());
+                        let name = repo.rsplit('/').next().unwrap_or(repo);
+                        state
+                            .spaces
+                            .iter()
+                            .find(|space| space.github_repo.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(repo)))
+                            .or_else(|| {
+                                state.spaces.iter().find(|space| {
+                                    Some(&space.device_id) == device.as_ref()
+                                        && space.path.rsplit('/').next().is_some_and(|dir| dir.eq_ignore_ascii_case(name))
+                                })
+                            })
+                            .map(|space| (repo.clone(), space.clone()))
+                    })
+                    .collect();
                 std::iter::once(String::new())
                     .chain(repos)
                     .map(|repo| {
@@ -1548,9 +1577,19 @@ impl PullRequestsPage {
                             icons::LUCIDE_FOLDER_GIT_2
                         };
                         let on = self.picks.project == repo;
+                        let icon = match spaces.get(&repo) {
+                            Some(space) => Some(
+                                div()
+                                    .size(px(16.0))
+                                    .flex_none()
+                                    .child(self.project_icons.render(&self.state, Some(space), None, false, cx))
+                                    .into_any_element(),
+                            ),
+                            None => lead(glyph, theme),
+                        };
                         menu_item(
                             format!("pr-sub-project-{repo}"),
-                            lead(glyph, theme),
+                            icon,
                             label,
                             None,
                             on,
@@ -1646,7 +1685,7 @@ impl PullRequestsPage {
                         self.picks.labels.contains(&name)
                     };
                     let face = authors
-                        .then(|| avatar(avatars.get(&name).cloned().flatten(), &name, 18.0, theme));
+                        .then(|| avatar(avatars.get(&name).cloned().flatten(), &name, 20.0, theme));
                     let item = menu_item(
                         format!("pr-sub-{key:?}-{name}"),
                         face,
