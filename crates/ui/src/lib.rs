@@ -59,6 +59,7 @@ pub mod project_actions;
 pub mod pull_request_detail;
 mod pull_request_media;
 mod pull_request_skeleton;
+mod pull_request_viewed;
 #[cfg(test)]
 mod pull_request_test_support;
 pub mod pull_requests;

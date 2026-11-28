@@ -532,6 +532,11 @@ impl SettingsStore {
     }
 }
 
+/// Where this profile keeps its files, once [`init`] has run.
+pub(crate) fn data_dir(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<SettingsStore>().map(|store| store.data_dir.clone())
+}
+
 pub fn init(settings: UiSettings, data_dir: impl Into<PathBuf>, cx: &mut App) {
     let data_dir = data_dir.into();
     crate::browser::extensions::set_data_dir(&data_dir);

@@ -256,6 +256,8 @@ struct ParsedDiff {
     /// Widest code line, in display columns, across the whole patch.
     columns: usize,
     gutter: f32,
+    /// Per-file hash of its diff, which a Viewed mark is held against.
+    hashes: Vec<u64>,
 }
 
 impl ParsedDiff {
@@ -282,7 +284,23 @@ impl ParsedDiff {
             .map(|row| crate::changes::visual_columns(&row.text))
             .max()
             .unwrap_or(0);
+        let hashes = files
+            .iter()
+            .enumerate()
+            .map(|(file, (_, start))| {
+                let end = files.get(file + 1).map_or(rows.len(), |(_, end)| *end);
+                crate::pull_request_viewed::hash(rows[*start..end].iter().flat_map(|row| {
+                    let kind = match row.kind {
+                        LineKind::Add => "+",
+                        LineKind::Del => "-",
+                        _ => " ",
+                    };
+                    [kind, &*row.text]
+                }))
+            })
+            .collect();
         Arc::new(Self {
+            hashes,
             pairs: code::split_files(&rows, &files),
             gutter: code::code_gutter(&rows),
             patch,
@@ -377,6 +395,8 @@ struct CodeReview {
     /// the last files can be too short to reach the top of the viewport.
     jumped: Option<usize>,
     tree_scroll: gpui::ScrollHandle,
+    /// The file last ticked or unticked, which a shift-click extends from.
+    last_viewed: Option<usize>,
 }
 
 impl Default for CodeReview {
@@ -390,6 +410,7 @@ impl Default for CodeReview {
             collapsed: Default::default(),
             jumped: None,
             tree_scroll: gpui::ScrollHandle::new(),
+            last_viewed: None,
         }
     }
 }
@@ -1002,9 +1023,22 @@ impl PullRequestDetailPage {
         self.diff.as_deref().unwrap_or(&EMPTY)
     }
 
-    fn install_diff(&mut self, diff: Arc<ParsedDiff>, cx: &mut Context<Self>) {
+/// The pull request Viewed marks are kept under: its canonical link.
+    fn viewed_key(&self) -> String {
+        pull_request_link(&self.url).unwrap_or_else(|| self.url.clone())
+    }
+
+        fn install_diff(&mut self, diff: Arc<ParsedDiff>, cx: &mut Context<Self>) {
+        // Files already marked Viewed open folded, as t3code's do.
+        let url = self.viewed_key();
+        self.review.collapsed = (0..diff.files.len())
+            .filter(|&file| {
+                crate::pull_request_viewed::state(cx, &url, &diff.files[file].0, diff.hashes[file])
+                    == crate::pull_request_viewed::Viewed::Yes
+            })
+            .collect();
+        self.review.last_viewed = None;
         self.diff = Some(diff);
-        self.review.collapsed.clear();
         self.review.jumped = None;
         self.rebuild_stream(cx);
     }

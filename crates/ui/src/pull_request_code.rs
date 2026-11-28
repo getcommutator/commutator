@@ -317,6 +317,32 @@ impl PullRequestDetailPage {
         }
     }
 
+    /// Tick or untick `file`'s Viewed; with shift, every file from the last
+    /// one ticked. Ticking folds the file, unticking opens it (t3code's).
+    fn set_viewed(&mut self, file: usize, viewed: bool, range: bool, cx: &mut Context<Self>) {
+        let Some(diff) = self.diff.clone() else {
+            return;
+        };
+        let files = match self.review.last_viewed.filter(|_| range) {
+            Some(anchor) => anchor.min(file)..=anchor.max(file),
+            None => file..=file,
+        };
+        let marks: Vec<(String, u64)> = files
+            .clone()
+            .filter_map(|f| Some((diff.files.get(f)?.0.clone(), *diff.hashes.get(f)?)))
+            .collect();
+        crate::pull_request_viewed::set(cx, &self.viewed_key(), &marks, viewed);
+        for f in files {
+            if viewed {
+                self.review.collapsed.insert(f);
+            } else {
+                self.review.collapsed.remove(&f);
+            }
+        }
+        self.review.last_viewed = Some(file);
+        self.rebuild_stream(cx);
+    }
+
     fn toggle_all_folds(&mut self, cx: &mut Context<Self>) {
         if self.review.collapsed.len() == self.review.ranges.len() {
             self.review.collapsed.clear();
@@ -550,12 +576,84 @@ impl PullRequestDetailPage {
                     ),
             )
             .child(counts(additions, deletions, 11.0, theme))
+            .child(self.viewed_toggle(file, prefix, theme, cx))
             .child(
                 action("pr-copy-path", "Copy path", theme).on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_path.clone()));
                 }),
             )
+            .into_any_element()
+    }
+
+    /// The header's Viewed checkbox; Changed (in the warning tone) once the
+    /// file's diff moved on since it was ticked.
+    fn viewed_toggle(
+        &self,
+        file: usize,
+        prefix: &'static str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::pull_request_viewed::Viewed;
+        let diff = self.parsed_diff();
+        let state = match (diff.files.get(file), diff.hashes.get(file)) {
+            (Some((path, _)), Some(&hash)) => {
+                let (path, url) = (path.clone(), self.viewed_key());
+                crate::pull_request_viewed::state(cx, &url, &path, hash)
+            }
+            _ => Viewed::No,
+        };
+        let ticked = state != Viewed::No;
+        let tone = if state == Viewed::Changed { theme.warning } else { theme.text_muted };
+        let hover = theme.ink(0.06);
+        div()
+            .id(SharedString::from(format!("{prefix}-viewed-{file}")))
+            .debug_selector(move || format!("{prefix}-viewed-{file}"))
+            .role(gpui::Role::CheckBox)
+            .aria_label(if state == Viewed::Changed { "Changed since viewed" } else { "Viewed" })
+            .aria_toggled(if ticked { gpui::Toggled::True } else { gpui::Toggled::False })
+            .flex_none()
+            .h(px(24.0))
+            .px(px(6.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .text_size(px(11.5))
+            .text_color(tone)
+            .when(state == Viewed::Changed, |el| {
+                el.tooltip(crate::settings::widgets::text_tooltip(
+                    "This file changed since you marked it viewed",
+                ))
+            })
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |page, event: &gpui::ClickEvent, _, cx| {
+                cx.stop_propagation();
+                // A Changed file ticks again against what it is now.
+                let viewed = state != Viewed::Yes;
+                page.set_viewed(file, viewed, event.modifiers().shift, cx);
+            }))
+            .child(
+                div()
+                    .size(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .map(|el| match state {
+                        Viewed::Yes => el.bg(theme.accent).border_color(theme.accent),
+                        Viewed::Changed => el.border_color(theme.warning),
+                        Viewed::No => el.border_color(theme.border_strong),
+                    })
+                    .when(state == Viewed::Yes, |el| {
+                        el.child(icon(icons::CHECK).size(px(11.0)).text_color(theme.on_accent))
+                    }),
+            )
+            .child(if state == Viewed::Changed { "Changed" } else { "Viewed" })
             .into_any_element()
     }
 
