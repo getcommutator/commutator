@@ -58,6 +58,7 @@ pub mod instance_lock;
 pub mod keep_running;
 pub mod heap;
 pub mod managed;
+pub mod mcp_servers;
 mod model_catalogs;
 pub mod profile;
 pub mod project_actions;
@@ -91,6 +92,7 @@ pub use diff_sync::{
 };
 pub use doc_host::{ChatDocHandle, DocHost, DocHostConfig};
 pub use instance_lock::InstanceLock;
+pub use mcp_servers::McpServers;
 pub use profile::EngineProfile;
 pub use project_actions::ProjectActionsStore;
 pub use registry::{HarnessDescriptor, HarnessRegistry, default_registry};
@@ -180,6 +182,8 @@ pub struct EngineCore {
     pub device_id: String,
     /// Which app windows are focused (desktop banners hold back while one is).
     pub viewport_focus: desktop_notify::ViewportFocus,
+    /// Managed external MCP servers (local 0600 store + OAuth + loopback gateway).
+    pub mcp_servers: Arc<mcp_servers::McpServers>,
     /// Local→synced profile import (account-scoped runtimes only).
     workspace_scope: WorkspaceScope,
     /// Auth service (attached by [`Engine::run`]; a lazy dev-mode instance otherwise).
@@ -274,6 +278,8 @@ impl EngineCore {
         doc_host.set_sessions(sessions.clone());
         sessions.follow_chat_deletions(workspace.watch_chats());
         let viewport_focus = desktop_notify::ViewportFocus::default();
+        let mcp_servers = mcp_servers::McpServers::new(&profile);
+        sessions.set_mcp_servers(mcp_servers.clone());
         sessions.set_doc_host(doc_host.clone());
         // A new version on trial may yet be undone, and recovering clears the
         // journals' marks of what to resume, which a rollback doesn't restore.
@@ -385,6 +391,7 @@ impl EngineCore {
             agent_accounts,
             harness_updates,
             device_id,
+            mcp_servers,
             workspace_scope: profile.scope(),
             auth: std::sync::Mutex::new(None),
             links: std::sync::Mutex::new(None),
@@ -533,7 +540,8 @@ impl EngineCore {
         .with_commands(self.commands.clone())
         .with_harness_updates(self.harness_updates.clone())
         .with_viewport_focus(self.viewport_focus.clone())
-        .with_checkpoints(self.checkpoints.clone());
+        .with_checkpoints(self.checkpoints.clone())
+        .with_mcp_servers(self.mcp_servers.clone());
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
         }
@@ -559,6 +567,7 @@ impl EngineCore {
     /// kill live PTYs, stamp our workspace `lastSeenAt`, and flush every open doc
     /// snapshot.
     pub async fn shutdown(&self) {
+        self.mcp_servers.shutdown();
         self.previews.shutdown().await;
         self.harness_updates.shutdown().await;
         // A run interruption transitions its chat to Idle, and Idle normally

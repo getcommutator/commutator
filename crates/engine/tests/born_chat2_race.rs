@@ -164,6 +164,7 @@ async fn transcript_survives_open_racing_create_chat() {
                         access: Default::default(),
                         plan: false,
                         code_mode: false,
+                        commutator_mcp_only: false,
                         attachments: Vec::new(),
                         worktree: None,
                         resume: None,

@@ -114,6 +114,9 @@ pub(super) struct Parked {
     /// Whether it launched with Code Mode enabled (the setting may change
     /// before its run: `code_mode_changed`).
     pub(super) code_mode: bool,
+    /// Whether it launched with only Commutator's MCP servers (the setting, or
+    /// whether any is set up, may change before its run).
+    pub(super) commutator_mcp_only: bool,
     /// The projectless folder its launch made, removed if it ends unused
     /// and still empty.
     made_folder: Option<std::path::PathBuf>,
@@ -150,6 +153,7 @@ fn same_ask(a: &RunRequest, b: &RunRequest) -> bool {
         && a.access == b.access
         && a.plan == b.plan
         && a.code_mode == b.code_mode
+        && a.commutator_mcp_only == b.commutator_mcp_only
         && a.auto_approve == b.auto_approve
 }
 
@@ -197,6 +201,7 @@ impl SessionsEngine {
         }
         request.harness = Some(harness_id);
         request.code_mode = self.inner.registry.code_mode(harness_id);
+        request.commutator_mcp_only = self.inner.commutator_mcp_only(harness_id);
         request.prompt.clear();
         request.attachments.clear();
         request.mcp = None;
@@ -325,8 +330,8 @@ impl SessionsEngine {
         let launched = async {
             request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)?;
             // What the chat's first run hands its harness (`drive_run`): the
-            // Commutator server with a token for this chat alone, the plugins'
-            // servers, the chat's origin and the host's credentials.
+            // Commutator server with a token for this chat alone, the managed
+            // MCP servers, the chat's origin and the host's credentials.
             let side_chats_only = self.inner.side_chats_only(chat_id, harness_id);
             let (mcp, grant) =
                 match self
@@ -337,7 +342,7 @@ impl SessionsEngine {
                     None => (None, None),
                 };
             request.mcp = mcp.clone();
-            request.extra_mcp = Vec::new();
+            request.extra_mcp = self.inner.extra_mcp_servers(grant.as_ref());
             request.env.insert(
                 commutator_proto::ORIGIN_ENV.into(),
                 commutator_proto::chat_origin(chat_id),
@@ -364,6 +369,7 @@ impl SessionsEngine {
                 return Ok(None);
             }
             let code_mode = request.code_mode;
+            let commutator_mcp_only = request.commutator_mcp_only;
             harness
                 .prewarm(key, request)
                 .await
@@ -376,6 +382,7 @@ impl SessionsEngine {
                 binary,
                 side_chats_only,
                 code_mode,
+                commutator_mcp_only,
                 made_folder: made_folder.clone(),
             }))
         };

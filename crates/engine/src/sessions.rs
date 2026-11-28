@@ -186,6 +186,10 @@ struct RunHandle {
     /// session whose setting has since flipped is replaced before its next
     /// turn.
     code_mode: bool,
+    /// Launched with only Commutator's MCP servers (Settings → Providers): its
+    /// MCP servers are fixed at launch, so a parked session whose setting
+    /// has since flipped is replaced before its next turn.
+    commutator_mcp_only: bool,
 }
 
 /// Which CLI binary a run of `harness` launches now: its real path, size and
@@ -270,6 +274,9 @@ struct Inner {
     /// The engine's own agent MCP endpoint ([`SessionsEngine::serve_mcp_endpoint`]):
     /// runs get a token for it instead of a `commutator mcp` process.
     mcp_endpoint: Mutex<Option<Arc<commutator_mcp::http::McpHttpServer>>>,
+    /// Managed external MCP servers stamped into runs and served through the
+    /// loopback MCP Gateway (absent in bare tests).
+    mcp_servers: OnceLock<Arc<crate::mcp_servers::McpServers>>,
     /// Per chat: who has its transcript open now, and when the last left.
     viewers: Arc<Viewers>,
     journal: Arc<RunJournal>,
@@ -471,6 +478,7 @@ impl SessionsEngine {
                 ipc_none: std::sync::atomic::AtomicBool::new(false),
                 ipc_token_file: Mutex::new(None),
                 mcp_endpoint: Mutex::new(None),
+                mcp_servers: OnceLock::new(),
                 viewers: Arc::default(),
                 journal,
                 registry,
@@ -563,6 +571,12 @@ impl SessionsEngine {
         &self,
         service: Arc<dyn commutator_rpc::RpcService>,
     ) -> std::io::Result<()> {
+        // `/mcp/server/{id}` forwards to a managed server, credentials added here.
+        let external = self
+            .inner
+            .mcp_servers
+            .get()
+            .map(crate::mcp_servers::McpServers::gateway);
         let factory: commutator_mcp::http::ToolsFactory = Arc::new(move |origin: &commutator_mcp::Origin| {
             let chat = origin.chat_id.clone().unwrap_or_default();
             Arc::new(commutator_mcp::Tools::new(Arc::new(commutator_mcp::Commutator::with_client(
@@ -570,7 +584,7 @@ impl SessionsEngine {
                 origin.clone(),
             ))))
         });
-        let endpoint = commutator_mcp::http::McpHttpServer::bind(factory).await?;
+        let endpoint = commutator_mcp::http::McpHttpServer::bind_with_external(factory, external).await?;
         *lock(&self.inner.mcp_endpoint) = Some(Arc::new(endpoint));
         Ok(())
     }
@@ -588,6 +602,12 @@ impl SessionsEngine {
             viewers: self.inner.viewers.clone(),
             chat_id: chat_id.to_owned(),
         }
+    }
+
+    /// Wire the managed external MCP servers service: runs get enabled remote
+    /// (gateway) and stdio servers stamped into `extra_mcp`.
+    pub fn set_mcp_servers(&self, mcp_servers: Arc<crate::mcp_servers::McpServers>) {
+        let _ = self.inner.mcp_servers.set(mcp_servers);
     }
 
     /// Wire the doc host (called once at engine assembly; the two services are mutually
@@ -1140,6 +1160,7 @@ impl SessionsEngine {
         // `drive_run`; normalize here so parked-session routing and mid-turn
         // guards go through `code_mode_changed`.
         request.code_mode = false;
+        request.commutator_mcp_only = false;
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.run_id.clone(),
@@ -1154,6 +1175,7 @@ impl SessionsEngine {
                 h.runtime_config.harness.clone(),
                 h.side_chats_only,
                 h.code_mode,
+                h.commutator_mcp_only,
             )
         });
         if let Some((
@@ -1169,6 +1191,7 @@ impl SessionsEngine {
             live_harness,
             side_chats_only,
             code_mode,
+            commutator_mcp_only,
         )) = routed
         {
             // A parked session started with another account (Cloud), from a
@@ -1182,6 +1205,7 @@ impl SessionsEngine {
                     .await
                 || self.native_subagents_changed(chat_id, harness_id, side_chats_only)
                 || self.code_mode_changed(chat_id, harness_id, code_mode)
+                || self.commutator_mcp_only_changed(chat_id, harness_id, commutator_mcp_only)
             {
                 None
             } else {
@@ -1338,6 +1362,7 @@ impl SessionsEngine {
         };
         let side_chats_only = self.inner.side_chats_only(chat_id, harness_id);
         let code_mode = self.inner.registry.code_mode(harness_id);
+        let commutator_mcp_only = self.inner.commutator_mcp_only(harness_id);
 
         // Engine-owned resume (commutator sessions.ts:736 — every dispatch read the
         // chat's stored harness session): callers always send `resume: None`;
@@ -1494,6 +1519,7 @@ impl SessionsEngine {
                 binary,
                 side_chats_only,
                 code_mode,
+                commutator_mcp_only,
             },
         );
         drop(runs);
@@ -1546,6 +1572,7 @@ impl SessionsEngine {
             turn,
             side_chats_only,
             code_mode,
+            commutator_mcp_only,
             title,
         ));
         Ok(run_id)
@@ -1648,6 +1675,26 @@ impl SessionsEngine {
         }
         tracing::info!(chat = %chat_id, harness = ?harness_id,
             "code mode switched; replacing the parked session");
+        true
+    }
+
+    /// Whether a session parked between turns launched with "Only Commutator's
+    /// MCP servers" otherwise than a run would launch now (Settings →
+    /// Providers). Same guards as [`Self::code_mode_changed`].
+    fn commutator_mcp_only_changed(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        started: bool,
+    ) -> bool {
+        if started == self.inner.commutator_mcp_only(harness_id)
+            || self.turn_in_flight(chat_id)
+            || self.holds_background_work(chat_id)
+        {
+            return false;
+        }
+        tracing::info!(chat = %chat_id, harness = ?harness_id,
+            "MCP servers switched; replacing the parked session");
         true
     }
 
@@ -2395,6 +2442,7 @@ impl SessionsEngine {
                     access: Default::default(),
                     plan: false,
                     code_mode: false,
+                    commutator_mcp_only: false,
                     attachments: Vec::new(),
                     resume: None,
                     worktree: None,
@@ -3001,6 +3049,12 @@ impl Inner {
             .is_some_and(|handle| handle.continues_with_sent_message())
     }
 
+    /// Whether a run of `harness_id` gets only Commutator's MCP servers, its own
+    /// hidden: the person's choice in Settings → Providers (off until then).
+    pub(super) fn commutator_mcp_only(&self, harness_id: HarnessId) -> bool {
+        self.registry.commutator_mcp_only(harness_id)
+    }
+
     /// Whether a run of `chat_id` launches without its provider's own
     /// subagents (Settings → Providers), delegating through side chats
     /// instead. Never for a chat that has a parent: delegation is one level
@@ -3129,6 +3183,21 @@ impl Inner {
             },
             None,
         ))
+    }
+
+    /// The managed external MCP servers stamped onto an agent run: remote
+    /// servers routed via the loopback MCP Gateway (with `grant`'s token) and
+    /// local stdio servers. Never one named `"commutator"`.
+    pub(super) fn extra_mcp_servers(
+        &self,
+        grant: Option<&commutator_mcp::http::Grant>,
+    ) -> Vec<commutator_proto::McpServer> {
+        let Some(mcp_servers) = self.mcp_servers.get() else {
+            return Vec::new();
+        };
+        let endpoint = lock(&self.mcp_endpoint).clone();
+        let token = grant.map(commutator_mcp::http::Grant::token);
+        mcp_servers.extra_mcp_servers(endpoint.as_deref(), token)
     }
 
     fn workspace(&self) -> Option<crate::workspace_host::WorkspaceHost> {
@@ -4507,6 +4576,7 @@ async fn drive_run(
     turn: TurnControl,
     side_chats_only: bool,
     code_mode: bool,
+    commutator_mcp_only: bool,
     mut title: Option<crate::titles::TitleAfterFirstOutput>,
 ) {
     let device_id = inner.device_id.clone();
@@ -4550,6 +4620,8 @@ async fn drive_run(
             Some("native subagents switched")
         } else if taken.parked.code_mode != code_mode {
             Some("code mode switched")
+        } else if taken.parked.commutator_mcp_only != commutator_mcp_only {
+            Some("MCP servers switched")
         } else {
             None
         }
@@ -4572,9 +4644,11 @@ async fn drive_run(
         request.mcp = Some(server);
         _mcp_grant = grant;
     }
-    // Extra MCP servers came from plugins; a sender's list is never trusted.
-    request.extra_mcp = Vec::new();
+    // Managed external MCP servers come from this host's own configuration;
+    // a sender's list is never trusted.
+    request.extra_mcp = inner.extra_mcp_servers(_mcp_grant.as_ref());
     request.code_mode = code_mode;
+    request.commutator_mcp_only = commutator_mcp_only;
     // The MCP servers the agent starts from this run's config: the only
     // children it may hold when stopped idle (see the reaper).
     let mut known_servers: Vec<commutator_harness::process::KnownServer> = request
@@ -7002,6 +7076,7 @@ mod tests {
             access: Default::default(),
             plan: false,
             code_mode: false,
+            commutator_mcp_only: false,
             resume: None,
             attachments: Vec::new(),
             worktree: None,

@@ -50,6 +50,7 @@ async fn main() -> anyhow::Result<()> {
         access: Default::default(),
         plan: false,
         code_mode: false,
+        commutator_mcp_only: false,
         attachments: Vec::new(),
         worktree: None,
         resume: None,

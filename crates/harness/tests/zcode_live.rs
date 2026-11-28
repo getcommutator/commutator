@@ -36,6 +36,7 @@ fn request(
         access,
         plan: false,
         code_mode: false,
+        commutator_mcp_only: false,
         resume,
         attachments: vec![],
         worktree: None,

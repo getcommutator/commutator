@@ -631,6 +631,16 @@ pub struct RunRequest {
     /// serde-defaulted for wire compat.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub code_mode: bool,
+    /// Load only the MCP servers this request carries (`mcp`, `extra_mcp`):
+    /// the agent's own (its user config's servers, its account's
+    /// connectors such as ChatGPT apps or claude.ai's) stay off for the
+    /// run, so they don't double Commutator's managed servers and their tool
+    /// tokens. Stamped by the host from Settings → Providers like
+    /// `code_mode`; honored by drivers that support it
+    /// (`commutator_harness::supports_commutator_mcp_only`). Additive +
+    /// serde-defaulted for wire compat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commutator_mcp_only: bool,
     /// Harness-native session id to resume, if any.
     pub resume: Option<String>,
     /// Absolute paths of image attachments already staged on the run device
@@ -655,12 +665,13 @@ pub struct RunRequest {
     /// no Commutator tools; title runs never carry it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpServer>,
-    /// Native MCP servers from the host's plugins (those `on` with `native`
-    /// allowed and an `mcp` entry), each run from the plugin's verified
-    /// snapshot. Drivers add them next to [`Self::mcp`]; a driver that can
-    /// take only one server skips them. Stamped by the HOST engine for local
-    /// runs, like `mcp`: a host must replace whatever a sender put here, never
-    /// run it. Additive + serde-defaulted for wire compat.
+    /// The host's managed MCP servers (Settings → MCP, `commutator mcp`):
+    /// remote ones reached through the engine's loopback gateway, which adds
+    /// their credentials, and stdio ones run as configured. Drivers add them
+    /// next to [`Self::mcp`]; a driver that can take only one server skips
+    /// them. Stamped by the HOST engine for local runs, like `mcp`: a host
+    /// must replace whatever a sender put here, never run it. Additive +
+    /// serde-defaulted for wire compat.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_mcp: Vec<McpServer>,
     /// Host-resolved environment for the spawned agent process (credential
@@ -691,6 +702,7 @@ impl std::fmt::Debug for RunRequest {
             access,
             plan,
             code_mode,
+            commutator_mcp_only,
             resume,
             attachments,
             worktree,
@@ -710,6 +722,7 @@ impl std::fmt::Debug for RunRequest {
             .field("access", access)
             .field("plan", plan)
             .field("code_mode", code_mode)
+            .field("commutator_mcp_only", commutator_mcp_only)
             .field("resume", resume)
             .field("attachments", attachments)
             .field("worktree", worktree)

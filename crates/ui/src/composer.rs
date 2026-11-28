@@ -9165,6 +9165,7 @@ impl Composer {
                         access: resolved.access,
                         plan: resolved.plan,
                         code_mode: false,
+                        commutator_mcp_only: false,
                         resume: None,
                         attachments: attachment_paths,
                         worktree: run_worktree,

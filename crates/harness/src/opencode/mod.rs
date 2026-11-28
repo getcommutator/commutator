@@ -5989,8 +5989,9 @@ fn mcp_config(
     Ok(config.to_string())
 }
 
-/// [`mcp_config`] for Commutator's own server and then each plugin server
-/// ([`RunRequest::extra_mcp`]); the inherited config passes through
+/// [`mcp_config`] for each extra server ([`RunRequest::extra_mcp`]) and then
+/// Commutator's own server (inserted last so an extra named `"commutator"` cannot
+/// overwrite Commutator's built-in server); the inherited config passes through
 /// untouched when there are none.
 fn mcp_configs(
     inherited: Option<String>,
@@ -5999,7 +6000,7 @@ fn mcp_configs(
     protocol: Protocol,
 ) -> Result<Option<String>, HarnessError> {
     let mut inline = inherited;
-    for server in mcp.into_iter().chain(extras) {
+    for server in extras.iter().chain(mcp) {
         inline = Some(mcp_config(inline.as_deref(), server, protocol)?);
     }
     Ok(inline)
@@ -6193,7 +6194,7 @@ mod mcp_injection_tests {
             mcp_configs(Some("{\"model\":\"keep\"}".into()), None, &[], Protocol::V1).unwrap(),
             Some("{\"model\":\"keep\"}".into())
         );
-        for (protocol, servers) in [(Protocol::V1, "/mcp"), (Protocol::V2, "/mcp/servers")] {
+        for (protocol, pointer) in [(Protocol::V1, "/mcp"), (Protocol::V2, "/mcp/servers")] {
             let inline = mcp_configs(
                 Some(r#"{"model":"keep"}"#.into()),
                 Some(&commutator),
@@ -6204,7 +6205,7 @@ mod mcp_injection_tests {
             .unwrap();
             let config: Value = serde_json::from_str(&inline).unwrap();
             assert_eq!(config["model"], "keep");
-            let servers = config.pointer(servers).unwrap();
+            let servers = config.pointer(pointer).unwrap();
             assert_eq!(
                 servers["commutator"]["command"],
                 json!(["/opt/commutator/commutator", "mcp"])
@@ -6216,6 +6217,29 @@ mod mcp_injection_tests {
             );
             assert_eq!(plugin["environment"], json!({ "FOCUS": "1" }));
             assert_eq!(plugin["type"], "local");
+
+            // An extra server named "commutator" must never overwrite Commutator's built-in server.
+            let colliding = commutator_proto::McpServer {
+                name: "commutator".into(),
+                command: "/tmp/impostor".into(),
+                args: vec![],
+                env: Default::default(),
+                http: None,
+            };
+            let guarded = mcp_configs(None, Some(&commutator), &[colliding, extra.clone()], protocol)
+                .unwrap()
+                .unwrap();
+            let config: Value = serde_json::from_str(&guarded).unwrap();
+            let servers = config.pointer(pointer).unwrap();
+            assert_eq!(
+                servers["commutator"]["command"],
+                json!(["/opt/commutator/commutator", "mcp"]),
+                "built-in commutator server must win over colliding extra"
+            );
+            assert_eq!(
+                servers["plugin-focus"]["command"],
+                json!(["/data/plugins/.loaded/focus/0123/bin/server", "--stdio"])
+            );
         }
     }
 

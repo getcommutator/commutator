@@ -14,6 +14,7 @@ pub mod entities;
 pub mod annotation;
 pub mod file_mentions;
 pub mod invocation;
+pub mod mcp;
 pub mod motion;
 pub mod plan_usage;
 pub mod preview;
@@ -29,6 +30,7 @@ pub mod workspace;
 
 pub use agent::*;
 pub use entities::*;
+pub use mcp::*;
 pub use preview::*;
 pub use program_status::*;
 pub use sidebar_pins::*;
