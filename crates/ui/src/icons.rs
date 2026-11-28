@@ -293,6 +293,17 @@ icon_assets![
     (ANTIGRAVITY_MARK, "antigravity-mark"),
     // Muse Code's mark (Meta's infinity), tinted its brand blue at call sites.
     (MUSE_MARK, "muse-mark"),
+    // Settings → MCP's service marks: Simple Icons, CC0-1.0 (trademarks of
+    // their owners); tinted at the call site.
+    (MCP_LINEAR, "mcp/linear"),
+    (MCP_NOTION, "mcp/notion"),
+    (MCP_SENTRY, "mcp/sentry"),
+    (MCP_ATLASSIAN, "mcp/atlassian"),
+    (MCP_STRIPE, "mcp/stripe"),
+    (MCP_SUPABASE, "mcp/supabase"),
+    (MCP_VERCEL, "mcp/vercel"),
+    (MCP_CLOUDFLARE, "mcp/cloudflare"),
+    (MCP_POSTHOG, "mcp/posthog"),
 ];
 
 /// Serves both the compact control-icon set and the complete file-identity

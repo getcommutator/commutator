@@ -78,6 +78,7 @@ mod command_palette;
 mod file_mutations;
 mod files_panel;
 mod harness_updates;
+mod mcp_requests;
 mod navigation_focus;
 #[cfg(test)]
 mod navigation_tests;
@@ -576,6 +577,8 @@ pub enum SettingsSection {
     Harnesses,
     /// Per-provider CLI accounts (login, usage) — labeled "Accounts".
     Agents,
+    /// The MCP servers every agent gets (Settings → MCP).
+    Mcp,
     Appearance,
     /// Conversation layout and the composer (the Appearance page's chat rows).
     Chat,
@@ -593,13 +596,14 @@ pub enum SettingsSection {
 
 impl SettingsSection {
     /// Sections shown in Settings. `Agents` is a legacy Accounts route alias.
-    pub const ALL: [SettingsSection; 11] = [
+    pub const ALL: [SettingsSection; 12] = [
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Chat,
         SettingsSection::Notifications,
         SettingsSection::Shortcuts,
         SettingsSection::Harnesses,
+        SettingsSection::Mcp,
         SettingsSection::Devices,
         SettingsSection::Files,
         SettingsSection::Browser,
@@ -639,6 +643,7 @@ impl SettingsSection {
             SettingsSection::Devices => "devices",
             SettingsSection::Harnesses => "providers",
             SettingsSection::Agents => "agents",
+            SettingsSection::Mcp => "mcp",
             SettingsSection::Appearance => "appearance",
             SettingsSection::Chat => "chat",
             SettingsSection::Files => "files",
@@ -657,6 +662,7 @@ impl SettingsSection {
             "devices" => SettingsSection::Devices,
             "providers" | "harnesses" => SettingsSection::Harnesses,
             "agents" => SettingsSection::Agents,
+            "mcp" => SettingsSection::Mcp,
             "appearance" => SettingsSection::Appearance,
             "chat" => SettingsSection::Chat,
             "files" => SettingsSection::Files,
@@ -683,6 +689,7 @@ impl SettingsSection {
             SettingsSection::Devices => "Devices",
             SettingsSection::Harnesses => "Providers",
             SettingsSection::Agents => "Accounts",
+            SettingsSection::Mcp => "MCP",
             SettingsSection::Appearance => "Appearance",
             SettingsSection::Chat => "Chat",
             SettingsSection::Files => "Files",
@@ -2026,6 +2033,11 @@ pub struct Shell {
     shortcuts_page: Option<Entity<ShortcutsPage>>,
     accounts_page: Option<Entity<AccountsPage>>,
     harnesses_page: Option<Entity<HarnessesPage>>,
+    /// Settings → MCP; kept once made (an agent's request allowed signs in
+    /// through it).
+    mcp_page: Option<Entity<crate::settings::mcp::McpPage>>,
+    /// Agents' MCP requests whose answer is under way (the notice moves on).
+    mcp_answering: std::collections::HashSet<String>,
     shortcuts_sub: Option<Subscription>,
     notifications_sub: Option<Subscription>,
     files_settings_sub: Option<Subscription>,
@@ -2541,6 +2553,8 @@ impl Shell {
             shortcuts_page: None,
             accounts_page: None,
             harnesses_page: None,
+            mcp_page: None,
+            mcp_answering: Default::default(),
             shortcuts_sub: None,
             notifications_sub: None,
             files_settings_sub: None,
@@ -5621,6 +5635,10 @@ impl Shell {
                 .browser_settings_page
                 .as_ref()
                 .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
+            SettingsSection::Mcp => self
+                .mcp_page
+                .as_ref()
+                .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
             _ => false,
         }
     }
@@ -5755,6 +5773,7 @@ impl Shell {
                     None => Empty.into_any_element(),
                 }
             }
+            SettingsSection::Mcp => self.ensure_mcp_page(cx).into_any_element(),
             SettingsSection::Agents => {
                 if self.accounts_page.is_none() {
                     let state = self.state.clone();
@@ -7859,6 +7878,7 @@ impl Shell {
             SettingsSection::Devices => icons::MONITOR,
             SettingsSection::Harnesses => icons::WIDGET,
             SettingsSection::Agents => icons::KEY_MINIMALISTIC,
+            SettingsSection::Mcp => icons::REMOTE_SERVER,
             SettingsSection::Appearance => icons::TUNING,
             SettingsSection::Chat => icons::CHAT_ROUND_LINE,
             SettingsSection::Files => icons::FOLDER,
@@ -13418,6 +13438,8 @@ impl Render for Shell {
                 root.child(card)
             }
         };
+        // Agents' MCP requests wait for the person over every route.
+        let root = root.children(self.render_mcp_request(window, cx));
         // Toasts float over every phase and route.
         let root = root.children(crate::toast::render_toaster(window, cx));
 

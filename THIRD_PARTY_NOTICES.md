@@ -535,6 +535,15 @@ imply affiliation with or endorsement by those owners.
 `apps/zgx/ui/assets/favicons/ios.png` are original Zeron artwork, not
 third-party material.
 
+## MCP server brand marks
+
+Settings → MCP shows the marks of the services it offers
+(`crates/ui/assets/icons/mcp/*.svg`: Linear, Notion, Sentry, Atlassian,
+Stripe, Supabase, Vercel, Cloudflare, PostHog) from Simple Icons
+(https://simpleicons.org), released under CC0-1.0. They are trademarks of
+their respective owners, shown only to name their services; their use does
+not imply endorsement.
+
 ## Ghostty terminal sprites
 
 The vector sprite glyph renderer in `crates/ui/src/terminal/sprite/` is ported from Ghostty's

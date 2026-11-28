@@ -788,6 +788,11 @@ pub struct AppState {
     /// Device-local agent CLI update lifecycle. Unlike `ListHarnesses`, this
     /// standing stream may be backed by subprocess and network probes.
     pub harness_updates: Vec<commutator_proto::HarnessUpdateStatus>,
+    /// The MCP servers Commutator gives agents (Settings → MCP), and what
+    /// agents asked to change in them. Followed for as long as the app runs,
+    /// not only while the page is open: the engine asks the person through
+    /// this watch, and refuses an agent's request while no window follows it.
+    pub mcp_servers: Option<commutator_proto::McpServersSnapshot>,
     /// Data directory (`ui-settings.json`, `composer-defaults.json`); set at
     /// bootstrap so child views can persist small preference files.
     pub data_dir: Option<PathBuf>,
@@ -914,6 +919,7 @@ impl AppState {
             review_comment_flushes: HashMap::new(),
             local_device_id: None,
             harness_updates: Vec::new(),
+            mcp_servers: None,
             data_dir: None,
             clock: ClockTransitions::default(),
             engine: None,
@@ -1456,6 +1462,14 @@ impl AppState {
             return false;
         }
         self.harness_updates = statuses;
+        true
+    }
+
+    pub fn apply_mcp_servers(&mut self, snapshot: commutator_proto::McpServersSnapshot) -> bool {
+        if self.mcp_servers.as_ref() == Some(&snapshot) {
+            return false;
+        }
+        self.mcp_servers = Some(snapshot);
         true
     }
 
@@ -2379,6 +2393,7 @@ impl AppState {
         self.transcript_task = None;
         self.change_request_tasks.clear();
         self.change_requests = ChangeRequestClientState::default();
+        self.mcp_servers = None;
         self.connection = ConnectionStatus::Connecting;
         self.workspace_scope = None;
         self.auth = None;
@@ -2804,6 +2819,15 @@ impl AppState {
                 AppState::apply_auth_value,
             ),
             spawn_local_device_probe(cx, handle.clone()),
+            // App-wide, not the page's: agents' requests to change the MCP
+            // servers reach the person through it, and the engine refuses
+            // them while no window follows (see `mcp_servers`).
+            spawn_watch(
+                cx,
+                handle.clone(),
+                methods::WATCH_MCP_SERVERS,
+                AppState::apply_mcp_servers,
+            ),
         ]);
         if supports_harness_updates {
             watch_tasks.push(spawn_watch(
