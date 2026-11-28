@@ -354,11 +354,32 @@ impl PullRequestDetailPage {
         let text_width = self.code_text_width(&theme, window);
         let gutter = diff.gutter;
         let rows = &diff.rows;
-        let meta = |row: &CodeRow, theme: &Theme| match row.role {
-            RowRole::Hunk => Some(crate::changes::hunk_header_row(&row.text, theme)),
-            RowRole::Notice => Some(crate::changes::notice_row(row.text.to_string(), theme)),
-            RowRole::Line if row.kind == crate::changes::LineKind::Meta => Some(
-                crate::changes::readonly_diff_line(&diff_line(row), &[], theme, gutter),
+        // The last new-side line before a hunk, within its file.
+        let unchanged = |ix: usize| {
+            let previous = rows[..ix]
+                .iter()
+                .rev()
+                .take_while(|r| r.role != RowRole::File)
+                .find_map(|r| if r.role == RowRole::Line { r.new } else { None });
+            crate::changes::unchanged_before(&rows[ix].text, previous)
+        };
+        let emphasis = |ix: usize| {
+            let kind_at = |i: usize| rows.get(i).filter(|r| r.role == RowRole::Line).map(|r| r.kind);
+            let Some(other) = crate::changes::partner(rows.len(), kind_at, ix) else {
+                return Vec::new();
+            };
+            let (row, other) = (&rows[ix], &rows[other]);
+            if row.kind == crate::changes::LineKind::Del {
+                crate::changes::word_emphasis(&row.text, &other.text).0
+            } else {
+                crate::changes::word_emphasis(&other.text, &row.text).1
+            }
+        };
+        let meta = |ix: usize, theme: &Theme| match rows[ix].role {
+            RowRole::Hunk => Some(crate::changes::hunk_header_row(&rows[ix].text, unchanged(ix), theme)),
+            RowRole::Notice => Some(crate::changes::notice_row(rows[ix].text.to_string(), theme)),
+            RowRole::Line if rows[ix].kind == crate::changes::LineKind::Meta => Some(
+                crate::changes::readonly_diff_line(&diff_line(&rows[ix]), &[], theme, gutter),
             ),
             _ => None,
         };
@@ -366,10 +387,11 @@ impl PullRequestDetailPage {
             StreamRow::File(file) => self.file_header(file, false, &theme, cx),
             StreamRow::Row(ix) => {
                 let row = &rows[ix];
-                meta(row, &theme).unwrap_or_else(|| {
+                meta(ix, &theme).unwrap_or_else(|| {
                     crate::changes::readonly_scrolled_diff_line(
                         &diff_line(row),
                         &row.spans,
+                        &emphasis(ix),
                         &theme,
                         gutter,
                         text_width,
@@ -380,7 +402,7 @@ impl PullRequestDetailPage {
             }
             StreamRow::Pair(file, pair) => {
                 let (left, right) = diff.pairs[file][pair];
-                let first = &rows[left.or(right).unwrap_or_default() as usize];
+                let first = left.or(right).unwrap_or_default() as usize;
                 meta(first, &theme).unwrap_or_else(|| {
                     let left_row = left.map(|i| &rows[i as usize]);
                     let right_row = right.map(|i| &rows[i as usize]);
@@ -515,6 +537,9 @@ impl PullRequestDetailPage {
                     .font_family(theme.font_mono.clone())
                     .text_size(px(12.0))
                     .whitespace_nowrap()
+                    .gap(px(6.0))
+                    // Linear's order: the name, then where it lives.
+                    .child(div().flex_none().text_color(theme.text).child(name))
                     .child(
                         div()
                             .flex_shrink(1.0)
@@ -522,8 +547,7 @@ impl PullRequestDetailPage {
                             .truncate()
                             .text_color(theme.text_muted)
                             .child(directory),
-                    )
-                    .child(div().flex_none().text_color(theme.text).child(name)),
+                    ),
             )
             .child(counts(additions, deletions, 11.0, theme))
             .child(
