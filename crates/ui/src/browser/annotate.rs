@@ -98,10 +98,21 @@ impl BrowserSurface {
         window.focus(&self.focus, cx);
         // Below 2^32, so the page's JavaScript numbers hold it exactly.
         let nonce = (std::collections::hash_map::RandomState::new().hash_one(0) as u32).max(1);
-        self.eval(&format!(
+        let start = format!(
             "{SCRIPT}\n;window.__commutatorAnnotator.start({nonce}, {}); 'started'",
             palette(cx)
-        ));
+        );
+        #[cfg(target_os = "macos")]
+        match &self.native {
+            Some(native) => native.handle().borrow().eval_with_callback(&start, |result| {
+                if result != "\"started\"" {
+                    tracing::warn!(%result, "annotation picker didn't start");
+                }
+            }),
+            None => tracing::warn!("annotation picker: no page to start in"),
+        }
+        #[cfg(not(target_os = "macos"))]
+        drop(start);
         let poll = cx.spawn(async move |this, cx| {
             let mut misses = 0;
             loop {
