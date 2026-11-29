@@ -683,7 +683,6 @@ pub fn render_block(
                             .disabled(toggle.is_none())
                             .when(toggle.is_some(), |checkbox| checkbox.cursor_pointer())
                             .focus_visible(|style| style.border_color(theme.text))
-                            .styles(|styles| styles.disabled(|style| style.opacity(0.5)))
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation()
                             })
@@ -694,7 +693,7 @@ pub fn render_block(
                             .border_color(if task.checked {
                                 theme.accent
                             } else {
-                                theme.border
+                                theme.text_faint
                             })
                             .bg(if task.checked {
                                 theme.accent
