@@ -148,6 +148,9 @@ enum Tab {
     Checks,
 }
 
+/// Overview wheel speed on top of the list's own 1:1: 0.6 scrolls it 1.6×.
+const TIMELINE_EXTRA_SCROLL: f32 = 0.6;
+
 const TABS: [(Tab, &str); 4] = [
     (Tab::Summary, "Summary"),
     (Tab::Timeline, "Overview"),
@@ -2930,6 +2933,12 @@ impl Render for PullRequestDetailPage {
                 .flex_1()
                 .min_h_0()
                 .relative()
+                // The list has already scrolled this event 1:1 (it repainted
+                // too); add a share more so long timelines don't crawl.
+                .on_scroll_wheel(cx.listener(|page, event: &gpui::ScrollWheelEvent, _, _| {
+                    let dy = event.delta.pixel_delta(px(20.0)).y;
+                    page.timeline_list.scroll_by(-dy * TIMELINE_EXTRA_SCROLL);
+                }))
                 .on_hover(cx.listener(|page, hovered: &bool, _, cx| {
                     if page.timeline_bar.set_list_hovered(*hovered) {
                         cx.notify();
