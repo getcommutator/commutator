@@ -10853,9 +10853,15 @@ impl Render for Composer {
             session_chrome.max(new_thread_chrome)
         };
         let container = if bottom_slot > 0.0 {
-            let footer = (session_chrome_opacity > 0.0 && !self.side_chat).then(|| {
-                self.pickers
-                    .update(cx, |pickers, cx| pickers.render_footer(cx))
+            let side_chat = self.side_chat;
+            let footer = (session_chrome_opacity > 0.0).then(|| {
+                self.pickers.update(cx, |pickers, cx| {
+                    if side_chat {
+                        pickers.render_side_chat_footer(cx)
+                    } else {
+                        pickers.render_footer(cx)
+                    }
+                })
             });
             if (session_chrome_opacity > 0.0 || new_thread_chrome_opacity > 0.0)
                 && !self.side_chat

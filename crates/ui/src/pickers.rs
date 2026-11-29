@@ -4329,6 +4329,20 @@ impl Pickers {
         Some(row().child(left).child(right).into_any_element())
     }
 
+    /// A side chat's footer: only the access chip (it starts with its
+    /// parent's mode and can change it between turns).
+    pub fn render_side_chat_footer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = Theme::of(cx).clone();
+        let chip = self.access_chip(&theme, false, cx)?;
+        Some(
+            workspace_footer_row()
+                .px(px(10.0))
+                .child(chip)
+                .child(div().flex_1())
+                .into_any_element(),
+        )
+    }
+
     fn popover_frame(&self, width: f32, content: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).for_popup();
         popover::popover_card(&theme)
