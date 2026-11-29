@@ -348,6 +348,32 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
             })
         }
 
+        /// Authors, the most frequent first, each behind their picture (fetched as the menu opens).
+        func authorsMenu() -> UIMenu {
+            let counts = Dictionary(all.map { ($0.author, 1) }, uniquingKeysWith: +)
+            let ordered = counts.keys.sorted { (counts[$0]!, $1) > (counts[$1]!, $0) }
+            let avatars = Dictionary(all.map { ($0.author, $0.authorAvatarUrl) }, uniquingKeysWith: { a, b in a ?? b })
+            let current = f.author
+            let people = UIDeferredMenuElement.uncached { [weak self] completion in
+                Task { @MainActor in
+                    var images: [String: UIImage] = [:]
+                    await withTaskGroup(of: (String, UIImage).self) { group in
+                        for name in ordered {
+                            group.addTask { (name, await AvatarView.menuImage(avatars[name] ?? nil, name: name)) }
+                        }
+                        for await (name, image) in group { images[name] = image }
+                    }
+                    completion(ordered.map { name in
+                        UIAction(title: name, image: images[name], state: name == current ? .on : .off) { _ in self?.set { $0.author = name } }
+                    })
+                }
+            }
+            return UIMenu(options: .singleSelection, children: [
+                UIAction(title: "Anyone", image: UIImage(systemName: "square.stack"), state: current.isEmpty ? .on : .off) { [weak self] _ in self?.set { $0.author = "" } },
+                people,
+            ])
+        }
+
         let active = f.active
         let reset = UIAction(title: "Clear Filters", image: UIImage(systemName: "xmark"), attributes: active == 0 ? .disabled : []) { [weak self] _ in
             self?.set { $0 = Filters(sort: $0.sort) }
@@ -357,7 +383,7 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
             Self.chip(nil, symbol: "line.3.horizontal.decrease", active: active > 0, menu: first, chevron: false, label: "Sort and filters"),
             Self.chip(label(Self.states, f.state), symbol: nil, active: f.state != "open", menu: menu(Self.states, f.state, \.state)),
             Self.chip(label(Self.involvements, f.involvement), symbol: nil, active: f.involvement != "all", menu: menu(Self.involvements, f.involvement, \.involvement)),
-            Self.chip(f.author.isEmpty ? "Author" : f.author, symbol: nil, active: !f.author.isEmpty, menu: names(\.author, any: "Anyone", \.author)),
+            Self.chip(f.author.isEmpty ? "Author" : f.author, symbol: nil, active: !f.author.isEmpty, menu: authorsMenu()),
             Self.chip(f.labels.isEmpty ? "Labels" : f.labels.count == 1 ? f.labels[0] : "\(f.labels.count) labels", symbol: nil, active: !f.labels.isEmpty, menu: labelsMenu()),
             Self.chip(f.review == "all" ? "Review" : label(Self.reviews, f.review), symbol: nil, active: f.review != "all", menu: menu(Self.reviews, f.review, \.review)),
             Self.chip(f.checks == "all" ? "Checks" : label(Self.checks, f.checks), symbol: nil, active: f.checks != "all", menu: menu(Self.checks, f.checks, \.checks)),
@@ -756,6 +782,33 @@ final class AvatarView: UIImageView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// A menu row's picture, 24 pt round: the cached or fetched avatar, else the initial.
+    static func menuImage(_ url: String?, name: String) async -> UIImage {
+        var picture = url.flatMap { cache.object(forKey: $0 as NSString) }
+        if picture == nil, let url, let remote = URL(string: url) {
+            // A short wait: a slow avatar leaves its initial rather than hold the menu.
+            let request = URLRequest(url: remote, timeoutInterval: 2)
+            if let (data, _) = try? await URLSession.shared.data(for: request), let image = UIImage(data: data) {
+                cache.setObject(image, forKey: url as NSString)
+                picture = image
+            }
+        }
+        let side: CGFloat = 24
+        let rect = CGRect(x: 0, y: 0, width: side, height: side)
+        return UIGraphicsImageRenderer(size: rect.size).image { _ in
+            UIBezierPath(ovalIn: rect).addClip()
+            if let picture {
+                picture.draw(in: rect)
+            } else {
+                Palette.chip.setFill()
+                UIRectFill(rect)
+                let initial = NSAttributedString(string: name.first.map { String($0).uppercased() } ?? "", attributes: [.font: Fonts.ui(.sans, 12), .foregroundColor: Palette.secondary])
+                let size = initial.size()
+                initial.draw(at: CGPoint(x: (side - size.width) / 2, y: (side - size.height) / 2))
+            }
+        }.withRenderingMode(.alwaysOriginal)
+    }
 
     func load(_ url: String?, name: String) {
         self.url = url
