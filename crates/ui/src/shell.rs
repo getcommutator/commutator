@@ -12911,6 +12911,14 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &RandomWallpaper, _, cx| {
                 this.random_wallpaper(cx);
             }))
+            // ⌘⌥I outside the browser (a focused browser handles it itself): the tab the panel shows
+            .on_action(cx.listener(|this, _: &crate::browser::ToggleDevTools, _, cx| {
+                if let RightSurface::Browser(id) = this.resolved_right_active(cx)
+                    && let Some(browser) = this.browsers.get(&id).cloned()
+                {
+                    browser.update(cx, |browser, cx| browser.toggle_devtools(cx));
+                }
+            }))
             .on_action(cx.listener(
                 |this, action: &crate::pull_request_detail::OpenPullRequest, window, cx| {
                     // From a chat (a sidebar badge, the composer's badge), the

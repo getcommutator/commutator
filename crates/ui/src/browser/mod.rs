@@ -56,7 +56,10 @@ pub(crate) fn bind_keys(cx: &mut App, keymap: &crate::settings::KeymapConfig) {
     bind!("mod-w", CloseTab);
     bind!("mod-[", Back);
     bind!("mod-]", Forward);
-    bind!("mod-alt-i", ToggleDevTools);
+    // ⌘⌥I anywhere in the window, as in Safari: the shell hands it to the browser tab its panel shows
+    if available("mod-alt-i", None) {
+        cx.bind_keys([gpui::KeyBinding::new(&platform_combo("mod-alt-i"), ToggleDevTools, None)]);
+    }
     let reload = keymap.get(ShortcutId::BrowserReload);
     if available(reload, Some(ShortcutId::BrowserReload))
         && gpui::Keystroke::parse(&platform_combo(reload)).is_ok()
@@ -461,7 +464,7 @@ impl BrowserSurface {
         let _ = keyboard;
     }
 
-    fn toggle_devtools(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_devtools(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         if let Some(native) = &self.native {
             native.handle().borrow().toggle_devtools();
