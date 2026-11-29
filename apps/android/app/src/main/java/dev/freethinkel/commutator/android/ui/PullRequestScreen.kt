@@ -1,6 +1,8 @@
 package dev.freethinkel.commutator.android.ui
 
 import android.content.Context
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.material3.Checkbox
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.LruCache
@@ -210,6 +212,19 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
     val gutterPx = with(density) { (CODE_GUTTER_PADDING + CODE_MARKER).toPx() } + (layout?.digits ?: 0) * charWidth
     val cardInsetPx = with(density) { 32.dp.toPx() }
     var shift by remember { mutableFloatStateOf(0f) }
+
+    // Files marked Viewed, per pull request until its head moves; a viewed file opens folded.
+    // ponytail: a new head clears every file, not just the ones it changed.
+    val viewedPrefs = remember { context.getSharedPreferences("pull_request_viewed", Context.MODE_PRIVATE) }
+    var viewed by remember(url, diffFor) {
+        mutableStateOf(viewedPrefs.getString(url, null)?.split("\n")?.takeIf { it.first() == diffFor }?.drop(1)?.toSet() ?: emptySet())
+    }
+    LaunchedEffect(diff) { diff?.forEach { if (it.path in viewed) collapsedFiles[it.path] = true } }
+    fun toggleViewed(path: String) {
+        viewed = if (path in viewed) viewed - path else viewed + path
+        collapsedFiles[path] = path in viewed
+        viewedPrefs.edit().putString(url, (listOf(diffFor.orEmpty()) + viewed).joinToString("\n")).apply()
+    }
     val maxShift by rememberUpdatedState(
         ((layout?.widest ?: 0) * charWidth + with(density) { 12.dp.toPx() } - (viewport - cardInsetPx - gutterPx)).coerceAtLeast(0f),
     )
@@ -242,12 +257,14 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
             contentPadding = PaddingValues(bottom = 32.dp),
             modifier = Modifier
                 .fillMaxSize()
+                // Below the status bar, so a file's sticky header pins under it.
+                .statusBarsPadding()
                 .onSizeChanged { viewport = it.width }
                 .then(if (tab == PrTab.CODE) Modifier.scrollable(sideways, Orientation.Horizontal) else Modifier),
         ) {
             item("bar") {
                 Row(
-                    Modifier.statusBarsPadding().fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -328,7 +345,7 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
                 }
             }
             when (tab) {
-                PrTab.OVERVIEW -> overview(d, onFiles = { tab = PrTab.CODE })
+                PrTab.OVERVIEW -> overview(d)
                 PrTab.TIMELINE -> {
                     timeline(d)
                     if (d.actions.comment) item("comment") {
@@ -341,7 +358,7 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
                         }
                     }
                 }
-                PrTab.CODE -> code(diff, layout, diffError, codeStyle, charWidth, { shift }, onRetry = { scope.launch { loadDiff(d, true) } }, onOpenWeb = { openUrl(context, d.url) })
+                PrTab.CODE -> code(diff, layout, diffError, codeStyle, charWidth, { shift }, viewed, ::toggleViewed, onRetry = { scope.launch { loadDiff(d, true) } }, onOpenWeb = { openUrl(context, d.url) })
                 PrTab.CHECKS -> checks(d.checks, onOpen = { openUrl(context, it) })
             }
         }
@@ -503,7 +520,7 @@ private fun EmptyTab(text: String) {
 // ── Overview ────────────────────────────────────────────────────────────────
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
-private fun LazyListScope.overview(d: PullRequestDetail, onFiles: () -> Unit) {
+private fun LazyListScope.overview(d: PullRequestDetail) {
     item("body") {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -559,21 +576,6 @@ private fun LazyListScope.overview(d: PullRequestDetail, onFiles: () -> Unit) {
                         Spacer(Modifier.width(6.dp))
                         Text(person.display(), style = MaterialTheme.typography.labelLarge)
                     }
-                }
-            }
-        }
-    }
-    if (d.files.isNotEmpty()) {
-        item("files-h") { SectionHeader("Files · ${d.files.size}") }
-        itemsIndexed(d.files, key = { _, f -> "file-" + f.path }) { i, f ->
-            Box(Modifier.padding(horizontal = 16.dp).padding(bottom = ListItemDefaults.SegmentedGap)) {
-                SegmentedListItem(
-                    onClick = onFiles,
-                    shapes = segmentedShapes(i, d.files.size),
-                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    trailingContent = { Stat(f.additions, f.deletions) },
-                ) {
-                    Text(f.path, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = IoskeleyMono), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -763,6 +765,8 @@ private fun LazyListScope.code(
     style: TextStyle,
     charWidth: Float,
     shift: () -> Float,
+    viewed: Set<String>,
+    onViewed: (String) -> Unit,
     onRetry: () -> Unit,
     onOpenWeb: () -> Unit,
 ) {
@@ -777,7 +781,7 @@ private fun LazyListScope.code(
             Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
         }
         diff.isEmpty() -> item("diff-empty") { EmptyTab("No changes.") }
-        else -> for (file in diff) diffFile(file, layout, style, charWidth, shift, onOpenWeb)
+        else -> for (file in diff) diffFile(file, layout, style, charWidth, shift, file.path in viewed, { onViewed(file.path) }, onOpenWeb)
     }
 }
 
@@ -785,32 +789,37 @@ private fun LazyListScope.code(
 // ponytail: process-wide; key it by pull request if that ever surprises anyone.
 private val collapsedFiles = mutableStateMapOf<String, Boolean>()
 
+/** A file: its header sticks to the top while its lines scroll, with t3code's Viewed box. */
+@OptIn(ExperimentalFoundationApi::class)
 private fun LazyListScope.diffFile(
     file: PullRequestDiffFile,
     layout: DiffLayout,
     style: TextStyle,
     charWidth: Float,
     shift: () -> Float,
+    viewed: Boolean,
+    onViewed: () -> Unit,
     onOpenWeb: () -> Unit,
 ) {
     val key = file.path
-    item("diff-h-$key") {
+    stickyHeader("diff-h-$key") {
         val collapsed = collapsedFiles[key] == true
         val corner = 16.dp
-        Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp)) {
+        // Opaque around the card, so lines slide under it.
+        Box(Modifier.background(MaterialTheme.colorScheme.background).padding(start = 16.dp, end = 16.dp, top = 10.dp)) {
             Row(
                 Modifier
                     .fillMaxWidth()
                     .clip(if (collapsed) RoundedCornerShape(corner) else RoundedCornerShape(topStart = corner, topEnd = corner))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                     .clickable { collapsedFiles[key] = !collapsed }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ZIcon(if (collapsed) ZIcons.ChevronRight else ZIcons.ChevronDown, if (collapsed) "Expand" else "Collapse", Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(file.path, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = IoskeleyMono), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(file.path, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = IoskeleyMono, fontWeight = FontWeight.Medium), maxLines = 2, overflow = TextOverflow.Ellipsis)
                     val status = when (file.status) {
                         PullRequestFileStatus.ADDED -> "Added"
                         PullRequestFileStatus.DELETED -> "Deleted"
@@ -821,6 +830,7 @@ private fun LazyListScope.diffFile(
                 }
                 Spacer(Modifier.width(8.dp))
                 Stat(file.additions, file.deletions)
+                Checkbox(checked = viewed, onCheckedChange = { onViewed() })
             }
         }
     }

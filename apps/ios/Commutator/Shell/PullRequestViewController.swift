@@ -4,7 +4,8 @@ import UIKit
 /// One pull (GitHub) or merge (GitLab) request, after the desktop page: a header (repository,
 /// title, state, author, branches, size, what blocks it, the actions it offers) over the
 /// desktop's tabs, Overview, Timeline, Code and Checks. Read from the device that listed it;
-/// the patch loads the first time Code opens.
+/// the patch loads the first time Code opens: a section per file under its sticky header (with
+/// t3code's Viewed box), the lines unwrapped and scrolling sideways together past their numbers.
 // ponytail: no review comments on diff lines yet; the conversation's Comment only.
 final class PullRequestViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private enum Tab: Int, CaseIterable {
@@ -24,10 +25,8 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         case note(String)
         case heading(String)
         case labels([PullRequestLabel])
-        case file(PullRequestFileStat)
         case event(PullRequestEvent)
         case compose
-        case diffFile(Int)
         case diffLine(Int, Int)
         /// Tap to load the patch again.
         case diffRetry(String)
@@ -36,7 +35,11 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
 
     private let app: AppModel
     private let item: PullRequestItem
-    private let table = UITableView(frame: .zero, style: .plain)
+    private let table = DiffTableView(frame: .zero, style: .plain)
+    /// Drives the code's sideways scroll (its pan moved onto the table): bounce and momentum
+    /// for free, its offset copied onto the visible lines.
+    private let sideways = UIScrollView()
+    private var widest: CGFloat = 0
     private let tabs = UISegmentedControl(items: Tab.allCases.map(\.title))
     private lazy var tabBar = makeTabBar()
     private let placeholder = UILabel()
@@ -47,11 +50,16 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     private var loadTask: Task<Void, Never>?
     private var shown = Tab.overview
     private var rows: [Row] = []
+    /// Code: each file's rows, a section each after the tabs'.
+    private var fileRows: [[Row]] = []
 
     private var diff: [PullRequestDiffFile]?
     private var diffError: String?
     private var diffTask: Task<Void, Never>?
     private var collapsed: Set<Int> = []
+    /// Paths marked Viewed, kept per pull request until its head moves.
+    // ponytail: a new head clears every file, not just the ones it changed.
+    private var viewed: Set<String> = []
 
     private var acting = false
 
@@ -86,10 +94,18 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         table.register(PullRequestChipsCell.self, forCellReuseIdentifier: "labels")
         table.register(PullRequestEventCell.self, forCellReuseIdentifier: "event")
         table.register(PullRequestDiffLineCell.self, forCellReuseIdentifier: "line")
+        table.register(PullRequestFileHeaderView.self, forHeaderFooterViewReuseIdentifier: "file")
         table.register(UITableViewCell.self, forCellReuseIdentifier: "plain")
         table.frame = view.bounds
         table.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        sideways.frame = view.bounds
+        sideways.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        sideways.showsHorizontalScrollIndicator = false
+        sideways.delegate = self
+        view.addSubview(sideways)
         view.addSubview(table)
+        table.sideways = sideways.panGestureRecognizer
+        table.addGestureRecognizer(sideways.panGestureRecognizer)
 
         placeholder.font = Fonts.ui(.sans, 15)
         placeholder.textColor = Palette.secondary
@@ -116,6 +132,42 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         updateNavItems()
         reload()
         load(refresh: false)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // The back swipe from the edge first.
+        if let back = navigationController?.interactivePopGestureRecognizer { sideways.panGestureRecognizer.require(toFail: back) }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        fitSideways()
+    }
+
+    /// How far the code can scroll sideways: its widest line past the room beside the numbers.
+    private func fitSideways() {
+        let room = table.bounds.width - PullRequestDiffLineCell.gutter
+        let extra = max(0, widest - room)
+        let size = CGSize(width: sideways.bounds.width + extra, height: sideways.bounds.height)
+        if sideways.contentSize != size { sideways.contentSize = size }
+        table.allowsSideways = shown == .code && extra > 0
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView === sideways else { return }
+        for case let cell as PullRequestDiffLineCell in table.visibleCells { cell.shift = sideways.contentOffset.x }
+    }
+
+    private var viewedKey: String { "pullRequestViewed:\(item.url)" }
+
+    private func loadViewed(head: String) {
+        let saved = UserDefaults.standard.dictionary(forKey: viewedKey)
+        viewed = saved?["head"] as? String == head ? Set(saved?["paths"] as? [String] ?? []) : []
+    }
+
+    private func saveViewed() {
+        UserDefaults.standard.set(["head": detail?.headRefOid ?? "", "paths": Array(viewed)], forKey: viewedKey)
     }
 
     // MARK: Loading
@@ -179,13 +231,16 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             do {
                 let files = try await client.pullRequestDiff(deviceId: device, url: url, baseRefOid: d.baseRefOid, headRefOid: d.headRefOid, refresh: refresh)
                 guard !Task.isCancelled, let self else { return }
-                // A long patch opens folded, a file at a time; a short one open.
+                // A long patch opens folded, a file at a time; a short one open; viewed files folded.
                 if self.diff == nil {
+                    self.loadViewed(head: d.headRefOid)
                     self.collapsed = files.count > 15
                         ? Set(files.indices)
-                        : Set(files.indices.filter { files[$0].lines.count > 400 })
+                        : Set(files.indices.filter { files[$0].lines.count > 400 || self.viewed.contains(files[$0].path) })
                 }
                 self.diff = files
+                let longest = files.lazy.flatMap(\.lines).map { $0.text.utf16.count }.max() ?? 0
+                self.widest = CGFloat(longest) * PullRequestDiffLineCell.charWidth + 12
                 self.diffTask = nil
                 if self.shown == .code { self.reload() }
             } catch {
@@ -236,6 +291,8 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
 
     private func reload() {
         rows = detail.map(content) ?? []
+        fileRows = shown == .code ? (diff ?? []).indices.map(rows(file:)) : []
+        fitSideways()
         if detail == nil, let failure {
             placeholder.text = "\(failure)\nPull to try again."
             placeholder.isHidden = false
@@ -253,10 +310,6 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             if !d.reviewers.isEmpty {
                 out += [.heading("Review requested"), .note(d.reviewers.map { $0.name.isEmpty ? $0.login : "\($0.login) (\($0.name))" }.joined(separator: ", "))]
             }
-            if !d.files.isEmpty {
-                out.append(.heading("Files changed · \(d.files.count)"))
-                out += d.files.map(Row.file)
-            }
             return out
         case .timeline:
             var out: [Row] = d.timeline.isEmpty ? [.note("Nothing here yet.")] : d.timeline.map(Row.event)
@@ -268,16 +321,8 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
                 if let diffError { return [.diffRetry(diffError)] }
                 return [.note("Loading changes…")]
             }
-            if diff.isEmpty { return [.note("No changes.")] }
-            var out: [Row] = []
-            for (i, file) in diff.enumerated() {
-                out.append(.diffFile(i))
-                guard !collapsed.contains(i) else { continue }
-                if file.binary { out.append(.note("Binary file not shown.")) }
-                out += file.lines.indices.map { Row.diffLine(i, $0) }
-                if file.truncated { out.append(.note("The rest of this file is too long for here. Open it in the browser.")) }
-            }
-            return out
+            // The files are sections of their own.
+            return diff.isEmpty ? [.note("No changes.")] : []
         case .checks:
             if d.checks.isEmpty { return [.note("No checks.")] }
             let order: [PullRequestCheckState] = [.failed, .pending, .passed, .skipped]
@@ -287,19 +332,78 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         }
     }
 
-    // MARK: Table
-
-    func numberOfSections(in tableView: UITableView) -> Int { detail == nil ? 0 : 2 }
-
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 1 : rows.count }
-
-    func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? { section == 1 ? tabBar : nil }
-
-    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-        section == 1 ? UITableView.automaticDimension : 0
+    private func rows(file i: Int) -> [Row] {
+        guard let file = diff?[i], !collapsed.contains(i) else { return [] }
+        var out: [Row] = []
+        if file.binary { out.append(.note("Binary file not shown.")) }
+        out += file.lines.indices.map { Row.diffLine(i, $0) }
+        if file.truncated { out.append(.note("The rest of this file is too long for here. Open it in the browser.")) }
+        return out
     }
 
-    func tableView(_ tableView: UITableView, estimatedHeightForHeaderInSection section: Int) -> CGFloat { section == 1 ? 46 : 0 }
+    private func toggle(file i: Int) {
+        if collapsed.contains(i) { collapsed.remove(i) } else { collapsed.insert(i) }
+        reload()
+        keepHeader(file: i)
+    }
+
+    /// Viewed folds the file, as on GitHub; unchecked opens it again.
+    private func markViewed(file i: Int) {
+        guard let path = diff?[i].path else { return }
+        if viewed.contains(path) {
+            viewed.remove(path)
+            collapsed.remove(i)
+        } else {
+            viewed.insert(path)
+            collapsed.insert(i)
+        }
+        saveViewed()
+        reload()
+        keepHeader(file: i)
+    }
+
+    /// Folded while stuck at the top, the file's header stays in view.
+    private func keepHeader(file i: Int) {
+        let top = table.rect(forSection: i + 2).minY - table.adjustedContentInset.top
+        if table.contentOffset.y > top { table.setContentOffset(CGPoint(x: 0, y: top), animated: false) }
+    }
+
+    private func row(_ indexPath: IndexPath) -> Row {
+        indexPath.section == 1 ? rows[indexPath.row] : fileRows[indexPath.section - 2][indexPath.row]
+    }
+
+    // MARK: Table
+
+    func numberOfSections(in tableView: UITableView) -> Int { detail == nil ? 0 : 2 + fileRows.count }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        switch section {
+        case 0: 1
+        case 1: rows.count
+        default: fileRows[section - 2].count
+        }
+    }
+
+    func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+        switch section {
+        case 0: return nil
+        case 1: return tabBar
+        default:
+            let i = section - 2
+            guard let file = diff?[i] else { return nil }
+            let header = tableView.dequeueReusableHeaderFooterView(withIdentifier: "file") as! PullRequestFileHeaderView
+            header.configure(file, open: !collapsed.contains(i), viewed: viewed.contains(file.path),
+                             toggle: { [weak self] in self?.toggle(file: i) },
+                             markViewed: { [weak self] in self?.markViewed(file: i) })
+            return header
+        }
+    }
+
+    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
+        section == 0 ? 0 : UITableView.automaticDimension
+    }
+
+    func tableView(_ tableView: UITableView, estimatedHeightForHeaderInSection section: Int) -> CGFloat { section == 0 ? 0 : 46 }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         guard let d = detail else { return UITableViewCell() }
@@ -308,7 +412,8 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             cell.configure(d, buttons: actionButtons(d))
             return cell
         }
-        switch rows[indexPath.row] {
+        let row = self.row(indexPath)
+        switch row {
         case let .markdown(text):
             let cell = tableView.dequeueReusableCell(withIdentifier: "markdown", for: indexPath) as! PullRequestMarkdownCell
             cell.configure(text)
@@ -324,14 +429,15 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         case let .diffLine(f, l):
             let cell = tableView.dequeueReusableCell(withIdentifier: "line", for: indexPath) as! PullRequestDiffLineCell
             if let line = diff?[f].lines[l] { cell.configure(line) }
+            cell.shift = sideways.contentOffset.x
             return cell
         default:
             let cell = tableView.dequeueReusableCell(withIdentifier: "plain", for: indexPath)
             cell.backgroundColor = .clear
             cell.accessoryType = .none
-            cell.contentConfiguration = plainContent(rows[indexPath.row])
-            cell.selectionStyle = selectable(rows[indexPath.row]) ? .default : .none
-            if case let .check(check) = rows[indexPath.row], !check.url.isEmpty { cell.accessoryType = .disclosureIndicator }
+            cell.contentConfiguration = plainContent(row)
+            cell.selectionStyle = selectable(row) ? .default : .none
+            if case let .check(check) = row, !check.url.isEmpty { cell.accessoryType = .disclosureIndicator }
             return cell
         }
     }
@@ -351,16 +457,6 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             c.textProperties.font = Fonts.ui(.sansSemibold, TypeScale.size(15))
             c.directionalLayoutMargins.top = 18
             c.directionalLayoutMargins.bottom = 4
-        case let .file(file):
-            c = .valueCell()
-            c.text = file.path
-            c.textProperties.font = Fonts.ui(.mono, TypeScale.size(13))
-            c.textProperties.color = Palette.text
-            c.textProperties.numberOfLines = 1
-            c.textProperties.lineBreakMode = .byTruncatingHead
-            c.secondaryAttributedText = Self.stats(file.additions, file.deletions, size: TypeScale.size(12.5))
-            c.directionalLayoutMargins.top = 6
-            c.directionalLayoutMargins.bottom = 6
         case .compose:
             c.text = "Comment"
             c.image = UIImage(systemName: "square.and.pencil")
@@ -378,24 +474,6 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             c.image = UIImage(systemName: symbol)
             c.imageProperties.tintColor = tint
             c.imageProperties.preferredSymbolConfiguration = .init(pointSize: 15, weight: .regular)
-        case let .diffFile(i):
-            guard let file = diff?[i] else { break }
-            c = .valueCell()
-            let path = file.oldPath.isEmpty ? file.path : "\(file.oldPath) → \(file.path)"
-            c.text = path
-            c.textProperties.font = Fonts.ui(.monoMedium, TypeScale.size(13))
-            c.textProperties.color = Palette.text
-            c.textProperties.numberOfLines = 2
-            c.textProperties.lineBreakMode = .byTruncatingHead
-            let tail = NSMutableAttributedString(string: Self.word(file.status) + "  ", attributes: [.font: Fonts.ui(.sans, TypeScale.size(12)), .foregroundColor: Palette.secondary])
-            tail.append(Self.stats(file.additions, file.deletions, size: TypeScale.size(12.5)))
-            c.secondaryAttributedText = tail
-            c.image = UIImage(systemName: collapsed.contains(i) ? "chevron.right" : "chevron.down")
-            c.imageProperties.tintColor = Palette.secondary
-            c.imageProperties.preferredSymbolConfiguration = .init(pointSize: 12, weight: .semibold)
-            c.imageProperties.reservedLayoutSize = CGSize(width: 14, height: 14)
-            c.directionalLayoutMargins.top = 14
-            c.directionalLayoutMargins.bottom = 8
         default: break
         }
         return c
@@ -403,24 +481,21 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
 
     private func selectable(_ row: Row) -> Bool {
         switch row {
-        case .compose, .diffFile, .diffRetry: true
+        case .compose, .diffRetry: true
         case let .check(check): !check.url.isEmpty
         default: false
         }
     }
 
     func tableView(_ tableView: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
-        indexPath.section == 1 && selectable(rows[indexPath.row])
+        indexPath.section > 0 && selectable(row(indexPath))
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard indexPath.section == 1 else { return }
-        switch rows[indexPath.row] {
+        guard indexPath.section > 0 else { return }
+        switch row(indexPath) {
         case .compose: compose()
-        case let .diffFile(i):
-            if collapsed.contains(i) { collapsed.remove(i) } else { collapsed.insert(i) }
-            reload()
         case .diffRetry:
             diffError = nil
             loadDiff(refresh: true)
@@ -611,15 +686,6 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         case .failed: ("xmark.circle", Palette.danger)
         case .pending: ("circle.dotted.circle", Palette.warning)
         case .skipped: ("minus.circle", Palette.tertiary)
-        }
-    }
-
-    private static func word(_ status: PullRequestFileStatus) -> String {
-        switch status {
-        case .added: "Added"
-        case .deleted: "Deleted"
-        case .renamed: "Renamed"
-        case .modified: "Modified"
         }
     }
 
@@ -954,18 +1020,114 @@ final class PullRequestEventCell: UITableViewCell {
     }
 }
 
-/// One line of a patch: its number, then the text wrapped (a phone is too narrow
-/// to scroll each line sideways) in the core's syntax colours, tinted by what happened to it;
-/// a hunk header across.
+/// The pull request's table: with the code shown and wider than the screen, a sideways drag
+/// goes to `sideways` (the proxy scroll view's pan) and an upright one to the table.
+final class DiffTableView: UITableView {
+    var sideways: UIGestureRecognizer?
+    var allowsSideways = false
+
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard let pan = g as? UIPanGestureRecognizer, pan === panGestureRecognizer || pan === sideways else {
+            return super.gestureRecognizerShouldBegin(g)
+        }
+        let v = pan.velocity(in: self)
+        let across = allowsSideways && abs(v.x) > abs(v.y)
+        return pan === sideways ? across : !across && super.gestureRecognizerShouldBegin(g)
+    }
+}
+
+/// A file's sticky header: fold chevron, path, its size, and the Viewed box on the right.
+final class PullRequestFileHeaderView: UITableViewHeaderFooterView {
+    private let chevron = UIImageView()
+    private let path = UILabel()
+    private let stats = UILabel()
+    private let box = UIButton(type: .system)
+    private var toggle: (() -> Void)?
+    private var markViewed: (() -> Void)?
+
+    override init(reuseIdentifier: String?) {
+        super.init(reuseIdentifier: reuseIdentifier)
+        // Opaque, so lines slide under it; the chip tone sets it apart from them.
+        var bg = UIBackgroundConfiguration.clear()
+        bg.backgroundColor = Palette.background
+        backgroundConfiguration = bg
+        contentView.backgroundColor = Palette.chip
+        chevron.preferredSymbolConfiguration = .init(pointSize: 12, weight: .semibold)
+        chevron.tintColor = Palette.secondary
+        chevron.contentMode = .center
+        path.font = Fonts.ui(.monoMedium, TypeScale.size(13.5))
+        path.textColor = Palette.text
+        path.lineBreakMode = .byTruncatingHead
+        path.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for v in [stats, box] as [UIView] {
+            v.setContentHuggingPriority(.required, for: .horizontal)
+            v.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        box.setPreferredSymbolConfiguration(.init(pointSize: 19, weight: .regular), forImageIn: .normal)
+        box.accessibilityLabel = "Viewed"
+        box.addAction(UIAction { [weak self] _ in self?.markViewed?() }, for: .primaryActionTriggered)
+        let rule = UIView()
+        rule.backgroundColor = Palette.hairline
+        let row = UIStackView(arrangedSubviews: [chevron, path, stats, box])
+        row.spacing = 10
+        row.alignment = .center
+        row.setCustomSpacing(8, after: chevron)
+        row.setCustomSpacing(12, after: stats)
+        for v in [row, rule] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            chevron.widthAnchor.constraint(equalToConstant: 14),
+            box.widthAnchor.constraint(equalToConstant: 30),
+            box.heightAnchor.constraint(equalToConstant: 30),
+            row.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
+            row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
+            rule.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            rule.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            rule.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            rule.heightAnchor.constraint(equalToConstant: 0.5),
+        ])
+        contentView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func tapped() { toggle?() }
+
+    func configure(_ file: PullRequestDiffFile, open: Bool, viewed: Bool, toggle: @escaping () -> Void, markViewed: @escaping () -> Void) {
+        self.toggle = toggle
+        self.markViewed = markViewed
+        chevron.image = UIImage(systemName: open ? "chevron.down" : "chevron.right")
+        path.text = file.oldPath.isEmpty ? file.path : "\(file.oldPath) → \(file.path)"
+        stats.attributedText = PullRequestViewController.stats(file.additions, file.deletions, size: TypeScale.size(12.5))
+        box.setImage(UIImage(systemName: viewed ? "checkmark.square.fill" : "square"), for: .normal)
+        box.tintColor = viewed ? Palette.accent : Palette.secondary
+        box.accessibilityTraits = viewed ? [.button, .selected] : .button
+    }
+}
+
+/// One line of a patch: its number (one column, as the desktop: the new side's, a removed
+/// line's old one), then the text unwrapped in the core's syntax colours, shifted by the shared
+/// sideways scroll; tinted by what happened to it; a hunk header across.
 final class PullRequestDiffLineCell: UITableViewCell {
-    /// One column, as the desktop: the new side's number, a removed line's old one.
     private let number = UILabel()
+    private let clip = UIView()
     private let text = UILabel()
     private var numberWidth: NSLayoutConstraint!
 
     private static let font = Fonts.ui(.mono, TypeScale.size(14))
     private static let numberFont = Fonts.ui(.mono, TypeScale.size(12))
-    private static let numberWidth = ceil(("00000" as NSString).size(withAttributes: [.font: numberFont]).width)
+    private static let numberRoom = ceil(("00000" as NSString).size(withAttributes: [.font: numberFont]).width)
+    static let charWidth = ("0" as NSString).size(withAttributes: [.font: font]).width
+    /// The room left of the code: the margin, the numbers and the gap after them.
+    static let gutter = 6 + numberRoom + 10
+
+    var shift: CGFloat = 0 {
+        didSet { text.transform = CGAffineTransform(translationX: -shift, y: 0) }
+    }
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -973,21 +1135,26 @@ final class PullRequestDiffLineCell: UITableViewCell {
         number.font = Self.numberFont
         number.textColor = Palette.tertiary
         number.textAlignment = .right
+        clip.clipsToBounds = true
         text.font = Self.font
-        text.numberOfLines = 0
-        text.lineBreakMode = .byCharWrapping
-        for v in [number, text] as [UIView] {
+        text.lineBreakMode = .byClipping
+        for v in [number, clip] as [UIView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             contentView.addSubview(v)
         }
-        numberWidth = number.widthAnchor.constraint(equalToConstant: Self.numberWidth)
+        text.translatesAutoresizingMaskIntoConstraints = false
+        clip.addSubview(text)
+        numberWidth = number.widthAnchor.constraint(equalToConstant: Self.numberRoom)
         NSLayoutConstraint.activate([
             numberWidth,
             number.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 6),
-            text.leadingAnchor.constraint(equalTo: number.trailingAnchor, constant: 10),
-            text.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
-            text.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 1.5),
-            text.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -1.5),
+            clip.leadingAnchor.constraint(equalTo: number.trailingAnchor, constant: 10),
+            clip.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            clip.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 1.5),
+            clip.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -1.5),
+            text.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            text.topAnchor.constraint(equalTo: clip.topAnchor),
+            text.bottomAnchor.constraint(equalTo: clip.bottomAnchor),
             number.firstBaselineAnchor.constraint(equalTo: text.firstBaselineAnchor),
         ])
     }
@@ -996,7 +1163,7 @@ final class PullRequestDiffLineCell: UITableViewCell {
 
     func configure(_ line: PullRequestDiffLine) {
         let hunk = line.kind == .hunk
-        numberWidth.constant = hunk ? 0 : Self.numberWidth
+        numberWidth.constant = hunk ? 0 : Self.numberRoom
         number.text = (line.newLine ?? line.oldLine).map(String.init)
         let body = NSMutableAttributedString(string: line.text.isEmpty ? " " : line.text, attributes: [
             .font: Self.font, .foregroundColor: hunk ? Palette.secondary : Palette.text,
