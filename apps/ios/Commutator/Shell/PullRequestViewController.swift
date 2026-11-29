@@ -5,7 +5,7 @@ import UIKit
 /// title, state, author, branches, size, what blocks it, the actions it offers) over the
 /// desktop's tabs, Overview, Timeline, Code and Checks. Read from the device that listed it;
 /// the patch loads the first time Code opens: a section per file under its sticky header (with
-/// t3code's Viewed box), the lines unwrapped and scrolling sideways together past their numbers.
+/// t3code's Viewed box), the lines unwrapped and clipped at the edge, as t3code's.
 // ponytail: no review comments on diff lines yet; the conversation's Comment only.
 final class PullRequestViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private enum Tab: Int, CaseIterable {
@@ -35,11 +35,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
 
     private let app: AppModel
     private let item: PullRequestItem
-    private let table = DiffTableView(frame: .zero, style: .plain)
-    /// Drives the code's sideways scroll (its pan moved onto the table): bounce and momentum
-    /// for free, its offset copied onto the visible lines.
-    private let sideways = UIScrollView()
-    private var widest: CGFloat = 0
+    private let table = UITableView(frame: .zero, style: .plain)
     private let tabs = UISegmentedControl(items: Tab.allCases.map(\.title))
     private lazy var tabBar = makeTabBar()
     private let placeholder = UILabel()
@@ -98,22 +94,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         table.register(UITableViewCell.self, forCellReuseIdentifier: "plain")
         table.frame = view.bounds
         table.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        sideways.frame = view.bounds
-        sideways.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        sideways.showsHorizontalScrollIndicator = false
-        sideways.showsVerticalScrollIndicator = false
-        // Sideways only: no insets or bounce to move it up and down, never the scroll-to-top one.
-        sideways.contentInsetAdjustmentBehavior = .never
-        sideways.alwaysBounceVertical = false
-        sideways.isDirectionalLockEnabled = true
-        sideways.scrollsToTop = false
-        sideways.delegate = self
-        view.addSubview(sideways)
         view.addSubview(table)
-        table.sideways = sideways.panGestureRecognizer
-        table.addGestureRecognizer(sideways.panGestureRecognizer)
-        // The bars follow the table, not the proxy.
-        setContentScrollView(table)
 
         placeholder.font = Fonts.ui(.sans, 15)
         placeholder.textColor = Palette.secondary
@@ -140,31 +121,6 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         updateNavItems()
         reload()
         load(refresh: false)
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        // The back swipe from the edge first.
-        if let back = navigationController?.interactivePopGestureRecognizer { sideways.panGestureRecognizer.require(toFail: back) }
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        fitSideways()
-    }
-
-    /// How far the code can scroll sideways: its widest line past the room beside the numbers.
-    private func fitSideways() {
-        let room = table.bounds.width - PullRequestDiffLineCell.gutter
-        let extra = max(0, widest - room)
-        let size = CGSize(width: sideways.bounds.width + extra, height: sideways.bounds.height)
-        if sideways.contentSize != size { sideways.contentSize = size }
-        table.allowsSideways = shown == .code && extra > 0
-    }
-
-    func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard scrollView === sideways else { return }
-        for case let cell as PullRequestDiffLineCell in table.visibleCells { cell.shift = sideways.contentOffset.x }
     }
 
     private var viewedKey: String { "pullRequestViewed:\(item.url)" }
@@ -247,8 +203,6 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
                         : Set(files.indices.filter { files[$0].lines.count > 400 || self.viewed.contains(files[$0].path) })
                 }
                 self.diff = files
-                let longest = files.lazy.flatMap(\.lines).map { $0.text.utf16.count }.max() ?? 0
-                self.widest = CGFloat(longest) * PullRequestDiffLineCell.charWidth + 12
                 self.diffTask = nil
                 if self.shown == .code { self.reload() }
             } catch {
@@ -300,7 +254,6 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     private func reload() {
         rows = detail.map(content) ?? []
         fileRows = shown == .code ? (diff ?? []).indices.map(rows(file:)) : []
-        fitSideways()
         if detail == nil, let failure {
             placeholder.text = "\(failure)\nPull to try again."
             placeholder.isHidden = false
@@ -449,7 +402,6 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         case let .diffLine(f, l):
             let cell = tableView.dequeueReusableCell(withIdentifier: "line", for: indexPath) as! PullRequestDiffLineCell
             if let line = diff?[f].lines[l] { cell.configure(line) }
-            cell.shift = sideways.contentOffset.x
             return cell
         default:
             let cell = tableView.dequeueReusableCell(withIdentifier: "plain", for: indexPath)
@@ -1040,22 +992,6 @@ final class PullRequestEventCell: UITableViewCell {
     }
 }
 
-/// The pull request's table: with the code shown and wider than the screen, a sideways drag
-/// goes to `sideways` (the proxy scroll view's pan) and an upright one to the table.
-final class DiffTableView: UITableView {
-    var sideways: UIGestureRecognizer?
-    var allowsSideways = false
-
-    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-        guard let pan = g as? UIPanGestureRecognizer, pan === panGestureRecognizer || pan === sideways else {
-            return super.gestureRecognizerShouldBegin(g)
-        }
-        let v = pan.velocity(in: self)
-        let across = allowsSideways && abs(v.x) > abs(v.y)
-        return pan === sideways ? across : !across && super.gestureRecognizerShouldBegin(g)
-    }
-}
-
 /// A file's sticky header: fold chevron, path, its size, and the Viewed box on the right.
 final class PullRequestFileHeaderView: UITableViewHeaderFooterView {
     private let chevron = UIImageView()
@@ -1130,8 +1066,8 @@ final class PullRequestFileHeaderView: UITableViewHeaderFooterView {
 }
 
 /// One line of a patch: its number (one column, as the desktop: the new side's, a removed
-/// line's old one), then the text unwrapped in the core's syntax colours, shifted by the shared
-/// sideways scroll; tinted by what happened to it; a hunk header across.
+/// line's old one), then the text unwrapped in the core's syntax colours and clipped at the
+/// edge; tinted by what happened to it; a hunk header across.
 final class PullRequestDiffLineCell: UITableViewCell {
     private let number = UILabel()
     private let clip = UIView()
@@ -1141,14 +1077,7 @@ final class PullRequestDiffLineCell: UITableViewCell {
     private static let font = Fonts.ui(.mono, TypeScale.size(14))
     private static let numberFont = Fonts.ui(.mono, TypeScale.size(12))
     private static let numberRoom = ceil(("00000" as NSString).size(withAttributes: [.font: numberFont]).width)
-    static let charWidth = ("0" as NSString).size(withAttributes: [.font: font]).width
-    /// The room left of the code: the margin, the numbers and the gap after them.
-    static let gutter = 6 + numberRoom + 10
     static let height = ceil(font.lineHeight) + 3
-
-    var shift: CGFloat = 0 {
-        didSet { text.transform = CGAffineTransform(translationX: -shift, y: 0) }
-    }
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)

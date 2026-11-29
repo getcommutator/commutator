@@ -72,6 +72,8 @@ const STICKY_FILE_HEADER_BLUR: f32 = 16.0;
 const STICKY_FILE_HEADER_TINT_ALPHA_DARK: f32 = 0.40;
 const STICKY_FILE_HEADER_TINT_ALPHA_LIGHT: f32 = 0.85;
 pub const HUNK_HEADER_HEIGHT: f32 = 28.0;
+/// How many recent commits the scope menu's Commits submenu lists.
+const MENU_COMMITS: usize = 30;
 pub const DIFF_LINE_HEIGHT: f32 = 22.0;
 pub const NOTICE_HEIGHT: f32 = 24.0;
 pub const BODY_BOTTOM_PAD: f32 = 8.0;
@@ -1706,6 +1708,13 @@ pub struct Changes {
     /// Pinned commit for a [`DiffScope::Commit`] pane (sha + subject drive
     /// the fetch and the surface-tab title).
     commit: Option<GitHistoryCommit>,
+    /// Commit chosen from the scope menu's Commits submenu — unlike
+    /// [`Self::commit`] the pane stays a regular, switchable Diff tab.
+    picked_commit: Option<GitHistoryCommit>,
+    /// Recent commits for that submenu, fetched each time the menu opens.
+    menu_commits: Vec<GitHistoryCommit>,
+    menu_commits_task: Option<Task<()>>,
+    commits_sub_open: bool,
     /// Pinned turn for a [`DiffScope::Turn`] pane.
     checkpoint: Option<CheckpointPin>,
     /// File to bring into view once the diff is parsed.
@@ -1811,6 +1820,10 @@ impl Changes {
             history_view_button: None,
             history_events: None,
             commit: None,
+            picked_commit: None,
+            menu_commits: Vec::new(),
+            menu_commits_task: None,
+            commits_sub_open: false,
             checkpoint: None,
             focus_path: None,
             _observe: observe,
@@ -1970,7 +1983,7 @@ impl Changes {
         if let Some(pin) = &self.checkpoint {
             return format!("Turn {} changes", pin.turn).into();
         }
-        if let Some(commit) = &self.commit {
+        if let Some(commit) = self.commit_target() {
             let subject = commit.subject.trim();
             if !subject.is_empty() {
                 return subject.to_string().into();
@@ -2133,7 +2146,7 @@ impl Changes {
             DiffScope::History => "history".to_string(),
             DiffScope::Commit => format!(
                 "commit:{}",
-                self.commit.as_ref().map(|c| c.sha.as_str()).unwrap_or("")
+                self.commit_target().map(|c| c.sha.as_str()).unwrap_or("")
             ),
             DiffScope::Turn => match &self.checkpoint {
                 Some(pin) => format!("cp:{}:{}:{}", pin.chat_id, pin.from, pin.to),
@@ -2247,7 +2260,7 @@ impl Changes {
             _ => None,
         };
         let commit_sha = match self.scope {
-            DiffScope::Commit => match &self.commit {
+            DiffScope::Commit => match self.commit_target() {
                 Some(commit) => Some(commit.sha.clone()),
                 None => return, // a commit pane without its pin never fetches
             },
@@ -2338,9 +2351,59 @@ impl Changes {
         }
     }
 
+    /// The commit a [`DiffScope::Commit`] pane shows: its pin, else the one
+    /// picked from the scope menu.
+    fn commit_target(&self) -> Option<&GitHistoryCommit> {
+        self.commit.as_ref().or(self.picked_commit.as_ref())
+    }
+
+    fn pick_commit(&mut self, commit: GitHistoryCommit, cx: &mut Context<Self>) {
+        self.picked_commit = Some(commit);
+        self.scope = DiffScope::Commit;
+        self.reset_horizontal_scroll();
+        self.sync(cx);
+        cx.notify();
+    }
+
+    /// Load the latest commits for the scope menu's Commits submenu.
+    fn load_menu_commits(&mut self, cx: &mut Context<Self>) {
+        let Some(cwd) = self.scoped_cwd(cx) else {
+            return;
+        };
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        let target = self.desired_target(cx);
+        self.menu_commits_task = Some(cx.spawn(async move |this, cx| {
+            let mut params = serde_json::Map::new();
+            params.insert("cwd".into(), serde_json::Value::String(cwd));
+            params.insert("cursor".into(), serde_json::json!(0));
+            params.insert("limit".into(), serde_json::json!(MENU_COMMITS));
+            if let Some(target) = target {
+                params.insert("targetDeviceId".into(), serde_json::Value::String(target));
+            }
+            let result = engine
+                .client()
+                .call(methods::LIST_GIT_HISTORY, serde_json::Value::Object(params))
+                .await;
+            let Ok(page) = result.and_then(|value| {
+                serde_json::from_value::<commutator_proto::GitHistoryPage>(value)
+                    .map_err(|e| commutator_rpc::RpcError::Failed(e.to_string()))
+            }) else {
+                return;
+            };
+            this.update(cx, |changes, cx| {
+                changes.menu_commits = page.commits;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn set_scope(&mut self, scope: DiffScope, cx: &mut Context<Self>) {
         if self.scope != scope {
             self.scope = scope;
+            self.picked_commit = None;
             self.reset_horizontal_scroll();
             if scope == DiffScope::History {
                 self.history_pane(cx)
@@ -3288,7 +3351,7 @@ impl Changes {
         let mode = self.scope.mode().to_string();
         let base_ref = self.base_ref.clone();
         let commit_sha = (self.scope == DiffScope::Commit)
-            .then(|| self.commit.as_ref().map(|commit| commit.sha.clone()))
+            .then(|| self.commit_target().map(|commit| commit.sha.clone()))
             .flatten();
         let fetch_file = file.clone();
         let fetch_path = path.clone();
@@ -4110,6 +4173,8 @@ impl Changes {
                     this.close_scope_menu(cx);
                 } else {
                     this.scope_menu.open(());
+                    this.commits_sub_open = false;
+                    this.load_menu_commits(cx);
                 }
                 cx.notify();
             }))
@@ -4118,7 +4183,12 @@ impl Changes {
                     .text_size(px(12.0))
                     .line_height(px(14.0))
                     .text_color(theme.text)
-                    .child(SharedString::from(scope.label())),
+                    .child(match self.picked_commit.as_ref() {
+                        Some(commit) if scope == DiffScope::Commit => {
+                            SharedString::from(commit.sha.chars().take(7).collect::<String>())
+                        }
+                        _ => SharedString::from(scope.label()),
+                    }),
             )
             .child(
                 crate::icons::icon(crate::icons::ALT_ARROW_DOWN)
@@ -4270,13 +4340,121 @@ impl Changes {
                             format!("changes-scope-row-{ix}"),
                         )
                         .id(("changes-scope-row", ix))
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if *hovered && this.commits_sub_open {
+                                this.commits_sub_open = false;
+                                cx.notify();
+                            }
+                        }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_scope(scope, cx);
                             this.close_scope_menu(cx);
                         }))
                         .child(div().flex_1().child(SharedString::from(scope.label())))
                     }),
-                ),
+                ).child(self.render_commits_row(theme, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// "Commits ›" — hover opens the latest commits beside the menu; a pick
+    /// shows that commit's own diff in this tab (t3code's scope menu).
+    fn render_commits_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.commits_sub_open;
+        let mut row = popover::menu_row(
+            theme,
+            open || self.picked_commit.is_some(),
+            "changes-scope-commits",
+        )
+        .id("changes-scope-commits")
+        .relative()
+        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            if *hovered && !this.commits_sub_open {
+                this.commits_sub_open = true;
+                cx.notify();
+            }
+        }))
+        .on_click(cx.listener(|this, _, _, cx| {
+            cx.stop_propagation();
+            this.commits_sub_open = true;
+            cx.notify();
+        }))
+        .child(div().flex_1().child("Commits"))
+        .child(
+            crate::icons::icon(crate::icons::ALT_ARROW_RIGHT)
+                .size(px(12.0))
+                .text_color(theme.text_muted.opacity(0.7)),
+        );
+        if open {
+            row = row.child(popover::nested_menu(
+                "changes-scope-commits-sub",
+                self.render_commits_sub(theme, cx),
+                false,
+            ));
+        }
+        row.into_any_element()
+    }
+
+    fn render_commits_sub(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let now = chrono::Utc::now();
+        let picked = self.picked_commit.as_ref().map(|c| c.sha.clone());
+        let rows = self.menu_commits.iter().enumerate().map(|(ix, commit)| {
+            let when = chrono::DateTime::parse_from_rfc3339(&commit.authored_at)
+                .map(|at| crate::pull_requests::ago(at.with_timezone(&chrono::Utc), now))
+                .unwrap_or_default();
+            let short: String = commit.sha.chars().take(7).collect();
+            let pick = commit.clone();
+            popover::menu_row(
+                theme,
+                picked.as_deref() == Some(commit.sha.as_str()),
+                format!("changes-commit-row-{ix}"),
+            )
+            .id(("changes-commit-row", ix))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.pick_commit(pick.clone(), cx);
+                this.close_scope_menu(cx);
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(commit.subject.clone())),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(when)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(theme.font_mono.clone())
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(short)),
+            )
+        });
+        popover::popover_card(theme)
+            .w(px(420.0))
+            .child(
+                div()
+                    .id("changes-commits-list")
+                    .max_h(px(360.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .when(self.menu_commits.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .text_color(theme.text_muted)
+                                .child("Loading…"),
+                        )
+                    })
+                    .children(rows),
             )
             .into_any_element()
     }

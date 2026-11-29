@@ -10,9 +10,6 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.rememberScrollableState
-import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,14 +52,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,7 +67,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -110,6 +103,7 @@ import uniffi.commutator_core.PullRequestCheck
 import uniffi.commutator_core.PullRequestCheckState
 import uniffi.commutator_core.PullRequestDetail
 import uniffi.commutator_core.ChatChanges
+import uniffi.commutator_core.ChatChangesScope
 import uniffi.commutator_core.PullRequestDiffFile
 import uniffi.commutator_core.PullRequestDiffLine
 import uniffi.commutator_core.PullRequestDiffLineKind
@@ -203,16 +197,11 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
         }
     }
 
-    // Code lines scroll sideways together, past the fixed line numbers.
+    // Code lines unwrapped, clipped at the edge (as t3code's).
     val codeStyle = TextStyle(fontFamily = IoskeleyMono, fontSize = 14.sp, lineHeight = 20.sp)
     val measurer = rememberTextMeasurer()
     val charWidth = remember(measurer) { measurer.measure("0000000000", codeStyle).size.width / 10f }
     val layout = remember(diff) { diff?.let { DiffLayout(it) } }
-    var viewport by remember { mutableIntStateOf(0) }
-    val density = LocalDensity.current
-    val gutterPx = with(density) { (CODE_GUTTER_PADDING + CODE_MARKER).toPx() } + (layout?.digits ?: 0) * charWidth
-    val cardInsetPx = with(density) { 32.dp.toPx() }
-    var shift by remember { mutableFloatStateOf(0f) }
 
     // Files marked Viewed, per pull request until its head moves; a viewed file opens folded.
     // ponytail: a new head clears every file, not just the ones it changed.
@@ -225,14 +214,6 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
         viewed = if (path in viewed) viewed - path else viewed + path
         collapsedFiles[path] = path in viewed
         viewedPrefs.edit().putString(url, (listOf(diffFor.orEmpty()) + viewed).joinToString("\n")).apply()
-    }
-    val maxShift by rememberUpdatedState(
-        ((layout?.widest ?: 0) * charWidth + with(density) { 12.dp.toPx() } - (viewport - cardInsetPx - gutterPx)).coerceAtLeast(0f),
-    )
-    val sideways = rememberScrollableState { delta ->
-        val before = shift
-        shift = (shift - delta).coerceIn(0f, maxShift)
-        before - shift
     }
 
     val state = rememberLazyListState()
@@ -260,8 +241,7 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
                 .fillMaxSize()
                 // Below the status bar, so a file's sticky header pins under it.
                 .statusBarsPadding()
-                .onSizeChanged { viewport = it.width }
-                .then(if (tab == PrTab.CODE) Modifier.scrollable(sideways, Orientation.Horizontal) else Modifier),
+
         ) {
             item("bar") {
                 Row(
@@ -359,7 +339,7 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
                         }
                     }
                 }
-                PrTab.CODE -> code(diff, layout, diffError, codeStyle, charWidth, { shift }, viewed, ::toggleViewed, onRetry = { scope.launch { loadDiff(d, true) } }, onOpenWeb = { openUrl(context, d.url) })
+                PrTab.CODE -> code(diff, layout, diffError, codeStyle, charWidth, viewed, ::toggleViewed, onRetry = { scope.launch { loadDiff(d, true) } }, onOpenWeb = { openUrl(context, d.url) })
                 PrTab.CHECKS -> checks(d.checks, onOpen = { openUrl(context, it) })
             }
         }
@@ -744,9 +724,8 @@ private fun CommentComposer(text: String, onText: (String) -> Unit, enabled: Boo
 private val CODE_GUTTER_PADDING = 4.dp
 private val CODE_MARKER = 14.dp
 
-/** What the patch's lines need laid out: the widest line and the line numbers' digits. */
+/** What the patch's lines need laid out: the line numbers' digits. */
 private class DiffLayout(files: List<PullRequestDiffFile>) {
-    val widest: Int = files.maxOfOrNull { f -> f.lines.maxOfOrNull { it.text.length } ?: 0 } ?: 0
     val digits: Int = maxOf(3, (files.maxOfOrNull { f -> f.lines.maxOfOrNull { maxOf(it.oldLine ?: 0u, it.newLine ?: 0u) } ?: 0u } ?: 0u).toString().length)
 }
 
@@ -765,7 +744,6 @@ private fun LazyListScope.code(
     failure: String?,
     style: TextStyle,
     charWidth: Float,
-    shift: () -> Float,
     viewed: Set<String>,
     onViewed: (String) -> Unit,
     onRetry: () -> Unit,
@@ -782,7 +760,7 @@ private fun LazyListScope.code(
             Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
         }
         diff.isEmpty() -> item("diff-empty") { EmptyTab("No changes.") }
-        else -> for (file in diff) diffFile(file, layout, style, charWidth, shift, file.path in viewed, { onViewed(file.path) }, onOpenWeb)
+        else -> for (file in diff) diffFile(file, layout, style, charWidth, file.path in viewed, { onViewed(file.path) }, onOpenWeb)
     }
 }
 
@@ -797,7 +775,6 @@ private fun LazyListScope.diffFile(
     layout: DiffLayout,
     style: TextStyle,
     charWidth: Float,
-    shift: () -> Float,
     viewed: Boolean,
     onViewed: () -> Unit,
     onOpenWeb: () -> Unit,
@@ -836,7 +813,7 @@ private fun LazyListScope.diffFile(
         }
     }
     if (collapsedFiles[key] == true) return
-    items(file.lines.size, key = { "diff-$key-$it" }) { i -> DiffLineRow(file.lines[i], layout, style, charWidth, shift) }
+    items(file.lines.size, key = { "diff-$key-$it" }) { i -> DiffLineRow(file.lines[i], layout, style, charWidth) }
     item("diff-f-$key") {
         Column(
             Modifier
@@ -858,7 +835,7 @@ private fun LazyListScope.diffFile(
 }
 
 @Composable
-private fun DiffLineRow(line: PullRequestDiffLine, layout: DiffLayout, style: TextStyle, charWidth: Float, shift: () -> Float) {
+private fun DiffLineRow(line: PullRequestDiffLine, layout: DiffLayout, style: TextStyle, charWidth: Float) {
     val scheme = MaterialTheme.colorScheme
     val (tint, marker, markerColor) = when (line.kind) {
         PullRequestDiffLineKind.ADDED -> Triple(successColor().copy(alpha = 0.12f), "+", successColor())
@@ -887,9 +864,7 @@ private fun DiffLineRow(line: PullRequestDiffLine, layout: DiffLayout, style: Te
                 color = if (line.kind == PullRequestDiffLineKind.HUNK) scheme.onSurfaceVariant else scheme.onSurface,
                 softWrap = false,
                 maxLines = 1,
-                modifier = Modifier
-                    .wrapContentWidth(Alignment.Start, unbounded = true)
-                    .offset { IntOffset(-shift().roundToInt(), 0) },
+                modifier = Modifier.wrapContentWidth(Alignment.Start, unbounded = true),
             )
         }
     }
@@ -926,17 +901,16 @@ private fun LazyListScope.checks(checks: List<PullRequestCheck>, onOpen: (String
 // ── A chat's changes ────────────────────────────────────────────────────────
 
 /**
- * A chat's changes, the desktop's Changes panel on a phone: Working tree (uncommitted) or
- * Latest turn, drawn as the Code tab draws a pull request's patch.
+ * A chat's changes, the desktop's Changes panel on a phone: Uncommitted, Branch changes (against
+ * the default branch) or Latest turn, drawn as the Code tab draws a pull request's patch.
  */
-// ponytail: the sideways-scroll setup repeats PullRequestScreen's; a shared holder once a third diff screen turns up.
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ChatChangesScreen(model: AppModel, chatId: String, onBack: () -> Unit) {
     val client by model.client.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var latestTurn by rememberSaveable { mutableStateOf(false) }
+    var picked by rememberSaveable { mutableStateOf(ChatChangesScope.UNCOMMITTED) }
     var changes by remember { mutableStateOf<ChatChanges?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
@@ -944,13 +918,13 @@ fun ChatChangesScreen(model: AppModel, chatId: String, onBack: () -> Unit) {
     suspend fun load() {
         val c = client ?: return
         try {
-            changes = c.chatChanges(chatId, latestTurn)
+            changes = c.chatChanges(chatId, picked)
             failure = null
         } catch (e: CoreException) {
             failure = e.reason()
         }
     }
-    LaunchedEffect(client, latestTurn) {
+    LaunchedEffect(client, picked) {
         changes = null
         failure = null
         load()
@@ -961,23 +935,10 @@ fun ChatChangesScreen(model: AppModel, chatId: String, onBack: () -> Unit) {
     val measurer = rememberTextMeasurer()
     val charWidth = remember(measurer) { measurer.measure("0000000000", codeStyle).size.width / 10f }
     val layout = remember(files) { files?.let { DiffLayout(it) } }
-    var viewport by remember { mutableIntStateOf(0) }
-    val density = LocalDensity.current
-    val gutterPx = with(density) { (CODE_GUTTER_PADDING + CODE_MARKER).toPx() } + (layout?.digits ?: 0) * charWidth
-    val cardInsetPx = with(density) { 32.dp.toPx() }
-    var shift by remember { mutableFloatStateOf(0f) }
-    val maxShift by rememberUpdatedState(
-        ((layout?.widest ?: 0) * charWidth + with(density) { 12.dp.toPx() } - (viewport - cardInsetPx - gutterPx)).coerceAtLeast(0f),
-    )
-    val sideways = rememberScrollableState { delta ->
-        val before = shift
-        shift = (shift - delta).coerceIn(0f, maxShift)
-        before - shift
-    }
 
     // Viewed paths, per chat and scope, kept until unchecked.
     val prefs = remember { context.getSharedPreferences("chat_viewed", Context.MODE_PRIVATE) }
-    val viewedKey = "$chatId:${if (latestTurn) "turn" else "tree"}"
+    val viewedKey = "$chatId:$picked"
     var viewed by remember(viewedKey) { mutableStateOf(prefs.getStringSet(viewedKey, null)?.toSet() ?: emptySet()) }
     LaunchedEffect(files) { files?.forEach { if (it.path in viewed) collapsedFiles[it.path] = true } }
     fun toggleViewed(path: String) {
@@ -998,8 +959,7 @@ fun ChatChangesScreen(model: AppModel, chatId: String, onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .onSizeChanged { viewport = it.width }
-                .scrollable(sideways, Orientation.Horizontal),
+
         ) {
             item("bar") {
                 Row(
@@ -1008,20 +968,32 @@ fun ChatChangesScreen(model: AppModel, chatId: String, onBack: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TonalCircleButton(ZIcons.Back, "Back", onClick = onBack)
-                    Text("Changes", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    Column(Modifier.weight(1f)) {
+                        Text("Changes", style = MaterialTheme.typography.titleLarge)
+                        changes?.base?.let { Text("vs $it", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
                     changes?.takeIf { it.files.isNotEmpty() }?.let { Stat(it.additions.toULong(), it.deletions.toULong()) }
                 }
             }
             item("scope") {
-                Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Pill("Working tree", !latestTurn, onClick = { latestTurn = false })
-                    Pill("Latest turn", latestTurn, onClick = { latestTurn = true })
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("Uncommitted", picked == ChatChangesScope.UNCOMMITTED, onClick = { picked = ChatChangesScope.UNCOMMITTED })
+                    Pill("Branch changes", picked == ChatChangesScope.BRANCH, onClick = { picked = ChatChangesScope.BRANCH })
+                    Pill("Latest turn", picked == ChatChangesScope.LATEST_TURN, onClick = { picked = ChatChangesScope.LATEST_TURN })
                 }
             }
             if (files?.isEmpty() == true) {
-                item("empty") { EmptyTab(if (latestTurn) "No changes in the latest turn." else "No uncommitted changes.") }
+                item("empty") {
+                    EmptyTab(
+                        when (picked) {
+                            ChatChangesScope.UNCOMMITTED -> "No uncommitted changes."
+                            ChatChangesScope.BRANCH -> "No changes vs ${changes?.base ?: "the default branch"}."
+                            ChatChangesScope.LATEST_TURN -> "No changes this turn."
+                        },
+                    )
+                }
             } else {
-                code(files, layout, failure, codeStyle, charWidth, { shift }, viewed, ::toggleViewed, onRetry = { scope.launch { load() } }, onOpenWeb = {})
+                code(files, layout, failure, codeStyle, charWidth, viewed, ::toggleViewed, onRetry = { scope.launch { load() } }, onOpenWeb = {})
             }
             if (changes?.truncated == true) item("cut") { Notice("The host cut this diff at its size limit.", MaterialTheme.colorScheme.onSurfaceVariant) }
         }

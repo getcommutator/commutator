@@ -231,6 +231,32 @@ pub struct ChatChanges {
     pub deletions: u32,
     /// The host cut the patch at its size cap.
     pub truncated: bool,
+    /// Branch changes: the branch compared with.
+    pub base: Option<String>,
+}
+
+/// The desktop Changes panel's scopes a phone offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ChatChangesScope {
+    Uncommitted,
+    Branch,
+    LatestTurn,
+}
+
+/// The desktop's preselected base (`ui::changes::default_base_ref`): the
+/// default branch, listed first, unless it's the chat's own branch (a repo
+/// without `origin/HEAD` lists the checked-out one first); then main/master.
+fn default_base_ref(branches: &[String], current: Option<&str>) -> Option<String> {
+    let first = branches.first()?;
+    if current != Some(first.as_str()) {
+        return Some(first.clone());
+    }
+    ["main", "master"]
+        .into_iter()
+        .find(|c| branches.iter().any(|b| b == c))
+        .map(str::to_owned)
+        .or_else(|| branches.iter().find(|b| current != Some(b.as_str())).cloned())
+        .or(Some(first.clone()))
 }
 
 /// A phone screen doesn't need more of one file; the web has the rest.
@@ -277,8 +303,9 @@ impl CoreClient {
     }
 
     /// A chat's changes on its host, as the desktop's Changes panel reads
-    /// them: uncommitted (`latest_turn` false) or since its last turn began.
-    pub async fn chat_changes(&self, chat_id: String, latest_turn: bool) -> CoreResult<ChatChanges> {
+    /// them in `scope`. Branch changes compare with the repository's default
+    /// branch (the desktop's preselected base).
+    pub async fn chat_changes(&self, chat_id: String, scope: ChatChangesScope) -> CoreResult<ChatChanges> {
         let workspace = self.client.workspace();
         let row = workspace
             .session(&chat_id)
@@ -288,18 +315,33 @@ impl CoreClient {
             .clone()
             .filter(|c| !c.is_empty())
             .ok_or_else(|| CoreError::InvalidArgument { message: "This chat has no folder.".into() })?;
-        let device_id = row.device_id.clone();
+        let (device_id, branch) = (row.device_id.clone(), row.branch.clone());
+        drop(workspace);
         let client = self.client.clone();
-        let mode = if latest_turn { "turn" } else { "workingTree" };
-        let diff = on_runtime(async move { client.checkout_diff(&device_id, &cwd, mode, &chat_id).await }).await?;
-        let mut files = parse_patch(&diff.patch);
-        files.iter_mut().for_each(highlight);
-        Ok(ChatChanges {
-            files,
-            additions: diff.additions,
-            deletions: diff.deletions,
-            truncated: diff.truncated,
+        on_runtime(async move {
+            let (mode, base) = match scope {
+                ChatChangesScope::Uncommitted => ("workingTree", None),
+                ChatChangesScope::LatestTurn => ("turn", None),
+                ChatChangesScope::Branch => {
+                    let branches = client.list_branches(&device_id, &cwd).await?;
+                    let base = default_base_ref(&branches, branch.as_deref()).ok_or_else(|| {
+                        commutator_client::ClientError::HostError("This repository has no branch to compare with.".into())
+                    })?;
+                    ("branch", Some(base))
+                }
+            };
+            let diff = client.checkout_diff(&device_id, &cwd, mode, &chat_id, base.as_deref()).await?;
+            let mut files = parse_patch(&diff.patch);
+            files.iter_mut().for_each(highlight);
+            Ok(ChatChanges {
+                files,
+                additions: diff.additions,
+                deletions: diff.deletions,
+                truncated: diff.truncated,
+                base,
+            })
         })
+        .await
     }
 
     /// Approve, merge, mark ready, close or reopen. A refusal is a

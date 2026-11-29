@@ -1,16 +1,16 @@
 import UIKit
 
-/// A chat's changes, the desktop's Changes panel on a phone: Working tree (uncommitted) or
-/// Latest turn, a section per file under its sticky header with the Viewed box, the lines
-/// unwrapped in syntax colours and scrolling sideways together past their numbers.
+/// A chat's changes, the desktop's Changes panel on a phone: Uncommitted, Branch changes
+/// (against the default branch) or Latest turn, a section per file under its sticky header with the Viewed box, the lines
+/// unwrapped in syntax colours and clipped at the edge.
 // ponytail: the pull request screen's Code tab runs the same table; a shared pane once a
 // third diff screen turns up.
 final class ChatChangesViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private let app: AppModel
     private let chatId: String
-    private let table = DiffTableView(frame: .zero, style: .plain)
-    private let sideways = UIScrollView()
-    private let scope = UISegmentedControl(items: ["Working Tree", "Latest Turn"])
+    private let table = UITableView(frame: .zero, style: .plain)
+    private let scope = UISegmentedControl(items: ["Uncommitted", "Branch changes", "Latest turn"])
+    private static let scopes: [ChatChangesScope] = [.uncommitted, .branch, .latestTurn]
     private let placeholder = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
 
@@ -20,7 +20,6 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
     private var collapsed: Set<Int> = []
     /// Each file's rows, a section each; rebuilt by `reload`.
     private var sections: [[Row]] = []
-    private var widest: CGFloat = 0
     /// Paths marked Viewed, per chat and scope.
     // ponytail: kept until unchecked; a later edit to the file doesn't clear it.
     private var viewed: Set<String> = []
@@ -35,8 +34,8 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
     required init?(coder: NSCoder) { fatalError() }
 
     private var files: [PullRequestDiffFile] { changes?.files ?? [] }
-    private var latestTurn: Bool { scope.selectedSegmentIndex == 1 }
-    private var viewedKey: String { "chatViewed:\(chatId):\(latestTurn ? "turn" : "tree")" }
+    private var picked: ChatChangesScope { Self.scopes[scope.selectedSegmentIndex] }
+    private var viewedKey: String { "chatViewed:\(chatId):\(picked)" }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -48,7 +47,13 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
             self.changes = nil
             self.load()
         }, for: .valueChanged)
-        navigationItem.titleView = scope
+        title = "Changes"
+        // Under the bar, as the table's header: three scopes don't fit beside Back.
+        let bar = UIView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 48))
+        scope.frame = bar.bounds.insetBy(dx: 16, dy: 8)
+        scope.autoresizingMask = [.flexibleWidth]
+        bar.addSubview(scope)
+        table.tableHeaderView = bar
 
         table.backgroundColor = .clear
         table.separatorStyle = .none
@@ -60,21 +65,9 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
         table.register(PullRequestDiffLineCell.self, forCellReuseIdentifier: "line")
         table.register(UITableViewCell.self, forCellReuseIdentifier: "note")
         table.register(PullRequestFileHeaderView.self, forHeaderFooterViewReuseIdentifier: "file")
-        for v in [sideways, table] as [UIScrollView] {
-            v.frame = view.bounds
-            v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            view.addSubview(v)
-        }
-        sideways.showsHorizontalScrollIndicator = false
-        sideways.showsVerticalScrollIndicator = false
-        sideways.contentInsetAdjustmentBehavior = .never
-        sideways.alwaysBounceVertical = false
-        sideways.isDirectionalLockEnabled = true
-        sideways.scrollsToTop = false
-        sideways.delegate = self
-        table.sideways = sideways.panGestureRecognizer
-        table.addGestureRecognizer(sideways.panGestureRecognizer)
-        setContentScrollView(table)
+        table.frame = view.bounds
+        table.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(table)
 
         placeholder.font = Fonts.ui(.sans, 15)
         placeholder.textColor = Palette.secondary
@@ -94,28 +87,6 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
         load()
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        if let back = navigationController?.interactivePopGestureRecognizer { sideways.panGestureRecognizer.require(toFail: back) }
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        fitSideways()
-    }
-
-    private func fitSideways() {
-        let extra = max(0, widest - (table.bounds.width - PullRequestDiffLineCell.gutter))
-        let size = CGSize(width: sideways.bounds.width + extra, height: sideways.bounds.height)
-        if sideways.contentSize != size { sideways.contentSize = size }
-        table.allowsSideways = extra > 0
-    }
-
-    func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard scrollView === sideways else { return }
-        for case let cell as PullRequestDiffLineCell in table.visibleCells { cell.shift = sideways.contentOffset.x }
-    }
-
     // MARK: Loading
 
     private func load() {
@@ -129,10 +100,10 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
             placeholder.isHidden = true
             reload()
         }
-        let id = chatId, turn = latestTurn
+        let id = chatId, picked = picked
         task = Task { @MainActor [weak self] in
             do {
-                let c = try await client.chatChanges(chatId: id, latestTurn: turn)
+                let c = try await client.chatChanges(chatId: id, scope: picked)
                 guard !Task.isCancelled, let self else { return }
                 self.show(c)
             } catch {
@@ -151,6 +122,7 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
         let first = changes == nil
         changes = c
         failure = nil
+        navigationItem.subtitle = c.base.map { "vs \($0)" }
         viewed = Set(UserDefaults.standard.stringArray(forKey: viewedKey) ?? [])
         // A long diff opens folded, a file at a time; a short one open; viewed files folded.
         if first {
@@ -158,8 +130,6 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
                 ? Set(c.files.indices)
                 : Set(c.files.indices.filter { c.files[$0].lines.count > 400 || viewed.contains(c.files[$0].path) })
         }
-        let longest = c.files.lazy.flatMap(\.lines).map { $0.text.utf16.count }.max() ?? 0
-        widest = CGFloat(longest) * PullRequestDiffLineCell.charWidth + 12
         reload()
     }
 
@@ -168,13 +138,16 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
             placeholder.text = "\(failure)\nPull to try again."
             placeholder.isHidden = false
         } else if let changes, changes.files.isEmpty {
-            placeholder.text = latestTurn ? "No changes in the latest turn." : "No uncommitted changes."
+            placeholder.text = switch picked {
+            case .uncommitted: "No uncommitted changes."
+            case .branch: "No changes vs \(changes.base ?? "the default branch")."
+            case .latestTurn: "No changes this turn."
+            }
             placeholder.isHidden = false
         } else {
             placeholder.isHidden = true
         }
         sections = files.indices.map(rows)
-        fitSideways()
         table.reloadData()
     }
 
@@ -250,7 +223,6 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
         case let .line(l):
             let cell = tableView.dequeueReusableCell(withIdentifier: "line", for: indexPath) as! PullRequestDiffLineCell
             cell.configure(files[indexPath.section].lines[l])
-            cell.shift = sideways.contentOffset.x
             return cell
         case let .note(text):
             let cell = tableView.dequeueReusableCell(withIdentifier: "note", for: indexPath)

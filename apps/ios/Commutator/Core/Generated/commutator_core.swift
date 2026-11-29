@@ -1166,9 +1166,10 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     /**
      * A chat's changes on its host, as the desktop's Changes panel reads
-     * them: uncommitted (`latest_turn` false) or since its last turn began.
+     * them in `scope`. Branch changes compare with the repository's default
+     * branch (the desktop's preselected base).
      */
-    func chatChanges(chatId: String, latestTurn: Bool) async throws  -> ChatChanges
+    func chatChanges(chatId: String, scope: ChatChangesScope) async throws  -> ChatChanges
     
     /**
      * A comment on the conversation.
@@ -2175,14 +2176,15 @@ open func actOnPullRequest(deviceId: String, url: String, action: PullRequestAct
     
     /**
      * A chat's changes on its host, as the desktop's Changes panel reads
-     * them: uncommitted (`latest_turn` false) or since its last turn began.
+     * them in `scope`. Branch changes compare with the repository's default
+     * branch (the desktop's preselected base).
      */
-open func chatChanges(chatId: String, latestTurn: Bool)async throws  -> ChatChanges  {
+open func chatChanges(chatId: String, scope: ChatChangesScope)async throws  -> ChatChanges  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_commutator_mobile_fn_method_coreclient_chat_changes(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(chatId),FfiConverterBool.lower(latestTurn)
+                        self.uniffiCloneHandle(),FfiConverterString.lower(chatId),FfiConverterTypeChatChangesScope_lower(scope)
                 )
             },
             pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
@@ -6196,17 +6198,25 @@ public struct ChatChanges: Equatable, Hashable {
      * The host cut the patch at its size cap.
      */
     public var truncated: Bool
+    /**
+     * Branch changes: the branch compared with.
+     */
+    public var base: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(files: [PullRequestDiffFile], additions: UInt32, deletions: UInt32, 
         /**
          * The host cut the patch at its size cap.
-         */truncated: Bool) {
+         */truncated: Bool, 
+        /**
+         * Branch changes: the branch compared with.
+         */base: String?) {
         self.files = files
         self.additions = additions
         self.deletions = deletions
         self.truncated = truncated
+        self.base = base
     }
 
     
@@ -6228,7 +6238,8 @@ public struct FfiConverterTypeChatChanges: FfiConverterRustBuffer {
                 files: FfiConverterSequenceTypePullRequestDiffFile.read(from: &buf), 
                 additions: FfiConverterUInt32.read(from: &buf), 
                 deletions: FfiConverterUInt32.read(from: &buf), 
-                truncated: FfiConverterBool.read(from: &buf)
+                truncated: FfiConverterBool.read(from: &buf), 
+                base: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -6237,6 +6248,7 @@ public struct FfiConverterTypeChatChanges: FfiConverterRustBuffer {
         FfiConverterUInt32.write(value.additions, into: &buf)
         FfiConverterUInt32.write(value.deletions, into: &buf)
         FfiConverterBool.write(value.truncated, into: &buf)
+        FfiConverterOptionString.write(value.base, into: &buf)
     }
 }
 
@@ -14151,6 +14163,82 @@ public func FfiConverterTypeBusyPolicy_lift(_ buf: RustBuffer) throws -> BusyPol
 #endif
 public func FfiConverterTypeBusyPolicy_lower(_ value: BusyPolicy) -> RustBuffer {
     return FfiConverterTypeBusyPolicy.lower(value)
+}
+
+
+
+/**
+ * The desktop Changes panel's scopes a phone offers.
+ */
+
+public enum ChatChangesScope: Equatable, Hashable {
+    
+    case uncommitted
+    case branch
+    case latestTurn
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ChatChangesScope: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChatChangesScope: FfiConverterRustBuffer {
+    typealias SwiftType = ChatChangesScope
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChatChangesScope {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .uncommitted
+        
+        case 2: return .branch
+        
+        case 3: return .latestTurn
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ChatChangesScope, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .uncommitted:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .branch:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .latestTurn:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatChangesScope_lift(_ buf: RustBuffer) throws -> ChatChangesScope {
+    return try FfiConverterTypeChatChangesScope.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatChangesScope_lower(_ value: ChatChangesScope) -> RustBuffer {
+    return FfiConverterTypeChatChangesScope.lower(value)
 }
 
 
@@ -22070,7 +22158,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_commutator_mobile_checksum_method_coreclient_act_on_pull_request() != 25643) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_commutator_mobile_checksum_method_coreclient_chat_changes() != 47188) {
+    if (uniffi_commutator_mobile_checksum_method_coreclient_chat_changes() != 41311) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_comment_on_pull_request() != 64046) {

@@ -1265,23 +1265,42 @@ impl Client {
     }
 
     /// A chat checkout's changes on its host (`GetCheckoutDiff`): `mode`
-    /// `workingTree` (uncommitted) or `turn` (since `chat_id`'s last turn began).
+    /// `workingTree` (uncommitted), `branch` (since its merge base with
+    /// `base_ref`) or `turn` (since `chat_id`'s last turn began).
     pub async fn checkout_diff(
         &self,
         device_id: &str,
         cwd: &str,
         mode: &str,
         chat_id: &str,
+        base_ref: Option<&str>,
     ) -> Result<commutator_proto::CheckoutDiff> {
         if self.inner.is_demo() {
             return Err(ClientError::Unsupported("changes in Demo mode".into()));
+        }
+        let mut params = serde_json::json!({ "cwd": cwd, "mode": mode, "chatId": chat_id, "targetDeviceId": device_id });
+        if let Some(base) = base_ref {
+            params["baseRef"] = base.into();
+        }
+        let value = self
+            .inner
+            .host_rpc(device_id, commutator_rpc::methods::GET_CHECKOUT_DIFF, params)
+            .await?;
+        serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))
+    }
+
+    /// `repo_path`'s local branches on its host (`ListBranches`), the
+    /// repository's default branch first.
+    pub async fn list_branches(&self, device_id: &str, repo_path: &str) -> Result<Vec<String>> {
+        if self.inner.is_demo() {
+            return Err(ClientError::Unsupported("branches in Demo mode".into()));
         }
         let value = self
             .inner
             .host_rpc(
                 device_id,
-                commutator_rpc::methods::GET_CHECKOUT_DIFF,
-                serde_json::json!({ "cwd": cwd, "mode": mode, "chatId": chat_id, "targetDeviceId": device_id }),
+                commutator_rpc::methods::LIST_BRANCHES,
+                serde_json::json!({ "repoPath": repo_path, "targetDeviceId": device_id }),
             )
             .await?;
         serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))
