@@ -353,7 +353,6 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
             let counts = Dictionary(all.map { ($0.author, 1) }, uniquingKeysWith: +)
             let ordered = counts.keys.sorted { (counts[$0]!, $1) > (counts[$1]!, $0) }
             let avatars = Dictionary(all.map { ($0.author, $0.authorAvatarUrl) }, uniquingKeysWith: { a, b in a ?? b })
-            let current = f.author
             let people = UIDeferredMenuElement.uncached { [weak self] completion in
                 Task { @MainActor in
                     var images: [String: UIImage] = [:]
@@ -364,12 +363,14 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
                         for await (name, image) in group { images[name] = image }
                     }
                     completion(ordered.map { name in
-                        UIAction(title: name, image: images[name], state: name == current ? .on : .off) { _ in self?.set { $0.author = name } }
+                        UIAction(title: name, image: images[name]) { _ in self?.set { $0.author = name } }
                     })
                 }
             }
-            return UIMenu(options: .singleSelection, children: [
-                UIAction(title: "Anyone", image: UIImage(systemName: "square.stack"), state: current.isEmpty ? .on : .off) { [weak self] _ in self?.set { $0.author = "" } },
+            // No checkmarks: their column would push the pictures in, and the
+            // chip already names the author picked.
+            return UIMenu(children: [
+                UIAction(title: "Anyone", image: UIImage(systemName: "square.stack")) { [weak self] _ in self?.set { $0.author = "" } },
                 people,
             ])
         }
