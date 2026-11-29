@@ -77,7 +77,21 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
             let filters = self?.dataSource?.sectionIdentifier(for: index) == .filters
             var config = UICollectionLayoutListConfiguration(appearance: .plain)
             config.backgroundColor = .clear
-            config.showsSeparators = false
+            // t3code's hairlines between rows: from the text column (the cell's
+            // separator guide) to the right margin.
+            config.showsSeparators = !filters
+            config.separatorConfiguration.color = Palette.hairline
+            config.itemSeparatorHandler = { [weak self] path, sep in
+                var sep = sep
+                sep.topSeparatorVisibility = .hidden
+                // The next group's header draws its own line.
+                if let ds = self?.dataSource, let section = ds.sectionIdentifier(for: path.section),
+                   path.item == ds.snapshot().numberOfItems(inSection: section) - 1 {
+                    sep.bottomSeparatorVisibility = .hidden
+                }
+                sep.bottomSeparatorInsets.trailing = env.container.effectiveContentInsets.trailing + 16
+                return sep
+            }
             config.headerMode = filters ? .none : .supplementary
             config.headerTopPadding = 0
             return NSCollectionLayoutSection.list(using: config, layoutEnvironment: env)
@@ -620,6 +634,7 @@ final class PullRequestCell: UICollectionViewListCell {
             column.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
             column.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
             column.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),
+            separatorLayoutGuide.leadingAnchor.constraint(equalTo: column.leadingAnchor),
         ])
         var bg = UIBackgroundConfiguration.listPlainCell()
         bg.backgroundColor = .clear
