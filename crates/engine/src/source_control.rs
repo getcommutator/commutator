@@ -1647,10 +1647,21 @@ impl GitCheckoutInspector {
                 .or_else(|| (remotes.len() == 1).then(|| remotes[0].to_owned()));
         }
 
+        // `gh pr checkout` of a fork's pull request names the fork by URL in
+        // `branch.<name>.remote`, not by a remote: that URL is the repository.
+        let direct_url = remote_name
+            .as_deref()
+            .filter(|remote| parse_git_remote(remote).is_some())
+            .map(str::to_owned);
+        if direct_url.is_some() {
+            remote_name = None;
+        }
         // A push URL that isn't a remote (a fork's
         // `DISABLED--push-to-your-fork-origin-instead`) falls back to the
         // fetch URL, which still identifies the repository.
-        let remote_url = if let Some(remote) = remote_name.as_deref() {
+        let remote_url = if direct_url.is_some() {
+            direct_url
+        } else if let Some(remote) = remote_name.as_deref() {
             self.git_optional(&checkout_root, &["remote", "get-url", "--push", remote])
                 .await
                 .filter(|url| parse_git_remote(url).is_some())
@@ -2751,6 +2762,22 @@ mod tests {
             }
             SystemProcessRunner.run(request).await
         }
+    }
+
+    #[tokio::test]
+    async fn a_fork_branch_named_by_url_resolves_to_that_fork() {
+        // What `gh pr checkout` leaves for a fork's pull request: no upstream,
+        // and the fork's URL where a remote's name would be.
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path();
+        run_git(checkout, &["init", "--quiet"]);
+        run_git(checkout, &["remote", "add", "origin", "git@github.com:acme/app.git"]);
+        run_git(checkout, &["-c", "user.name=T", "-c", "user.email=t@e", "commit", "--allow-empty", "--quiet", "-m", "x"]);
+        run_git(checkout, &["branch", "-M", "feature"]);
+        run_git(checkout, &["config", "branch.feature.remote", "https://github.com/fork/app.git"]);
+        let source = ChangeRequestResolver::new().inspect_checkout(checkout).await.unwrap();
+        assert_eq!(source.branch.remote_url.as_deref(), Some("https://github.com/fork/app.git"));
+        assert_eq!(source.branch.owner.as_deref(), Some("fork"));
     }
 
     fn run_git(cwd: &Path, args: &[&str]) {
