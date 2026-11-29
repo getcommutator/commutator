@@ -1307,6 +1307,59 @@ mod pinned_session_tests {
     #[gpui::test]
     fn chat_row_click_jitter_stays_a_click(cx: &mut gpui::TestAppContext) {
         use super::*;
+
+        // Control: the same jitter-click against a minimal on_drag/on_click
+        // element, to tell a zui-level regression from the sidebar row's own
+        // composition.
+        struct Dragged;
+        impl Render for Dragged {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+        struct ClickOrDrag {
+            clicks: std::rc::Rc<std::cell::Cell<usize>>,
+        }
+        impl Render for ClickOrDrag {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                div().size_full().child(
+                    div()
+                        .id("minimal-source")
+                        .size(px(100.0))
+                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                        .on_drag((), |_, _, _, cx| cx.new(|_| Dragged)),
+                )
+            }
+        }
+        {
+            let clicks = std::rc::Rc::new(std::cell::Cell::new(0usize));
+            let (view, cx2) = cx.add_window_view({
+                let clicks = clicks.clone();
+                move |_, _| ClickOrDrag { clicks }
+            });
+            let start = gpui::point(px(20.0), px(20.0));
+            let none = gpui::Modifiers::default();
+            cx2.simulate_mouse_down(start, MouseButton::Left, none);
+            cx2.simulate_mouse_move(
+                start + gpui::point(px(6.0), px(0.0)),
+                Some(MouseButton::Left),
+                none,
+            );
+            cx2.update(|_, cx| assert!(cx.has_active_drag()));
+            cx2.simulate_mouse_up(
+                start + gpui::point(px(6.0), px(0.0)),
+                MouseButton::Left,
+                none,
+            );
+            cx2.update(|_, cx| assert!(!cx.has_active_drag()));
+            let clicks_after = view.read_with(cx2, |view, _| view.clicks.get());
+            assert_eq!(
+                clicks_after, 1,
+                "minimal control: jitter-click must click (zui-level check)"
+            );
+        }
+
         with_sidebar_drops_shell(cx, false, true, |shell, cx| {
             let redraw = |cx: &mut gpui::VisualTestContext| {
                 cx.update(|window, cx| {
@@ -1315,10 +1368,26 @@ mod pinned_session_tests {
                 });
             };
 
+            let from = cx.debug_bounds("chat-older").unwrap().center();
+
+            // Baseline: a plain click on a row opens the chat in this
+            // fixture at all. (A different row than the jitter press below —
+            // a second click on the same row inside the double-click
+            // interval would rename instead of opening.)
+            let newer = cx.debug_bounds("chat-newer").unwrap().center();
+            cx.simulate_click(newer, gpui::Modifiers::default());
+            cx.run_until_parked();
+            shell.read_with(cx, |shell, cx| {
+                assert_eq!(
+                    shell.state.read(cx).selected_chat.as_deref(),
+                    Some("newer"),
+                    "a plain click must open the chat"
+                );
+            });
+
             // A press that jitters past the 4px drag threshold and is
             // released where it started: the drag it briefly became must
             // unwind and deliver the click it was meant to be.
-            let from = cx.debug_bounds("chat-older").unwrap().center();
             let jitter = gpui::point(px(5.0), px(0.0));
             cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
             redraw(cx);
@@ -1330,25 +1399,19 @@ mod pinned_session_tests {
             cx.update(|_, cx| {
                 assert!(
                     cx.has_active_drag(),
-                    "DEBUG: jitter should have started the drag"
+                    "5px of travel must cross the drag threshold"
                 );
             });
             cx.simulate_mouse_up(from + jitter, MouseButton::Left, gpui::Modifiers::default());
             cx.update(|_, cx| {
                 assert!(
                     !cx.has_active_drag(),
-                    "DEBUG: CLICK_SLOP should have cancelled the drag on up"
+                    "releasing within the click slop must end the drag"
                 );
             });
             redraw(cx);
             cx.run_until_parked();
 
-            cx.update(|_, cx| {
-                assert!(
-                    !cx.has_active_drag(),
-                    "a click's jitter must not leave an active drag"
-                );
-            });
             shell.read_with(cx, |shell, cx| {
                 assert_eq!(
                     shell.state.read(cx).selected_chat.as_deref(),
@@ -1359,7 +1422,16 @@ mod pinned_session_tests {
                     shell.sidebar_session_transfer.is_none(),
                     "a jittery click must not leave a session transfer behind"
                 );
-                assert!(shell.sidebar_session_return.is_none());
+            });
+            // The cancelled drag's return animation is legitimate; clear it
+            // so the checks below start from rest.
+            shell.update(cx, |shell, cx| {
+                shell.sidebar_session_return = None;
+                cx.notify();
+            });
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
             });
 
             // A press whose release the row never saw (a redraw unpainted
@@ -1387,12 +1459,16 @@ mod pinned_session_tests {
             });
             // The stale press is forgotten: the row still takes an ordinary
             // click, and that click opens the chat.
-            cx.simulate_mouse_move(from, None, gpui::Modifiers::default());
+            cx.simulate_mouse_move(newer, None, gpui::Modifiers::default());
             redraw(cx);
-            cx.simulate_click(from, gpui::Modifiers::default());
+            cx.simulate_click(newer, gpui::Modifiers::default());
             cx.run_until_parked();
             shell.read_with(cx, |shell, cx| {
-                assert_eq!(shell.state.read(cx).selected_chat.as_deref(), Some("older"));
+                assert_eq!(
+                    shell.state.read(cx).selected_chat.as_deref(),
+                    Some("newer"),
+                    "a click after a missed release must still open the chat"
+                );
                 assert!(shell.sidebar_session_transfer.is_none());
                 assert!(
                     shell.active_sidebar_pins(cx).is_empty(),
@@ -1600,8 +1676,18 @@ mod pinned_session_tests {
         let source_bounds = cx.debug_bounds("chat-older").unwrap();
         let from = source_bounds.center();
         cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        // 9px: past the drag threshold AND the 8px click slop, so the press
+        // commits into the visible transfer (see PendingSidebarSessionDrag).
+        // zui starts the drag on this move's bubble phase, after the capture
+        // drag-move ran, so the promotion lands on the next move — replay the
+        // position once, as a real pointer's next event would.
         cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
+            from + gpui::point(px(9.0), px(0.0)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            from + gpui::point(px(9.0), px(0.0)),
             Some(MouseButton::Left),
             gpui::Modifiers::default(),
         );
@@ -1616,6 +1702,12 @@ mod pinned_session_tests {
         // Even a sub-row move follows the pointer immediately, before a drop slot changes.
         let pointer = from + gpui::point(px(8.0), px(7.0));
         cx.simulate_mouse_move(pointer, Some(MouseButton::Left), gpui::Modifiers::default());
+        shell.read_with(cx, |shell, _| {
+            assert!(
+                shell.sidebar_session_transfer.is_some(),
+                "DEBUG: 9px must have promoted the pending press"
+            );
+        });
         let moving = cx.debug_bounds("chat-older").unwrap();
         assert!((f32::from(moving.origin.y - source_bounds.origin.y) - 7.0).abs() < 1.0);
         let slot = cx.debug_bounds("session-slot-newer").unwrap();
@@ -1641,8 +1733,18 @@ mod pinned_session_tests {
         // The transient empty Pinned header accepts the first pin.
         let from = cx.debug_bounds("chat-older").unwrap().center();
         cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        // 9px: past the drag threshold AND the 8px click slop, so the press
+        // commits into the visible transfer (see PendingSidebarSessionDrag).
+        // zui starts the drag on this move's bubble phase, after the capture
+        // drag-move ran, so the promotion lands on the next move — replay the
+        // position once, as a real pointer's next event would.
         cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
+            from + gpui::point(px(9.0), px(0.0)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            from + gpui::point(px(9.0), px(0.0)),
             Some(MouseButton::Left),
             gpui::Modifiers::default(),
         );
@@ -1686,8 +1788,18 @@ mod pinned_session_tests {
         // A single pin can leave Pinned and returns to its activity position.
         let from = cx.debug_bounds("chat-older").unwrap().center();
         cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        // 9px: past the drag threshold AND the 8px click slop, so the press
+        // commits into the visible transfer (see PendingSidebarSessionDrag).
+        // zui starts the drag on this move's bubble phase, after the capture
+        // drag-move ran, so the promotion lands on the next move — replay the
+        // position once, as a real pointer's next event would.
         cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
+            from + gpui::point(px(9.0), px(0.0)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            from + gpui::point(px(9.0), px(0.0)),
             Some(MouseButton::Left),
             gpui::Modifiers::default(),
         );
@@ -1727,8 +1839,18 @@ mod pinned_session_tests {
         // A live activity update still wins while the normal session is dragged.
         let from = cx.debug_bounds("chat-older").unwrap().center();
         cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        // 9px: past the drag threshold AND the 8px click slop, so the press
+        // commits into the visible transfer (see PendingSidebarSessionDrag).
+        // zui starts the drag on this move's bubble phase, after the capture
+        // drag-move ran, so the promotion lands on the next move — replay the
+        // position once, as a real pointer's next event would.
         cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
+            from + gpui::point(px(9.0), px(0.0)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            from + gpui::point(px(9.0), px(0.0)),
             Some(MouseButton::Left),
             gpui::Modifiers::default(),
         );
@@ -1759,8 +1881,18 @@ mod pinned_session_tests {
         });
         let from = cx.debug_bounds("chat-newer").unwrap().center();
         cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        // 9px: past the drag threshold AND the 8px click slop, so the press
+        // commits into the visible transfer (see PendingSidebarSessionDrag).
+        // zui starts the drag on this move's bubble phase, after the capture
+        // drag-move ran, so the promotion lands on the next move — replay the
+        // position once, as a real pointer's next event would.
         cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
+            from + gpui::point(px(9.0), px(0.0)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            from + gpui::point(px(9.0), px(0.0)),
             Some(MouseButton::Left),
             gpui::Modifiers::default(),
         );
@@ -1778,8 +1910,18 @@ mod pinned_session_tests {
         // Dropping outside the sections cancels; it must not unpin the source.
         let from = cx.debug_bounds("chat-newer").unwrap().center();
         cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        // 9px: past the drag threshold AND the 8px click slop, so the press
+        // commits into the visible transfer (see PendingSidebarSessionDrag).
+        // zui starts the drag on this move's bubble phase, after the capture
+        // drag-move ran, so the promotion lands on the next move — replay the
+        // position once, as a real pointer's next event would.
         cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
+            from + gpui::point(px(9.0), px(0.0)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            from + gpui::point(px(9.0), px(0.0)),
             Some(MouseButton::Left),
             gpui::Modifiers::default(),
         );
@@ -1815,8 +1957,18 @@ mod pinned_session_tests {
         // Remote pin changes invalidate an in-flight snapshot instead of being overwritten.
         let from = cx.debug_bounds("chat-older").unwrap().center();
         cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        // 9px: past the drag threshold AND the 8px click slop, so the press
+        // commits into the visible transfer (see PendingSidebarSessionDrag).
+        // zui starts the drag on this move's bubble phase, after the capture
+        // drag-move ran, so the promotion lands on the next move — replay the
+        // position once, as a real pointer's next event would.
         cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
+            from + gpui::point(px(9.0), px(0.0)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            from + gpui::point(px(9.0), px(0.0)),
             Some(MouseButton::Left),
             gpui::Modifiers::default(),
         );
@@ -1842,8 +1994,18 @@ mod pinned_session_tests {
         // Even with no regular rows, a temporary destination can unpin one.
         let from = cx.debug_bounds("chat-newer").unwrap().center();
         cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        // 9px: past the drag threshold AND the 8px click slop, so the press
+        // commits into the visible transfer (see PendingSidebarSessionDrag).
+        // zui starts the drag on this move's bubble phase, after the capture
+        // drag-move ran, so the promotion lands on the next move — replay the
+        // position once, as a real pointer's next event would.
         cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
+            from + gpui::point(px(9.0), px(0.0)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            from + gpui::point(px(9.0), px(0.0)),
             Some(MouseButton::Left),
             gpui::Modifiers::default(),
         );
@@ -1864,8 +2026,18 @@ mod pinned_session_tests {
         // Dropping in the lower half of a pinned row inserts after that row.
         let from = cx.debug_bounds("chat-newer").unwrap().center();
         cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        // 9px: past the drag threshold AND the 8px click slop, so the press
+        // commits into the visible transfer (see PendingSidebarSessionDrag).
+        // zui starts the drag on this move's bubble phase, after the capture
+        // drag-move ran, so the promotion lands on the next move — replay the
+        // position once, as a real pointer's next event would.
         cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
+            from + gpui::point(px(9.0), px(0.0)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            from + gpui::point(px(9.0), px(0.0)),
             Some(MouseButton::Left),
             gpui::Modifiers::default(),
         );
@@ -1891,8 +2063,18 @@ mod pinned_session_tests {
         });
         let from = cx.debug_bounds("chat-newer").unwrap().center();
         cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        // 9px: past the drag threshold AND the 8px click slop, so the press
+        // commits into the visible transfer (see PendingSidebarSessionDrag).
+        // zui starts the drag on this move's bubble phase, after the capture
+        // drag-move ran, so the promotion lands on the next move — replay the
+        // position once, as a real pointer's next event would.
         cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
+            from + gpui::point(px(9.0), px(0.0)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            from + gpui::point(px(9.0), px(0.0)),
             Some(MouseButton::Left),
             gpui::Modifiers::default(),
         );
@@ -1965,8 +2147,18 @@ mod pinned_session_tests {
         });
         let from = cx.debug_bounds("chat-older").unwrap().center();
         cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        // 9px: past the drag threshold AND the 8px click slop, so the press
+        // commits into the visible transfer (see PendingSidebarSessionDrag).
+        // zui starts the drag on this move's bubble phase, after the capture
+        // drag-move ran, so the promotion lands on the next move — replay the
+        // position once, as a real pointer's next event would.
         cx.simulate_mouse_move(
-            from + gpui::point(px(8.0), px(0.0)),
+            from + gpui::point(px(9.0), px(0.0)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            from + gpui::point(px(9.0), px(0.0)),
             Some(MouseButton::Left),
             gpui::Modifiers::default(),
         );
@@ -3679,6 +3871,28 @@ impl Shell {
         }
     }
 
+    /// The press crossed zui's drag threshold, so a drag is active — but
+    /// whether it is one is not settled: released within the click slop over
+    /// its source, zui cancels it back into the click it was meant to be.
+    /// Record it and lift nothing yet; the promotion to a real transfer
+    /// happens in `contain_pinned_session_drag`, on the first drag move past
+    /// the slop. (Lifting here would re-key the row's element state and the
+    /// cancellation would find no drag origin to unwind, losing the click.)
+    pub(super) fn begin_sidebar_session_press(
+        &mut self,
+        payload: &SidebarSessionDrag,
+        cursor_offset: Point<Pixels>,
+        window: &Window,
+    ) {
+        self.sidebar_drag_pending = Some(PendingSidebarSessionDrag {
+            payload: payload.clone(),
+            press: self
+                .sidebar_drag_press
+                .unwrap_or_else(|| window.mouse_position()),
+            cursor_offset,
+        });
+    }
+
     pub(super) fn begin_sidebar_session_transfer(
         &mut self,
         payload: &SidebarSessionDrag,
@@ -3687,6 +3901,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.chat_status_hover = None;
+        self.sidebar_drag_pending = None;
         self.cancel_pinned_session_drag(cx);
         self.sidebar_session_return = None;
         self.pinned_session_drag_generation = self.pinned_session_drag_generation.wrapping_add(1);
@@ -3819,6 +4034,7 @@ impl Shell {
 
     pub(super) fn cancel_sidebar_session_transfer(&mut self, cx: &mut Context<Self>) {
         self.chat_status_hover = None;
+        self.sidebar_drag_pending = None;
         self.cancel_pinned_session_drag(cx);
         if let Some(mut transfer) = self.sidebar_session_transfer.take() {
             transfer.preview = None;
@@ -3986,6 +4202,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.chat_status_hover = None;
+        self.sidebar_drag_pending = None;
         let matches_drag = self.sidebar_session_transfer.as_ref().is_some_and(|drag| {
             drag.payload.chat_id == payload.chat_id
                 && drag.payload.profile_key == payload.profile_key

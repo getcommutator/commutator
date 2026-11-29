@@ -1279,6 +1279,29 @@ struct SidebarSessionDrag {
     profile_key: String,
 }
 
+/// zui's CLICK_SLOP: a drag released over its source within this travel of
+/// its press is cancelled there and delivered as the click it was meant to
+/// be. The sidebar's visible lift must not begin before it (see
+/// [`PendingSidebarSessionDrag`]).
+const SIDEBAR_DRAG_LIFT_SLOP: f64 = 8.0;
+
+/// A chat-row press that crossed zui's 4px drag threshold but has not yet
+/// traveled past the 8px click slop. [`Shell::begin_sidebar_session_transfer`]
+/// (the row's visible lift) waits: lifting repaints the row as a deferred
+/// overlay under a fresh element state, so zui's drag-to-click cancellation —
+/// which reads the pressed row's own drag origin — can no longer reach it,
+/// and a click whose press jittered past the threshold would commit as a
+/// drag and swallow the click. Until the pointer travels past the slop the
+/// invisible ghost carries the drag and the row stays in place, keeping the
+/// cancellation armed; a release within the slop clicks as intended.
+struct PendingSidebarSessionDrag {
+    payload: SidebarSessionDrag,
+    /// Where the press went down: travel is measured from here.
+    press: Point<Pixels>,
+    /// Grab offset within the row, handed to the transfer once it begins.
+    cursor_offset: Point<Pixels>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SidebarSessionDrop {
     Pinned(usize),
@@ -2123,6 +2146,13 @@ pub struct Shell {
     pinned_session_drag_generation: u64,
     sidebar_session_transfer: Option<SidebarSessionTransfer>,
     sidebar_session_return: Option<SidebarSessionReturn>,
+    /// A chat-row drag past zui's threshold but not yet past its click slop:
+    /// the visible lift (and the transfer it begins) is deferred until the
+    /// pointer travels past the slop, so a jittery click still clicks.
+    sidebar_drag_pending: Option<PendingSidebarSessionDrag>,
+    /// Where the chat-row press that may become a drag went down, recorded by
+    /// the row's mouse-down listener for [`PendingSidebarSessionDrag::press`].
+    sidebar_drag_press: Option<Point<Pixels>>,
     /// Pending pin intents are scoped to the active profile and engine attachment.
     sidebar_pin_write: Option<sidebar_pins::PendingSidebarPins>,
     sidebar_pin_write_generation: u64,
@@ -2599,6 +2629,8 @@ impl Shell {
             pinned_session_drag_generation: 0,
             sidebar_session_transfer: None,
             sidebar_session_return: None,
+            sidebar_drag_pending: None,
+            sidebar_drag_press: None,
             sidebar_pin_write: None,
             sidebar_pin_write_generation: 0,
             sidebar_pin_write_notice: None,
@@ -5033,9 +5065,26 @@ impl Shell {
     fn contain_pinned_session_drag(
         &mut self,
         event: &gpui::DragMoveEvent<SidebarSessionDrag>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A drag still inside the click slop stays a deferred press: the row
+        // is unlifted and zui can still cancel the drag into a click. Only
+        // once the pointer travels past the slop does the press commit and
+        // the transfer (the visible lift) begin.
+        if let Some(pending) = self.sidebar_drag_pending.take() {
+            if (event.event.position - pending.press).magnitude() > SIDEBAR_DRAG_LIFT_SLOP {
+                self.begin_sidebar_session_transfer(
+                    &pending.payload,
+                    pending.cursor_offset,
+                    window,
+                    cx,
+                );
+            } else {
+                self.sidebar_drag_pending = Some(pending);
+                return;
+            }
+        }
         if let Some(transfer) = self.sidebar_session_transfer.as_mut() {
             transfer.pointer = event.event.position;
             cx.notify();
@@ -8475,10 +8524,15 @@ impl Shell {
                 })
                 .cursor_pointer()
                 // Pressing, scrolling or opening the menu puts the hover card
-                // away: the row has the pointer's intent now.
+                // away: the row has the pointer's intent now. A left press
+                // also records where it went down: the drag it may become
+                // measures its travel from here before it lifts the row.
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| this.dismiss_session_card(cx)),
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.sidebar_drag_press = Some(event.position);
+                        this.dismiss_session_card(cx);
+                    }),
                 )
                 .on_scroll_wheel(cx.listener(|this, _, _, cx| this.dismiss_session_card(cx)))
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
@@ -8507,8 +8561,8 @@ impl Shell {
             .when_some(drag, |el, payload| {
                 let shell = cx.entity();
                 el.on_drag(payload, move |payload, point, window, cx| {
-                    shell.update(cx, |shell, cx| {
-                        shell.begin_sidebar_session_transfer(payload, point, window, cx);
+                    shell.update(cx, |shell, _| {
+                        shell.begin_sidebar_session_press(payload, point, window);
                     });
                     cx.stop_propagation();
                     cx.new(|_| DragGhost)
@@ -9144,6 +9198,12 @@ impl Shell {
             && (!cx.has_active_drag() || !self.pinned_session_drag_is_valid(cx))
         {
             self.cancel_pinned_session_drag(cx);
+        }
+        // A deferred press whose drag ended without ever leaving the click
+        // slop (zui cancelled it into a click, or it simply died) leaves
+        // nothing to lift; forget it here too.
+        if !cx.has_active_drag() {
+            self.sidebar_drag_pending = None;
         }
 
         // Keyed rows: (stable key, estimated height, element) — the key + height
@@ -12927,6 +12987,9 @@ impl Render for Shell {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    // Whatever the release decided — click, drop, or zui's
+                    // drag-to-click cancellation — the deferred press is over.
+                    this.sidebar_drag_pending = None;
                     if this.sidebar_session_transfer.is_some() {
                         cx.notify();
                     }
@@ -12935,6 +12998,7 @@ impl Render for Shell {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.sidebar_drag_pending = None;
                     if this.sidebar_session_transfer.is_some() {
                         cx.notify();
                     }
