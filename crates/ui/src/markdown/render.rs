@@ -656,8 +656,9 @@ pub fn render_block(
                     .and_then(|block| match block {
                         Block::Paragraph { runs } => runs.first()?.style.task.as_ref(),
                         _ => None,
-                    })
-                    .filter(|_| opts.tasks.is_some());
+                    });
+                // Without `tasks` (PR bodies, transcripts) the box is drawn
+                // read-only rather than leaving `[x]` as text.
                 let marker: gpui::AnyElement = if let Some(task) = task {
                     let toggle = opts.tasks.as_ref().and_then(|ui| ui.toggle.clone());
                     let marker = task.clone();
