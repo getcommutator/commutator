@@ -1403,8 +1403,8 @@ impl PullRequestDetailPage {
             .as_ref()
             .map_or(self.url.clone(), |d| d.url.clone());
         let (web, link, inside) = (url.clone(), url.clone(), url.clone());
-        let gitlab = url::Url::parse(&url)
-            .is_ok_and(|url| url.host_str().is_some_and(|host| host.contains("gitlab")));
+        // A self-hosted GitLab needn't name itself in its host; its links do.
+        let gitlab = handoff::is_gitlab(&url);
         let (noun, host, sigil) = if gitlab { ("MR", "GitLab", "!") } else { ("PR", "GitHub", "#") };
         let mut card = crate::popover::popover_card(theme)
             .w(px(240.0))
@@ -1568,7 +1568,7 @@ impl PullRequestDetailPage {
                     item(
                         "pr-menu-close",
                         icons::LUCIDE_GIT_PULL_REQUEST_CLOSED,
-                        "Close pull request".into(),
+                        format!("Close {}", if gitlab { "merge request" } else { "pull request" }),
                     )
                     .text_color(theme.danger)
                     .on_click(cx.listener(|page, _, _, cx| {
@@ -1586,7 +1586,7 @@ impl PullRequestDetailPage {
                     item(
                         "pr-menu-reopen",
                         icons::LUCIDE_GIT_PULL_REQUEST_ARROW,
-                        "Reopen pull request".into(),
+                        format!("Reopen {}", if gitlab { "merge request" } else { "pull request" }),
                     )
                     .on_click(cx.listener(|page, _, _, cx| {
                         page.close_menu(cx);
