@@ -888,8 +888,26 @@ impl Host {
         }
     }
     /// Runs `script` in the page; `done` gets its result as JSON.
+    // Straight to WebKit: wry queues scripts (and drops their callbacks) until
+    // its own navigation delegate sees a load finish, and ours replaces it.
     pub fn eval_with_callback(&self, script: &str, done: impl Fn(String) + Send + 'static) {
-        let _ = self.web.evaluate_script_with_callback(script, done);
+        let handler = block2::RcBlock::new(move |value: *mut AnyObject, _: *mut NSError| {
+            let json = unsafe { value.as_ref() }.and_then(|value| {
+                let data = unsafe {
+                    objc2_foundation::NSJSONSerialization::dataWithJSONObject_options_error(
+                        value,
+                        objc2_foundation::NSJSONWritingOptions::FragmentsAllowed,
+                    )
+                }
+                .ok()?;
+                Some(String::from_utf8_lossy(&data.to_vec()).into_owned())
+            });
+            done(json.unwrap_or_default());
+        });
+        unsafe {
+            self.view
+                .evaluateJavaScript_completionHandler(&NSString::from_str(script), Some(&handler));
+        }
     }
     /// Removes the data of `kinds` WebKit keeps for `host`'s site in this
     /// profile's store: the records named `host` or a domain it is under.
