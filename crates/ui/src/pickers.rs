@@ -3623,7 +3623,10 @@ impl Pickers {
         let below = (self.title.is_some() || self.state.read(cx).selected_chat.is_none())
             && matches!(
                 kind,
-                PickerKind::HarnessModel | PickerKind::Branch | PickerKind::Checkout
+                PickerKind::HarnessModel
+                    | PickerKind::Branch
+                    | PickerKind::Checkout
+                    | PickerKind::Access
             );
         gpui::canvas(
             move |bounds, window, cx| {
@@ -4041,14 +4044,12 @@ impl Pickers {
             &theme,
             cx,
         );
-        let access_chip = self.access_chip(&theme, true, cx);
         div()
             .flex_none()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(4.0))
-            .children(access_chip)
             .child(attach_overlay_end(
                 project_chip,
                 &mut overlay,
@@ -4077,11 +4078,13 @@ impl Pickers {
             .read(cx)
             .selected_space_row()
             .is_some_and(|space| space.git_detected);
+        let theme = Theme::of(cx).clone();
+        // The access mode leads the row, git or not (Zeron's layout).
+        let access_chip = self.access_chip(&theme, false, cx);
         if !git {
-            return None;
+            return access_chip.map(|chip| workspace_footer_row().child(chip).into_any_element());
         }
         self.ensure_refs(false, cx);
-        let theme = Theme::of(cx).clone();
         let closing = (self.open.closing_since(), self.menu_geometry().below);
         let mut overlay: Option<(PickerKind, AnyElement)> = match self.mounted_kind() {
             Some(PickerKind::Branch) => {
@@ -4134,6 +4137,7 @@ impl Pickers {
         );
         Some(
             workspace_footer_row()
+                .children(access_chip)
                 .child(attach_overlay_below(
                     branch_chip,
                     &mut overlay,
