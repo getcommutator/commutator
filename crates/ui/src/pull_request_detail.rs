@@ -150,7 +150,7 @@ enum Tab {
 
 const TABS: [(Tab, &str); 4] = [
     (Tab::Summary, "Summary"),
-    (Tab::Timeline, "Timeline"),
+    (Tab::Timeline, "Overview"),
     (Tab::Code, "Code"),
     (Tab::Checks, "Checks"),
 ];
@@ -251,6 +251,8 @@ struct ParsedDiff {
     rows: Vec<CodeRow>,
     files: Vec<(String, usize)>,
     pairs: Vec<Vec<crate::changes::LinePair>>,
+    /// Word-level marks for changed lines, computed once when parsing the patch.
+    emphasis: Vec<Vec<std::ops::Range<usize>>>,
     /// Per-file (additions, deletions), counted from the patch itself.
     stats: Vec<(u64, u64)>,
     /// Widest code line, in display columns, across the whole patch.
@@ -299,9 +301,23 @@ impl ParsedDiff {
                 }))
             })
             .collect();
+        let pairs = code::split_files(&rows, &files);
+        let mut emphasis = vec![Vec::new(); rows.len()];
+        for (left, right) in pairs.iter().flatten() {
+            let (Some(left), Some(right)) = (*left, *right) else {
+                continue;
+            };
+            let (left, right) = (left as usize, right as usize);
+            if rows[left].kind == LineKind::Del && rows[right].kind == LineKind::Add {
+                let (old, new) = crate::changes::word_emphasis(&rows[left].text, &rows[right].text);
+                emphasis[left] = old;
+                emphasis[right] = new;
+            }
+        }
         Arc::new(Self {
             hashes,
-            pairs: code::split_files(&rows, &files),
+            pairs,
+            emphasis,
             gutter: code::code_gutter(&rows),
             patch,
             rows,
@@ -467,6 +483,14 @@ pub struct PullRequestDetailPage {
     /// The page's own width, measured after layout (a frame late).
     page_width: Option<f32>,
     scroll: widgets::PageScroll,
+    /// Timeline rows are virtualized so scrolling only lays out visible comments.
+    timeline_list: gpui::ListState,
+    timeline_bar: crate::popover::MenuScrollbarState,
+    review_scroll_repaint: crate::popover::ScrollRepaintThrottle,
+    timeline_scroll_repaint: crate::popover::ScrollRepaintThrottle,
+    timeline_for: Option<String>,
+    timeline_events: Vec<Event>,
+    timeline_dirty: bool,
     comment_input: Entity<crate::composer::ComposerInput>,
     comment_subscription: Option<Subscription>,
     /// A comment is being posted.
@@ -551,6 +575,13 @@ impl PullRequestDetailPage {
             code_pane_width: None,
             page_width: None,
             scroll: widgets::PageScroll::default(),
+            timeline_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(800.0)),
+            timeline_bar: Default::default(),
+            review_scroll_repaint: Default::default(),
+            timeline_scroll_repaint: Default::default(),
+            timeline_for: None,
+            timeline_events: Vec::new(),
+            timeline_dirty: true,
             comment_input: cx.new(|cx| {
                 crate::composer::ComposerInput::with_context(
                     "Write a comment… Type @ to mention someone",
@@ -609,7 +640,17 @@ impl PullRequestDetailPage {
             // and re-pins the sticky header.
             let _ = page_handle.update(cx, |page, cx| {
                 page.review.jumped = None;
-                cx.notify();
+                if page.review_scroll_repaint.should_repaint() {
+                    cx.notify();
+                }
+            });
+        });
+        let page_handle = cx.weak_entity();
+        page.timeline_list.set_scroll_handler(move |_, _, cx| {
+            let _ = page_handle.update(cx, |page, cx| {
+                if page.timeline_scroll_repaint.should_repaint() {
+                    cx.notify();
+                }
             });
         });
         page.comment_subscription =
@@ -630,6 +671,7 @@ impl PullRequestDetailPage {
         if let Some(snapshot) = cached.filter(|_| !stale) {
             page.fetched = Some(snapshot.fetched);
             page.detail = Some(snapshot.detail);
+            page.timeline_dirty = true;
             page.body = Some(snapshot.body);
             page.activity_bodies = snapshot.activity;
             page.diff_refresh_owed = snapshot.diff_refresh_owed;
@@ -937,6 +979,7 @@ impl PullRequestDetailPage {
                         page.body = Some(snapshot.body.clone());
                         page.activity_bodies = snapshot.activity.clone();
                         page.detail = Some(snapshot.detail.clone());
+                        page.timeline_dirty = true;
                         page.cache.borrow_mut().put(page.target.clone(), page.url.clone(), snapshot);
                     }
                     Err(error) => page.error = Some(error),
@@ -1060,6 +1103,12 @@ impl PullRequestDetailPage {
         crate::markdown::render::clear_selection_surface(&self.selection_prefix);
         self.tab = tab;
         self.scroll.scroll.set_offset(gpui::Point::default());
+        if tab == Tab::Timeline {
+            self.timeline_list.scroll_to(gpui::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.0),
+            });
+        }
         if tab == Tab::Code && self.diff.is_none() && self.diff_task.is_none() {
             self.load_diff(false, cx);
         }
@@ -1839,14 +1888,22 @@ impl PullRequestDetailPage {
     /// each, a push with its commits under it.
     fn render_timeline(
         &mut self,
-        detail: &ChangeRequestDetail,
         theme: &Theme,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mono = theme.font_mono.clone();
-        let events = timeline(detail);
-        if events.is_empty() {
+        if self.timeline_dirty {
+            self.timeline_events = self.detail.as_ref().map(timeline).unwrap_or_default();
+            self.timeline_dirty = false;
+        }
+        let event_count = self.timeline_events.len();
+        let key = self.url.clone();
+        if self.timeline_for.as_deref() != Some(key.as_str()) {
+            self.timeline_for = Some(key);
+            self.timeline_list.reset(event_count);
+        } else if self.timeline_list.item_count() != event_count {
+            self.timeline_list.reset(event_count);
+        }
+        if self.timeline_events.is_empty() {
             return div()
                 .id("pr-activity-empty")
                 .py(px(32.0))
@@ -1856,211 +1913,236 @@ impl PullRequestDetailPage {
                 .child("Nothing yet: no comments, reviews or commits.")
                 .into_any_element();
         }
-        let mut column = div()
-            .id("pr-timeline")
-            .debug_selector(|| "pr-timeline".into())
-            .flex()
-            .flex_col()
-            .gap(px(14.0));
-        for (n, event) in events.into_iter().enumerate() {
-            let (glyph, color, said): (&'static str, gpui::Hsla, String) = match &event.what {
-                Happened::Opened => (
-                    icons::LUCIDE_GIT_PULL_REQUEST_ARROW,
-                    theme.success,
-                    "opened this".into(),
+        crate::overscroll::overscroll(
+            "pr-timeline-overscroll",
+            crate::overscroll::OverscrollSource::List(self.timeline_list.clone()),
+            div()
+                .id("pr-timeline")
+                .debug_selector(|| "pr-timeline".into())
+                .size_full()
+                .child(
+                    gpui::list(self.timeline_list.clone(), cx.processor(Self::render_timeline_row))
+                        .size_full()
+                        .with_sizing_behavior(gpui::ListSizingBehavior::Auto),
                 ),
-                Happened::Commented(_) => (
-                    icons::LUCIDE_MESSAGE_SQUARE,
-                    theme.text_muted,
-                    "commented".into(),
-                ),
-                Happened::Reviewed(_, state) => match state.as_str() {
-                    "APPROVED" => (icons::LUCIDE_CIRCLE_CHECK, theme.success, "approved".into()),
-                    "CHANGES_REQUESTED" => (
-                        icons::LUCIDE_CIRCLE_X,
-                        theme.danger,
-                        "requested changes".into(),
-                    ),
-                    _ => (icons::EYE, theme.text_muted, "reviewed".into()),
-                },
-                Happened::Commits(c) => (
-                    icons::LUCIDE_GIT_COMMIT,
-                    theme.text_muted,
-                    format!(
-                        "pushed {} commit{}",
-                        c.len(),
-                        if c.len() == 1 { "" } else { "s" }
-                    ),
-                ),
-                Happened::Merged => (
-                    icons::LUCIDE_GIT_MERGE,
-                    crate::pull_requests::merged_color(theme),
-                    "merged this".into(),
-                ),
-                Happened::Closed => (
-                    icons::LUCIDE_GIT_PULL_REQUEST_CLOSED,
+        )
+        .into_any_element()
+    }
+
+    fn render_timeline_row(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(event) = self.timeline_events.get(index).cloned() else {
+            return div().into_any_element();
+        };
+        let Some(detail) = self.detail.as_ref() else {
+            return div().into_any_element();
+        };
+        let event_count = self.timeline_events.len();
+        let n = index;
+        let theme = Theme::of(cx).clone();
+        let mono = theme.font_mono.clone();
+        let (glyph, color, said): (&'static str, gpui::Hsla, String) = match &event.what {
+            Happened::Opened => (
+                icons::LUCIDE_GIT_PULL_REQUEST_ARROW,
+                theme.success,
+                "opened this".into(),
+            ),
+            Happened::Commented(_) => (
+                icons::LUCIDE_MESSAGE_SQUARE,
+                theme.text_muted,
+                "commented".into(),
+            ),
+            Happened::Reviewed(_, state) => match state.as_str() {
+                "APPROVED" => (icons::LUCIDE_CIRCLE_CHECK, theme.success, "approved".into()),
+                "CHANGES_REQUESTED" => (
+                    icons::LUCIDE_CIRCLE_X,
                     theme.danger,
-                    "closed this".into(),
+                    "requested changes".into(),
                 ),
-            };
-            let body = match &event.what {
-                Happened::Commented(i) | Happened::Reviewed(i, _) => self
-                    .activity_bodies
-                    .get(*i)
-                    .filter(|_| {
-                        detail
-                            .activity_comments()
-                            .nth(*i)
-                            .is_some_and(|c| !c.body.trim().is_empty())
-                    })
-                    .map(|body| (*i, body.clone())),
-                _ => None,
-            };
-            let card = body.is_some();
-            let who = if event.who.is_empty() {
-                String::new()
-            } else {
-                format!("{} ", event.who)
-            };
-            let name = gpui::HighlightStyle {
-                color: Some(theme.text),
-                font_weight: Some(gpui::FontWeight::MEDIUM),
-                ..Default::default()
-            };
-            let line = div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .text_size(px(12.0))
-                .text_color(theme.text_muted)
-                .child(if card {
-                    crate::pull_requests::avatar(event.avatar.clone(), &event.who, 20.0, theme)
-                } else {
-                    div()
-                        .size(px(20.0))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon(glyph).size(px(14.0)).text_color(color))
-                        .into_any_element()
+                _ => (icons::EYE, theme.text_muted, "reviewed".into()),
+            },
+            Happened::Commits(c) => (
+                icons::LUCIDE_GIT_COMMIT,
+                theme.text_muted,
+                format!(
+                    "pushed {} commit{}",
+                    c.len(),
+                    if c.len() == 1 { "" } else { "s" }
+                ),
+            ),
+            Happened::Merged => (
+                icons::LUCIDE_GIT_MERGE,
+                crate::pull_requests::merged_color(&theme),
+                "merged this".into(),
+            ),
+            Happened::Closed => (
+                icons::LUCIDE_GIT_PULL_REQUEST_CLOSED,
+                theme.danger,
+                "closed this".into(),
+            ),
+        };
+        let body = match &event.what {
+            Happened::Commented(i) | Happened::Reviewed(i, _) => self
+                .activity_bodies
+                .get(*i)
+                .filter(|_| {
+                    detail
+                        .activity_comments()
+                        .nth(*i)
+                        .is_some_and(|c| !c.body.trim().is_empty())
                 })
-                .child(
-                    div().flex_1().min_w_0().truncate().child(
-                        gpui::StyledText::new(format!("{who}{said}"))
-                            .with_highlights([(0..who.len(), name)]),
-                    ),
-                )
-                .when(
-                    card && !matches!(event.what, Happened::Commented(_)),
-                    |el| el.child(icon(glyph).size(px(14.0)).flex_none().text_color(color)),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(theme.text_faint)
-                        .child(event.ago.clone()),
-                );
-            let commits = match &event.what {
-                Happened::Commits(c) => Some(
-                    div()
-                        .pl(px(28.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .text_size(px(12.0))
-                        .children(c.iter().map(|(sha, headline)| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .font_family(mono.clone())
-                                        .text_color(theme.text_faint)
-                                        .child(sha.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(theme.text)
-                                        .child(headline.clone()),
-                                )
-                        })),
-                ),
-                _ => None,
-            };
-            let thread = match &event.what {
-                Happened::Commented(i) => inline_thread(detail, *i).map(|t| {
-                    let location = t
-                        .line
-                        .or(t.original_line)
-                        .map(|l| format!("{}:{l}", t.path))
-                        .unwrap_or_else(|| t.path.clone());
-                    let mut words = vec![if t.is_resolved {
-                        "Resolved"
-                    } else {
-                        "Unresolved"
-                    }];
-                    if t.is_outdated {
-                        words.push("Outdated");
-                    }
-                    let i = *i;
-                    div()
-                        .debug_selector(move || format!("pr-inline-thread-{i}"))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .text_size(px(11.5))
-                        .text_color(theme.text_muted)
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(mono.clone())
-                                .child(location),
-                        )
-                        .child(div().flex_none().child(words.join(" · ")))
-                }),
-                _ => None,
-            };
-            column = column.child(
+                .map(|body| (*i, body.clone())),
+            _ => None,
+        };
+        let card = body.is_some();
+        let who = if event.who.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", event.who)
+        };
+        let name = gpui::HighlightStyle {
+            color: Some(theme.text),
+            font_weight: Some(gpui::FontWeight::MEDIUM),
+            ..Default::default()
+        };
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .text_size(px(12.0))
+            .text_color(theme.text_muted)
+            .child(if card {
+                crate::pull_requests::avatar(event.avatar.clone(), &event.who, 20.0, &theme)
+            } else {
                 div()
-                    .id(SharedString::from(format!("pr-message-{n}")))
+                    .size(px(20.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(glyph).size(px(14.0)).text_color(color))
+                    .into_any_element()
+            })
+            .child(
+                div().flex_1().min_w_0().truncate().child(
+                    gpui::StyledText::new(format!("{who}{said}"))
+                        .with_highlights([(0..who.len(), name)]),
+                ),
+            )
+            .when(
+                card && !matches!(event.what, Happened::Commented(_)),
+                |el| el.child(icon(glyph).size(px(14.0)).flex_none().text_color(color)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(theme.text_faint)
+                    .child(event.ago.clone()),
+            );
+        let commits = match &event.what {
+            Happened::Commits(c) => Some(
+                div()
+                    .pl(px(28.0))
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
-                    .child(line)
-                    .children(commits)
-                    .children(body.map(|(i, body)| {
+                    .gap(px(2.0))
+                    .text_size(px(12.0))
+                    .children(c.iter().map(|(sha, headline)| {
                         div()
-                            .ml(px(28.0))
-                            .p(px(10.0))
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.surface_card)
                             .flex()
-                            .flex_col()
+                            .items_center()
                             .gap(px(8.0))
-                            .text_size(px(13.0))
-                            .text_color(theme.text)
-                            .children(thread)
-                            .child(rich_text(
-                                &body,
-                                format!("{}activity-{i}", self.selection_prefix),
-                                &self.url,
-                                theme,
-                                crate::settings::math_style(cx),
-                                window,
-                                cx.weak_entity(),
-                            ))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_family(mono.clone())
+                                    .text_color(theme.text_faint)
+                                    .child(sha.clone()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(theme.text)
+                                    .child(headline.clone()),
+                            )
                     })),
-            );
-        }
-        column.into_any_element()
+            ),
+            _ => None,
+        };
+        let thread = match &event.what {
+            Happened::Commented(i) => inline_thread(detail, *i).map(|t| {
+                let location = t
+                    .line
+                    .or(t.original_line)
+                    .map(|l| format!("{}:{l}", t.path))
+                    .unwrap_or_else(|| t.path.clone());
+                let mut words = vec![if t.is_resolved {
+                    "Resolved"
+                } else {
+                    "Unresolved"
+                }];
+                if t.is_outdated {
+                    words.push("Outdated");
+                }
+                let i = *i;
+                div()
+                    .debug_selector(move || format!("pr-inline-thread-{i}"))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .text_size(px(11.5))
+                    .text_color(theme.text_muted)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono.clone())
+                            .child(location),
+                    )
+                    .child(div().flex_none().child(words.join(" · ")))
+            }),
+            _ => None,
+        };
+        div()
+            .id(SharedString::from(format!("pr-message-{n}")))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .px(px(PAD))
+            .pt(px(if n == 0 { 16.0 } else { 0.0 }))
+            .pb(px(if n + 1 < event_count { 14.0 } else { 24.0 }))
+            .child(line)
+            .children(commits)
+            .children(body.map(|(i, body)| {
+                div()
+                    .ml(px(28.0))
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.surface_card)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .text_size(px(13.0))
+                    .text_color(theme.text)
+                    .children(thread)
+                    .child(rich_text(
+                        &body,
+                        format!("{}activity-{i}", self.selection_prefix),
+                        &self.url,
+                        &theme,
+                        crate::settings::math_style(cx),
+                        window,
+                        cx.weak_entity(),
+                    ))
+            }))
+            .into_any_element()
     }
 
     /// The Checks: how many failed, run and passed, then each, its state and
@@ -2792,11 +2874,14 @@ impl Render for PullRequestDetailPage {
                 );
         }
         let code = self.tab == Tab::Code && self.detail.is_some();
-        if let Some(detail) = self.detail.clone() {
+        let timeline = self.tab == Tab::Timeline && self.detail.is_some();
+        if timeline {
+            body = body.child(div().into_any_element());
+        } else if let Some(detail) = self.detail.clone() {
             body =
                 body.child(match self.tab {
                     Tab::Summary => self.render_summary(&detail, &theme, window, cx),
-                    Tab::Timeline => self.render_timeline(&detail, &theme, window, cx),
+                    Tab::Timeline => div().into_any_element(),
                     Tab::Checks => self.render_checks(&detail, &theme),
                     Tab::Code => match &self.diff_error {
                         Some(error) => div()
@@ -2827,6 +2912,31 @@ impl Render for PullRequestDetailPage {
                 .flex()
                 .flex_col()
                 .child(body.h_full().min_h_0().pb_0())
+                .into_any_element()
+        } else if timeline {
+            let rows = Some(self.render_timeline(&theme, cx));
+            let rail = crate::popover::list_rail_for(
+                self,
+                crate::popover::ListRailAccess {
+                    bar: |page: &mut Self| &mut page.timeline_bar,
+                    list: |page: &Self| page.timeline_list.clone(),
+                },
+                "pr-timeline-scrollbar",
+                &theme,
+                cx,
+            );
+            div()
+                .id("pr-timeline-scroll-host")
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .on_hover(cx.listener(|page, hovered: &bool, _, cx| {
+                    if page.timeline_bar.set_list_hovered(*hovered) {
+                        cx.notify();
+                    }
+                }))
+                .children(rows)
+                .children(rail)
                 .into_any_element()
         } else {
             let scroll = self.scroll.scroll.clone();
@@ -2860,7 +2970,9 @@ impl Render for PullRequestDetailPage {
                         cx.notify();
                     }
                 }))
-                .child(
+                .child(crate::overscroll::overscroll(
+                    "pr-detail-overscroll",
+                    crate::overscroll::OverscrollSource::Handle(scroll.clone()),
                     div()
                         .id("pr-detail-scroll")
                         .debug_selector(|| "pr-detail-scroll".into())
@@ -2868,7 +2980,7 @@ impl Render for PullRequestDetailPage {
                         .overflow_y_scroll()
                         .track_scroll(&scroll)
                         .child(body),
-                )
+                ))
                 .children(rail)
                 .into_any_element()
         };
@@ -4314,7 +4426,7 @@ mod tests {
             cx.simulate_click(at, gpui::Modifiers::default());
             cx.run_until_parked();
         };
-        click(cx, "pr-tab-Timeline");
+        click(cx, "pr-tab-Overview");
         page.read_with(cx, |page, _| assert_eq!(page.tab, Tab::Timeline));
         click(cx, "pr-tab-Checks");
         assert!(cx.debug_bounds("pr-check-0").is_some());

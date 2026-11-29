@@ -497,6 +497,7 @@ pub struct PullRequestsPage {
     project_icons: crate::shell::project_icon::ProjectIcons,
     /// The list's floating scrollbar.
     list_bar: popover::MenuScrollbarState,
+    scroll_repaint: popover::ScrollRepaintThrottle,
     /// The filter whose submenu shows beside the Filters card.
     opened: Option<FilterKey>,
     /// The Author and Labels submenus' search.
@@ -549,7 +550,11 @@ impl PullRequestsPage {
         let rows = ListState::new(0, gpui::ListAlignment::Top, px(600.0));
         let page = cx.weak_entity();
         rows.set_scroll_handler(move |_, _, cx| {
-            let _ = page.update(cx, |_, cx| cx.notify());
+            let _ = page.update(cx, |page, cx| {
+                if page.scroll_repaint.should_repaint() {
+                    cx.notify();
+                }
+            });
         });
         Self {
             state,
@@ -575,6 +580,7 @@ impl PullRequestsPage {
             bar_width: None,
             project_icons: Default::default(),
             list_bar: Default::default(),
+            scroll_repaint: Default::default(),
             opened: None,
             sub_search,
             sub_query: String::new(),
@@ -2134,7 +2140,13 @@ impl Render for PullRequestsPage {
                             cx.notify();
                         }
                     }))
-                    .child(list(self.list.clone(), cx.processor(Self::render_line)).size_full())
+                    .child(crate::overscroll::overscroll(
+                        "pr-board-overscroll",
+                        crate::overscroll::OverscrollSource::List(self.list.clone()),
+                        list(self.list.clone(), cx.processor(Self::render_line))
+                            .size_full()
+                            .with_sizing_behavior(gpui::ListSizingBehavior::Auto),
+                    ))
                     .children(rail)
                     .into_any_element()
             }

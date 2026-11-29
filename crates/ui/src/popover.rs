@@ -1620,6 +1620,30 @@ pub struct MenuScrollbarState {
     hide_wake_at: Option<Instant>,
 }
 
+/// Limits how often a scrolling virtual list asks its owning view to render
+/// ancillary UI such as the floating scrollbar. The list itself continues to
+/// process every scroll event; only the surrounding view render is paced.
+#[derive(Default)]
+pub struct ScrollRepaintThrottle {
+    last_repaint: Option<Instant>,
+}
+
+impl ScrollRepaintThrottle {
+    /// Repaint at most 30 times per second, immediately on the first scroll.
+    pub fn should_repaint(&mut self) -> bool {
+        let now = Instant::now();
+        if self
+            .last_repaint
+            .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(33))
+        {
+            self.last_repaint = Some(now);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 impl MenuScrollbarState {
     /// Record scroll activity from the live handle. Call once per render
     /// before [`Self::metrics`]/[`Self::render_rail`]; a changed offset marks

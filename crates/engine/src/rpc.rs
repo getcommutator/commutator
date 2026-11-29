@@ -2775,7 +2775,8 @@ async fn opening_doc_messages_stream(
 }
 
 /// The sign-in surface, answered before the profile opens: `AuthStatus`
-/// (stream), `SignIn` (`{server?}` → `{url}` to open) and `SignOut`.
+/// (stream), `SignIn` (`{server?}` → `{url}` to open), `SignOut`, and
+/// `MintPairCode` (the desktop's Add a server).
 #[derive(Clone)]
 pub struct AuthRpc {
     auth: Auth,
@@ -2787,7 +2788,10 @@ impl AuthRpc {
     }
 
     pub fn handles(method: &str) -> bool {
-        matches!(method, methods::AUTH_STATUS | methods::SIGN_IN | methods::SIGN_OUT)
+        matches!(
+            method,
+            methods::AUTH_STATUS | methods::SIGN_IN | methods::SIGN_OUT | methods::MINT_PAIR_CODE
+        )
     }
 }
 
@@ -2808,6 +2812,21 @@ impl RpcService for AuthRpc {
             methods::SIGN_OUT => {
                 self.auth.sign_out();
                 RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::MINT_PAIR_CODE => {
+                let Some(account) = self.auth.account() else {
+                    return Err(RpcError::Failed(
+                        "not signed in, so there's no account to pair a machine with".into(),
+                    ));
+                };
+                let pair = commutator_account::pair_code(&account.server_url, &account.token)
+                    .await
+                    .map_err(|err| RpcError::Failed(format!("{err:#}")))?;
+                RpcReply::value(&serde_json::json!({
+                    "code": pair.code,
+                    "expiresIn": pair.expires_in,
+                    "server": account.server_url,
+                }))
             }
             _ => Err(RpcError::UnknownMethod(method.to_string())),
         }
@@ -5639,6 +5658,66 @@ impl RpcService for EngineRpc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `MintPairCode` (the desktop's Add a server): a signed-in engine asks
+    /// its server for a one-time code with the saved account's token, and
+    /// the reply carries the code and the server for the install one-liner.
+    #[tokio::test]
+    async fn minting_a_pair_code_carries_the_saved_accounts_token() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        // A server that answers POST /devices/pair with a code.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<String>();
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else { return };
+            let mut buf = vec![0u8; 8192];
+            let _ = stream.read(&mut buf).await;
+            let _ = seen_tx.send(String::from_utf8_lossy(&buf).into_owned());
+            let body = r#"{"code":"AB12-CD34","expiresIn":600}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes()).await;
+        });
+        crate::account::Account {
+            server_url: url.clone(),
+            token: "tok".into(),
+            device_id: "d".into(),
+            email: "me@example.com".into(),
+            name: None,
+            picture: None,
+        }
+        .save(dir.path())
+        .unwrap();
+        let reply = AuthRpc::new(crate::auth::Auth::new(dir.path()))
+            .handle(methods::MINT_PAIR_CODE, serde_json::json!({}))
+            .await
+            .unwrap();
+        let RpcReply::Value(value) = reply else { panic!("a value reply, not a stream") };
+        assert_eq!(value["code"], "AB12-CD34");
+        assert_eq!(value["expiresIn"], 600);
+        assert_eq!(value["server"], url);
+        let request = seen_rx.await.unwrap();
+        assert!(request.contains("POST /devices/pair"), "{request}");
+        assert!(request.contains("Bearer tok"), "{request}");
+    }
+
+    /// Signed out, there is no account to pair a machine with.
+    #[tokio::test]
+    async fn minting_a_pair_code_refuses_when_signed_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = match AuthRpc::new(crate::auth::Auth::new(dir.path()))
+            .handle(methods::MINT_PAIR_CODE, serde_json::json!({}))
+            .await
+        {
+            Err(err) => err,
+            Ok(_) => panic!("signed out: minting must refuse"),
+        };
+        assert!(err.to_string().contains("not signed in"), "{err}");
+    }
 
     /// No warm start for an agent known to be signed out; one whose logins
     /// aren't known yet, or that signs in from the environment, still gets it.

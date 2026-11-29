@@ -1300,11 +1300,116 @@ mod pinned_session_tests {
         exercise_session_section_drops(cx, false, false);
     }
 
-    fn exercise_session_section_drops(
+    /// A chat row's drag must survive the frame boundaries of a real press:
+    /// the live window redraws between down, move and up, so the release is
+    /// dispatched against a frame whose listeners the drag start already
+    /// rebuilt. Every input event below is followed by that redraw.
+    #[gpui::test]
+    fn chat_row_click_jitter_stays_a_click(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        with_sidebar_drops_shell(cx, false, true, |shell, cx| {
+            let redraw = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear();
+                });
+            };
+
+            // A press that jitters past the 4px drag threshold and is
+            // released where it started: the drag it briefly became must
+            // unwind and deliver the click it was meant to be.
+            let from = cx.debug_bounds("chat-older").unwrap().center();
+            let jitter = gpui::point(px(5.0), px(0.0));
+            cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+            redraw(cx);
+            cx.simulate_mouse_move(
+                from + jitter,
+                Some(MouseButton::Left),
+                gpui::Modifiers::default(),
+            );
+            cx.update(|_, cx| {
+                assert!(
+                    cx.has_active_drag(),
+                    "DEBUG: jitter should have started the drag"
+                );
+            });
+            cx.simulate_mouse_up(from + jitter, MouseButton::Left, gpui::Modifiers::default());
+            cx.update(|_, cx| {
+                assert!(
+                    !cx.has_active_drag(),
+                    "DEBUG: CLICK_SLOP should have cancelled the drag on up"
+                );
+            });
+            redraw(cx);
+            cx.run_until_parked();
+
+            cx.update(|_, cx| {
+                assert!(
+                    !cx.has_active_drag(),
+                    "a click's jitter must not leave an active drag"
+                );
+            });
+            shell.read_with(cx, |shell, cx| {
+                assert_eq!(
+                    shell.state.read(cx).selected_chat.as_deref(),
+                    Some("older"),
+                    "a jittery click must open the chat"
+                );
+                assert!(
+                    shell.sidebar_session_transfer.is_none(),
+                    "a jittery click must not leave a session transfer behind"
+                );
+                assert!(shell.sidebar_session_return.is_none());
+            });
+
+            // A press whose release the row never saw (a redraw unpainted
+            // its mouse-up listener that frame) must not arm the next hover
+            // into a drag: moving without the button held is a hover.
+            cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+            redraw(cx);
+            cx.simulate_mouse_move(
+                from + gpui::point(px(12.0), px(0.0)),
+                None,
+                gpui::Modifiers::default(),
+            );
+            redraw(cx);
+            cx.update(|_, cx| {
+                assert!(
+                    !cx.has_active_drag(),
+                    "a hover after a release the row missed must not start a drag"
+                );
+            });
+            shell.read_with(cx, |shell, _| {
+                assert!(
+                    shell.sidebar_session_transfer.is_none(),
+                    "a plain hover must not lift the row"
+                );
+            });
+            // The stale press is forgotten: the row still takes an ordinary
+            // click, and that click opens the chat.
+            cx.simulate_mouse_move(from, None, gpui::Modifiers::default());
+            redraw(cx);
+            cx.simulate_click(from, gpui::Modifiers::default());
+            cx.run_until_parked();
+            shell.read_with(cx, |shell, cx| {
+                assert_eq!(shell.state.read(cx).selected_chat.as_deref(), Some("older"));
+                assert!(shell.sidebar_session_transfer.is_none());
+                assert!(
+                    shell.active_sidebar_pins(cx).is_empty(),
+                    "no pin may appear without a drop"
+                );
+            });
+        })
+    }
+
+    /// The sidebar-with-droppable-chats fixture `exercise_session_section_drops`
+    /// and the click-jitter test share, run against a live redrawn window.
+    fn with_sidebar_drops_shell<R>(
         cx: &mut gpui::TestAppContext,
         compact: bool,
         show_label: bool,
-    ) {
+        run: impl FnOnce(gpui::Entity<super::Shell>, &mut gpui::VisualTestContext) -> R,
+    ) -> R {
         use super::*;
         // Local pins are written to the engine: a test one that never replies
         // leaves each drop as the optimistic overlay.
@@ -1392,6 +1497,26 @@ mod pinned_session_tests {
             }))
         });
         let shell = host.read_with(cx, |host, _| host.0.clone());
+        run(shell, cx)
+    }
+
+    fn exercise_session_section_drops(
+        cx: &mut gpui::TestAppContext,
+        compact: bool,
+        show_label: bool,
+    ) {
+        with_sidebar_drops_shell(cx, compact, show_label, |shell, cx| {
+            exercise_session_section_drops_body(shell, cx, compact, show_label)
+        })
+    }
+
+    fn exercise_session_section_drops_body(
+        shell: gpui::Entity<super::Shell>,
+        cx: &mut gpui::VisualTestContext,
+        compact: bool,
+        show_label: bool,
+    ) {
+        use super::*;
 
         // Archived rows share geometry and metadata in every sidebar layout.
         let active = cx.debug_bounds("chat-older").unwrap();

@@ -24,10 +24,20 @@ impl ChangeRequestBadgeTone {
     pub fn color(self, theme: &Theme) -> gpui::Hsla {
         match self {
             Self::Open => theme.success,
-            Self::Merged => theme.code_text,
+            Self::Merged => merged_color(theme),
             Self::Closed => theme.danger,
         }
     }
+}
+
+/// Merged requests use a stable violet identity instead of the configurable
+/// code/accent color, shared by chat badges and session details.
+pub(crate) fn merged_color(theme: &Theme) -> gpui::Hsla {
+    crate::theme::oklch(
+        if theme.appearance.is_dark() { 0.72 } else { 0.52 },
+        0.17,
+        300.0,
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -72,7 +72,7 @@ const STICKY_FILE_HEADER_BLUR: f32 = 16.0;
 const STICKY_FILE_HEADER_TINT_ALPHA_DARK: f32 = 0.40;
 const STICKY_FILE_HEADER_TINT_ALPHA_LIGHT: f32 = 0.85;
 pub const HUNK_HEADER_HEIGHT: f32 = 28.0;
-pub const DIFF_LINE_HEIGHT: f32 = 21.0;
+pub const DIFF_LINE_HEIGHT: f32 = 22.0;
 pub const NOTICE_HEIGHT: f32 = 24.0;
 pub const BODY_BOTTOM_PAD: f32 = 8.0;
 /// Gutter width per line-number column.
@@ -87,7 +87,9 @@ pub const ACCENT_BAR_WIDTH: f32 = 3.0;
 pub const SPLIT_MARKER_WIDTH: f32 = 0.0;
 /// Hairline between the two split columns.
 pub const SPLIT_DIVIDER_WIDTH: f32 = 1.0;
-const DIFF_TEXT_SIZE: f32 = 12.0;
+/// The file editor's size (`files::preview::EDITOR_TEXT_SIZE`): code reads
+/// the same in a diff, a PR's Code tab and the editor.
+const DIFF_TEXT_SIZE: f32 = 13.0;
 const DIFF_TAB_SIZE: usize = 4;
 /// One shared `code_font_size` setting drives several surfaces that never
 /// agreed on a size historically. Each scales off its own baseline so the
@@ -899,7 +901,7 @@ impl DiffScope {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::WorkingTree => "Working tree",
+            Self::WorkingTree => "Uncommitted",
             Self::Branch => "Branch changes",
             Self::LatestTurn => "Latest turn",
             Self::History => "History",
@@ -4888,6 +4890,8 @@ pub(crate) fn readonly_scrolled_diff_line(
 pub(crate) fn readonly_split_line(
     left: Option<(&DiffLine, &[commutator_syntax::HighlightSpan])>,
     right: Option<(&DiffLine, &[commutator_syntax::HighlightSpan])>,
+    old_words: &[Range<usize>],
+    new_words: &[Range<usize>],
     theme: &Theme,
     gutter_px: f32,
     text_width: f32,
@@ -4898,12 +4902,6 @@ pub(crate) fn readonly_split_line(
         max_text_width: text_width,
         max_gutter_width: gutter_px,
     });
-    let (old_words, new_words) = match (left, right) {
-        (Some((l, _)), Some((r, _))) if l.kind == LineKind::Del && r.kind == LineKind::Add => {
-            word_emphasis(&l.text, &r.text)
-        }
-        _ => Default::default(),
-    };
     let cell = |side: Option<(&DiffLine, &[commutator_syntax::HighlightSpan])>, old: bool| {
         let content = side
             .map(|(line, spans)| {
@@ -4915,7 +4913,7 @@ pub(crate) fn readonly_split_line(
                         theme.text.opacity(0.92),
                         theme,
                     ),
-                    if old { &old_words } else { &new_words },
+                    if old { old_words } else { new_words },
                     line.kind,
                     theme,
                 );
@@ -6777,8 +6775,8 @@ rename to new_name.rs
         );
     }
 
-    /// The regression this guards: rendering the diff at the raw shared
-    /// setting silently enlarged it from 12.0 to 12.5 on a fresh install.
+    /// The default setting draws diffs at the file editor's 13 px, not at
+    /// the raw 12.5 setting.
     #[test]
     fn the_default_code_font_size_reproduces_the_historical_diff_size() {
         let theme = Theme::dark();

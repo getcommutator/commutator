@@ -92,7 +92,11 @@ pub(super) fn checkout_command(detail: &ChangeRequestDetail, url: &str) -> Strin
     // GitLab: the project path runs up to `/-/` and may hold subgroups.
     if is_gitlab(url) {
         let host = url.split('/').nth(2).unwrap_or_default();
-        return format!("glab mr checkout {} --repo {host}/{}", detail.number, repository(url));
+        return format!(
+            "glab mr checkout {} --repo {host}/{}",
+            detail.number,
+            repository(url)
+        );
     }
     format!(
         "gh pr checkout {} --repo {}",

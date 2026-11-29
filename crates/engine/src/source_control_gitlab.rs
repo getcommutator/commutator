@@ -4,10 +4,11 @@
 use chrono::{DateTime, Utc};
 use commutator_proto::change_request_assessment::{ChangeRequestCi, CiState};
 use commutator_proto::{
-    ChangeRequestActor, ChangeRequestSignals, ChangeRequestSummary, ChangeRequestFilter, ChangeRequestListItem, ChangeRequestMergeability,
-    ChangeRequestLabel, ChangeRequestPage, ChangeRequestReviewDecision, ChangeRequestState,
-    ChangeRequestStateFilter, ChangeRequestAutoMerge, ChangeRequestCheck, ChangeRequestComment,
-    ChangeRequestCommit, ChangeRequestDetail, ChangeRequestFile, ChangeRequestReviewThread,
+    ChangeRequestActor, ChangeRequestAutoMerge, ChangeRequestCheck, ChangeRequestComment,
+    ChangeRequestCommit, ChangeRequestDetail, ChangeRequestFile, ChangeRequestFilter,
+    ChangeRequestLabel, ChangeRequestListItem, ChangeRequestMergeability, ChangeRequestPage,
+    ChangeRequestReviewDecision, ChangeRequestReviewThread, ChangeRequestSignals,
+    ChangeRequestState, ChangeRequestStateFilter, ChangeRequestSummary,
 };
 use serde::Deserialize;
 
@@ -282,7 +283,9 @@ impl GitHubCli {
                 ),
                 refresh,
                 async move {
-                    let page = github.fetch_gitlab_page(&fetched, filter, state, cursor.as_deref()).await?;
+                    let page = github
+                        .fetch_gitlab_page(&fetched, filter, state, cursor.as_deref())
+                        .await?;
                     serde_json::to_value(page).map_err(|_| ChangeRequestError::Decode)
                 },
             )
@@ -290,7 +293,9 @@ impl GitHubCli {
         let page: ChangeRequestPage =
             serde_json::from_value(value).map_err(|_| ChangeRequestError::Decode)?;
         if let Some(store) = store {
-            store.save(&account, &project.path, filter, state, &page).await;
+            store
+                .save(&account, &project.path, filter, state, &page)
+                .await;
         }
         Ok(page)
     }
@@ -306,11 +311,16 @@ impl GitHubCli {
                 let data: ListData = github
                     .glab_graphql(&project, "query { currentUser { username } }", &[])
                     .await?;
-                let me = data.current_user.ok_or(ChangeRequestError::Authentication)?;
+                let me = data
+                    .current_user
+                    .ok_or(ChangeRequestError::Authentication)?;
                 Ok(serde_json::Value::String(me.username))
             })
             .await?;
-        value.as_str().map(str::to_owned).ok_or(ChangeRequestError::Decode)
+        value
+            .as_str()
+            .map(str::to_owned)
+            .ok_or(ChangeRequestError::Decode)
     }
 
     async fn fetch_gitlab_page(
@@ -331,8 +341,12 @@ impl GitHubCli {
             vars.push(("after", after.to_owned()));
         }
         match filter {
-            ChangeRequestFilter::Authored => vars.push(("author", self.gitlab_viewer(project).await?)),
-            ChangeRequestFilter::Reviewing => vars.push(("reviewer", self.gitlab_viewer(project).await?)),
+            ChangeRequestFilter::Authored => {
+                vars.push(("author", self.gitlab_viewer(project).await?))
+            }
+            ChangeRequestFilter::Reviewing => {
+                vars.push(("reviewer", self.gitlab_viewer(project).await?))
+            }
             ChangeRequestFilter::All => {}
         }
         let data: ListData = self.glab_graphql(project, MERGE_REQUESTS, &vars).await?;
@@ -348,7 +362,9 @@ impl GitHubCli {
     ) -> Result<Option<ChangeRequestSummary>, ChangeRequestError> {
         for branch in branches {
             let vars = [("path", project.path.clone()), ("branch", branch.clone())];
-            let data: ListData = self.glab_graphql(project, BRANCH_MERGE_REQUESTS, &vars).await?;
+            let data: ListData = self
+                .glab_graphql(project, BRANCH_MERGE_REQUESTS, &vars)
+                .await?;
             if let Some(found) = branch_summary(project, data)? {
                 return Ok(Some(found));
             }
@@ -426,7 +442,10 @@ fn classify_failure(stderr: &[u8]) -> ChangeRequestError {
 /// The board's page from a `MERGE_REQUESTS` answer.
 fn page(project: &GitLabProject, data: ListData) -> Result<ChangeRequestPage, ChangeRequestError> {
     // No project: it doesn't exist, or this account can't see it.
-    let requests = data.project.ok_or(ChangeRequestError::UnsupportedRepository)?.merge_requests;
+    let requests = data
+        .project
+        .ok_or(ChangeRequestError::UnsupportedRepository)?
+        .merge_requests;
     let me = data.current_user.map(|user| user.username);
     let next_cursor = requests
         .page_info
@@ -450,9 +469,16 @@ fn branch_summary(
     project: &GitLabProject,
     data: ListData,
 ) -> Result<Option<ChangeRequestSummary>, ChangeRequestError> {
-    let mut nodes = data.project.ok_or(ChangeRequestError::UnsupportedRepository)?.merge_requests.nodes;
+    let mut nodes = data
+        .project
+        .ok_or(ChangeRequestError::UnsupportedRepository)?
+        .merge_requests
+        .nodes;
     let me = data.current_user.map(|user| user.username);
-    let pick = nodes.iter().position(|mr| mr.state == "opened").unwrap_or(0);
+    let pick = nodes
+        .iter()
+        .position(|mr| mr.state == "opened")
+        .unwrap_or(0);
     if nodes.is_empty() {
         return Ok(None);
     }
@@ -478,13 +504,27 @@ fn branch_summary(
     }))
 }
 
-fn item(project: &GitLabProject, me: Option<&str>, mr: MergeRequest) -> Option<ChangeRequestListItem> {
+fn item(
+    project: &GitLabProject,
+    me: Option<&str>,
+    mr: MergeRequest,
+) -> Option<ChangeRequestListItem> {
     let (author, author_name, avatar) = mr
         .author
-        .map(|a| (a.username, a.name.unwrap_or_default(), a.avatar_url.unwrap_or_default()))
+        .map(|a| {
+            (
+                a.username,
+                a.name.unwrap_or_default(),
+                a.avatar_url.unwrap_or_default(),
+            )
+        })
         .unwrap_or_default();
     // A self-hosted GitLab gives its own avatars as a path.
-    let avatar = if avatar.starts_with('/') { format!("https://{}{avatar}", project.host) } else { avatar };
+    let avatar = if avatar.starts_with('/') {
+        format!("https://{}{avatar}", project.host)
+    } else {
+        avatar
+    };
     let reviewers = mr.reviewers.map(|r| r.nodes).unwrap_or_default();
     let changes_requested = reviewers.iter().any(|r| {
         r.merge_request_interaction
@@ -502,14 +542,22 @@ fn item(project: &GitLabProject, me: Option<&str>, mr: MergeRequest) -> Option<C
         ChangeRequestReviewDecision::Unknown
     };
     let ci = match mr.head_pipeline {
-        None => ChangeRequestCi { state: CiState::NoChecks, total_count: 0 },
+        None => ChangeRequestCi {
+            state: CiState::NoChecks,
+            total_count: 0,
+        },
         Some(pipeline) => ChangeRequestCi {
             state: match pipeline.status.as_str() {
                 "SUCCESS" => CiState::Passed,
                 "FAILED" | "CANCELED" => CiState::Failed,
                 "SKIPPED" => CiState::Skipped,
-                "RUNNING" | "PENDING" | "CREATED" | "PREPARING" | "WAITING_FOR_RESOURCE"
-                | "SCHEDULED" | "MANUAL" => CiState::Pending,
+                "RUNNING"
+                | "PENDING"
+                | "CREATED"
+                | "PREPARING"
+                | "WAITING_FOR_RESOURCE"
+                | "SCHEDULED"
+                | "MANUAL" => CiState::Pending,
                 _ => CiState::Unknown,
             },
             total_count: pipeline.jobs.map_or(0, |jobs| jobs.count),
@@ -520,7 +568,11 @@ fn item(project: &GitLabProject, me: Option<&str>, mr: MergeRequest) -> Option<C
         provider: "gitlab".into(),
         viewer_did_author: me.map(|me| me == author),
         viewer_review_requested: me.map(|me| reviewers.iter().any(|r| r.username == me)),
-        author: ChangeRequestActor { login: author, avatar_url: avatar, name: author_name },
+        author: ChangeRequestActor {
+            login: author,
+            avatar_url: avatar,
+            name: author_name,
+        },
         repository: project.path.clone(),
         head_ref_oid: mr.diff_head_sha.unwrap_or_default(),
         ci,
@@ -553,7 +605,11 @@ fn item(project: &GitLabProject, me: Option<&str>, mr: MergeRequest) -> Option<C
             .into_iter()
             .map(|l| ChangeRequestLabel {
                 name: l.title,
-                color: l.color.unwrap_or_default().trim_start_matches('#').to_owned(),
+                color: l
+                    .color
+                    .unwrap_or_default()
+                    .trim_start_matches('#')
+                    .to_owned(),
             })
             .collect(),
         head_ref_name: mr.source_branch,
@@ -574,8 +630,16 @@ pub fn merge_request_url(raw: &str) -> Option<(GitLabProject, u64)> {
         return None;
     }
     let host = url.host_str()?.to_ascii_lowercase();
-    let (project, rest) = url.path().trim_matches('/').split_once("/-/merge_requests/")?;
-    let iid = rest.split('/').next()?.parse::<u64>().ok().filter(|n| *n > 0)?;
+    let (project, rest) = url
+        .path()
+        .trim_matches('/')
+        .split_once("/-/merge_requests/")?;
+    let iid = rest
+        .split('/')
+        .next()?
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0)?;
     Some((parse_remote(&format!("https://{host}/{project}"))?, iid))
 }
 
@@ -767,7 +831,11 @@ fn actor(project: &GitLabProject, user: Option<User>) -> ChangeRequestActor {
     let avatar = user.avatar_url.unwrap_or_default();
     ChangeRequestActor {
         login: user.username,
-        avatar_url: if avatar.starts_with('/') { format!("https://{}{avatar}", project.host) } else { avatar },
+        avatar_url: if avatar.starts_with('/') {
+            format!("https://{}{avatar}", project.host)
+        } else {
+            avatar
+        },
         name: user.name.unwrap_or_default(),
     }
 }
@@ -791,7 +859,10 @@ fn job_check(project: &GitLabProject, job: Job) -> ChangeRequestCheck {
         "RUNNING" => ("IN_PROGRESS", ""),
         _ => ("QUEUED", ""),
     };
-    let link = job.web_path.map(|path| format!("https://{}{path}", project.host)).unwrap_or_default();
+    let link = job
+        .web_path
+        .map(|path| format!("https://{}{path}", project.host))
+        .unwrap_or_default();
     ChangeRequestCheck {
         name: job.name.unwrap_or_default(),
         status: state.into(),
@@ -816,7 +887,10 @@ fn note_comment(project: &GitLabProject, me: Option<&str>, note: Note) -> Change
 }
 
 /// A merge request as the detail page reads a pull request.
-fn detail(project: &GitLabProject, data: DetailData) -> Result<ChangeRequestDetail, ChangeRequestError> {
+fn detail(
+    project: &GitLabProject,
+    data: DetailData,
+) -> Result<ChangeRequestDetail, ChangeRequestError> {
     let mr = data
         .project
         .and_then(|p| p.merge_request)
@@ -826,7 +900,10 @@ fn detail(project: &GitLabProject, data: DetailData) -> Result<ChangeRequestDeta
     let author = actor(project, mr.author);
     let reviewers = mr.reviewers.map(|r| r.nodes).unwrap_or_default();
     let state_of = |r: &FullReviewer| {
-        r.merge_request_interaction.as_ref().and_then(|i| i.review_state.clone()).unwrap_or_default()
+        r.merge_request_interaction
+            .as_ref()
+            .and_then(|i| i.review_state.clone())
+            .unwrap_or_default()
     };
     let review_decision = if reviewers.iter().any(|r| state_of(r) == "REQUESTED_CHANGES") {
         "CHANGES_REQUESTED"
@@ -839,7 +916,12 @@ fn detail(project: &GitLabProject, data: DetailData) -> Result<ChangeRequestDeta
     };
     let review_requests = reviewers
         .iter()
-        .filter(|r| !matches!(state_of(r).as_str(), "REVIEWED" | "APPROVED" | "REQUESTED_CHANGES"))
+        .filter(|r| {
+            !matches!(
+                state_of(r).as_str(),
+                "REVIEWED" | "APPROVED" | "REQUESTED_CHANGES"
+            )
+        })
         .map(|r| ChangeRequestActor {
             login: r.username.clone(),
             avatar_url: r.avatar_url.clone().unwrap_or_default(),
@@ -864,7 +946,12 @@ fn detail(project: &GitLabProject, data: DetailData) -> Result<ChangeRequestDeta
     let mut comments = Vec::new();
     let mut threads = Vec::new();
     for discussion in mr.discussions.map(|d| d.nodes).unwrap_or_default() {
-        let mut notes = discussion.notes.nodes.into_iter().filter(|note| !note.system).peekable();
+        let mut notes = discussion
+            .notes
+            .nodes
+            .into_iter()
+            .filter(|note| !note.system)
+            .peekable();
         let Some(first) = notes.peek() else { continue };
         match first.position.as_ref().filter(|p| !p.file_path.is_empty()) {
             Some(position) => {
@@ -936,7 +1023,11 @@ fn detail(project: &GitLabProject, data: DetailData) -> Result<ChangeRequestDeta
             .diff_stats
             .unwrap_or_default()
             .into_iter()
-            .map(|f| ChangeRequestFile { path: f.path, additions: f.additions, deletions: f.deletions })
+            .map(|f| ChangeRequestFile {
+                path: f.path,
+                additions: f.additions,
+                deletions: f.deletions,
+            })
             .collect(),
         viewer_login: me.map(str::to_owned),
         labels: mr
@@ -946,7 +1037,11 @@ fn detail(project: &GitLabProject, data: DetailData) -> Result<ChangeRequestDeta
             .into_iter()
             .map(|l| ChangeRequestLabel {
                 name: l.title,
-                color: l.color.unwrap_or_default().trim_start_matches('#').to_owned(),
+                color: l
+                    .color
+                    .unwrap_or_default()
+                    .trim_start_matches('#')
+                    .to_owned(),
             })
             .collect(),
         review_requests,
@@ -972,23 +1067,36 @@ fn detail(project: &GitLabProject, data: DetailData) -> Result<ChangeRequestDeta
         updated_at: mr.updated_at,
         merged_at: mr.merged_at.unwrap_or_default(),
         closed_at: String::new(),
-        auto_merge_request: mr.auto_merge_enabled.then(|| ChangeRequestAutoMerge { merge_method: "MERGE".into() }),
+        auto_merge_request: mr.auto_merge_enabled.then(|| ChangeRequestAutoMerge {
+            merge_method: "MERGE".into(),
+        }),
     })
 }
 
 /// A note as the REST API returns one.
-fn rest_note(project: &GitLabProject, value: &serde_json::Value, url: &str) -> ChangeRequestComment {
+fn rest_note(
+    project: &GitLabProject,
+    value: &serde_json::Value,
+    url: &str,
+) -> ChangeRequestComment {
     let author = &value["author"];
     let avatar = author["avatar_url"].as_str().unwrap_or_default();
     let created = value["created_at"].as_str().unwrap_or_default().to_owned();
-    let id = value["id"].as_u64().map(|id| id.to_string()).unwrap_or_default();
+    let id = value["id"]
+        .as_u64()
+        .map(|id| id.to_string())
+        .unwrap_or_default();
     ChangeRequestComment {
         url: format!("{url}#note_{id}"),
         id,
         viewer_did_author: true,
         author: ChangeRequestActor {
             login: author["username"].as_str().unwrap_or_default().into(),
-            avatar_url: if avatar.starts_with('/') { format!("https://{}{avatar}", project.host) } else { avatar.into() },
+            avatar_url: if avatar.starts_with('/') {
+                format!("https://{}{avatar}", project.host)
+            } else {
+                avatar.into()
+            },
             name: author["name"].as_str().unwrap_or_default().into(),
         },
         body: value["body"].as_str().unwrap_or_default().into(),
@@ -1038,7 +1146,9 @@ impl GitHubCli {
         if output.stdout_truncated {
             return Err(ChangeRequestError::Decode);
         }
-        Ok(serde_json::Value::String(String::from_utf8_lossy(&output.stdout).into_owned()))
+        Ok(serde_json::Value::String(
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        ))
     }
 
     fn gitlab_endpoint(project: &GitLabProject, iid: u64, rest: &str) -> String {
@@ -1079,7 +1189,12 @@ impl GitHubCli {
         body: &str,
     ) -> Result<ChangeRequestComment, ChangeRequestError> {
         let value = self
-            .gitlab_write(project, "POST", Self::gitlab_endpoint(project, iid, "/notes"), &[("body", body.into())])
+            .gitlab_write(
+                project,
+                "POST",
+                Self::gitlab_endpoint(project, iid, "/notes"),
+                &[("body", body.into())],
+            )
             .await?;
         Ok(rest_note(project, &value, url))
     }
@@ -1103,10 +1218,22 @@ impl GitHubCli {
             ("position[head_sha]", line.commit_id.clone()),
             ("position[old_path]", line.path.clone()),
             ("position[new_path]", line.path.clone()),
-            (if side == "old" { "position[old_line]" } else { "position[new_line]" }, line.line.to_string()),
+            (
+                if side == "old" {
+                    "position[old_line]"
+                } else {
+                    "position[new_line]"
+                },
+                line.line.to_string(),
+            ),
         ];
         let value = self
-            .gitlab_write(project, "POST", Self::gitlab_endpoint(project, iid, "/discussions"), &fields)
+            .gitlab_write(
+                project,
+                "POST",
+                Self::gitlab_endpoint(project, iid, "/discussions"),
+                &fields,
+            )
             .await?;
         let note = value["notes"].get(0).cloned().unwrap_or_default();
         Ok(rest_note(project, &note, url))
@@ -1121,7 +1248,9 @@ impl GitHubCli {
         body: &str,
     ) -> Result<ChangeRequestComment, ChangeRequestError> {
         let endpoint = Self::gitlab_endpoint(project, iid, &format!("/discussions/{thread}/notes"));
-        let value = self.gitlab_write(project, "POST", endpoint, &[("body", body.into())]).await?;
+        let value = self
+            .gitlab_write(project, "POST", endpoint, &[("body", body.into())])
+            .await?;
         Ok(rest_note(project, &value, url))
     }
 
@@ -1133,10 +1262,21 @@ impl GitHubCli {
         resolved: bool,
     ) -> Result<bool, ChangeRequestError> {
         let endpoint = Self::gitlab_endpoint(project, iid, &format!("/discussions/{thread}"));
-        let value = self.gitlab_write(project, "PUT", endpoint, &[("resolved", resolved.to_string())]).await?;
+        let value = self
+            .gitlab_write(
+                project,
+                "PUT",
+                endpoint,
+                &[("resolved", resolved.to_string())],
+            )
+            .await?;
         Ok(value["notes"]
             .as_array()
-            .and_then(|notes| notes.iter().find(|n| n["resolvable"].as_bool() == Some(true)))
+            .and_then(|notes| {
+                notes
+                    .iter()
+                    .find(|n| n["resolvable"].as_bool() == Some(true))
+            })
             .and_then(|n| n["resolved"].as_bool())
             .unwrap_or(resolved))
     }
@@ -1152,7 +1292,13 @@ impl GitHubCli {
         use super::{ActError, ChangeRequestAction as A, MergeMethod};
         let repo = format!("{}/{}", project.host, project.path);
         let mr = |verb: &str, extra: &[&str]| {
-            let mut args: Vec<String> = vec!["mr".into(), verb.into(), iid.to_string(), "--repo".into(), repo.clone()];
+            let mut args: Vec<String> = vec![
+                "mr".into(),
+                verb.into(),
+                iid.to_string(),
+                "--repo".into(),
+                repo.clone(),
+            ];
             args.extend(extra.iter().map(|s| (*s).to_owned()));
             args
         };
@@ -1163,7 +1309,8 @@ impl GitHubCli {
             A::Close => mr("close", &[]),
             A::Reopen => mr("reopen", &[]),
             A::DisableAutoMerge => {
-                let endpoint = Self::gitlab_endpoint(project, iid, "/cancel_merge_when_pipeline_succeeds");
+                let endpoint =
+                    Self::gitlab_endpoint(project, iid, "/cancel_merge_when_pipeline_succeeds");
                 return self
                     .gitlab_write(project, "POST", endpoint, &[])
                     .await
@@ -1177,7 +1324,11 @@ impl GitHubCli {
                     MergeMethod::Rebase => extra.push("--rebase"),
                     MergeMethod::Merge => {}
                 }
-                extra.push(if *auto { "--auto-merge=true" } else { "--auto-merge=false" });
+                extra.push(if *auto {
+                    "--auto-merge=true"
+                } else {
+                    "--auto-merge=false"
+                });
                 mr("merge", &extra)
             }
         };
@@ -1190,7 +1341,11 @@ impl GitHubCli {
             return Ok(());
         }
         let said = String::from_utf8_lossy(&output.stderr);
-        let line = said.lines().map(str::trim).find(|l| !l.is_empty() && *l != "ERROR").unwrap_or_default();
+        let line = said
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && *l != "ERROR")
+            .unwrap_or_default();
         if line.is_empty() {
             Err(ActError::Request(classify_failure(&output.stderr)))
         } else {
@@ -1246,37 +1401,75 @@ mod tests {
         .unwrap();
         let project = parse_remote("git@gitlab.com:a/b.git").unwrap();
         let page = page(&project, data).unwrap();
-        assert_eq!((page.next_cursor.as_deref(), page.total_count), (Some("eyJpZCI6IjEifQ"), Some(51)));
+        assert_eq!(
+            (page.next_cursor.as_deref(), page.total_count),
+            (Some("eyJpZCI6IjEifQ"), Some(51))
+        );
         let item = &page.items[0];
         assert_eq!(
-            (item.number, item.title.as_str(), item.author.login.as_str(), item.repository.as_str()),
+            (
+                item.number,
+                item.title.as_str(),
+                item.author.login.as_str(),
+                item.repository.as_str()
+            ),
             (7, "Fix it", "ann", "a/b")
         );
-        assert_eq!((item.viewer_did_author, item.viewer_review_requested), (Some(false), Some(true)));
+        assert_eq!(
+            (item.viewer_did_author, item.viewer_review_requested),
+            (Some(false), Some(true))
+        );
         assert_eq!(item.mergeability, ChangeRequestMergeability::Conflicting);
-        assert_eq!(item.review_decision, ChangeRequestReviewDecision::ChangesRequested);
+        assert_eq!(
+            item.review_decision,
+            ChangeRequestReviewDecision::ChangesRequested
+        );
         assert_eq!((item.ci.state, item.ci.total_count), (CiState::Pending, 17));
-        assert_eq!((item.additions, item.deletions, item.head_ref_oid.as_str()), (3, 1, "abc"));
-        assert_eq!((item.state, item.head_ref_name.as_str()), (ChangeRequestState::Merged, "fix"));
-        assert_eq!(item.labels, [ChangeRequestLabel { name: "bug".into(), color: "d9534f".into() }]);
+        assert_eq!(
+            (item.additions, item.deletions, item.head_ref_oid.as_str()),
+            (3, 1, "abc")
+        );
+        assert_eq!(
+            (item.state, item.head_ref_name.as_str()),
+            (ChangeRequestState::Merged, "fix")
+        );
+        assert_eq!(
+            item.labels,
+            [ChangeRequestLabel {
+                name: "bug".into(),
+                color: "d9534f".into()
+            }]
+        );
         assert_eq!(item.author.avatar_url, "https://gitlab.com/uploads/a.png");
     }
 
     #[test]
     fn a_branch_resolves_to_its_open_merge_request() {
-        let project = GitLabProject { host: "gitlab.com".into(), path: "a/b/c".into() };
-        let mr = |iid: &str, state: &str| serde_json::json!({
-            "iid": iid, "title": "T", "webUrl": format!("https://gitlab.com/a/b/c/-/merge_requests/{iid}"),
-            "state": state, "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z",
-            "sourceBranch": "feat", "targetBranch": "main", "headPipeline": { "status": "FAILED" }
-        });
+        let project = GitLabProject {
+            host: "gitlab.com".into(),
+            path: "a/b/c".into(),
+        };
+        let mr = |iid: &str, state: &str| {
+            serde_json::json!({
+                "iid": iid, "title": "T", "webUrl": format!("https://gitlab.com/a/b/c/-/merge_requests/{iid}"),
+                "state": state, "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z",
+                "sourceBranch": "feat", "targetBranch": "main", "headPipeline": { "status": "FAILED" }
+            })
+        };
         let data: ListData = serde_json::from_value(serde_json::json!({
             "currentUser": { "username": "me" },
             "project": { "mergeRequests": { "nodes": [mr("9", "closed"), mr("4", "opened")] } }
         }))
         .unwrap();
         let found = branch_summary(&project, data).unwrap().unwrap();
-        assert_eq!((found.provider.as_str(), found.number, found.base_ref.as_str()), ("gitlab", 4, "main"));
+        assert_eq!(
+            (
+                found.provider.as_str(),
+                found.number,
+                found.base_ref.as_str()
+            ),
+            ("gitlab", 4, "main")
+        );
         assert_eq!(found.signals.unwrap().ci, CiState::Failed);
         let none: ListData = serde_json::from_value(serde_json::json!({
             "project": { "mergeRequests": { "nodes": [] } }
@@ -1288,8 +1481,12 @@ mod tests {
     #[test]
     fn merge_request_links_name_their_project_and_number() {
         let (project, iid) =
-            merge_request_url("https://ci.example.net/team/sub/app/-/merge_requests/12/diffs").unwrap();
-        assert_eq!((project.host.as_str(), project.path.as_str(), iid), ("ci.example.net", "team/sub/app", 12));
+            merge_request_url("https://ci.example.net/team/sub/app/-/merge_requests/12/diffs")
+                .unwrap();
+        assert_eq!(
+            (project.host.as_str(), project.path.as_str(), iid),
+            ("ci.example.net", "team/sub/app", 12)
+        );
         assert!(merge_request_url("https://github.com/a/b/pull/1").is_none());
         assert!(merge_request_url("http://gitlab.com/a/b/-/merge_requests/1").is_none());
         assert!(merge_request_url("https://gitlab.com/a/b/-/merge_requests/0").is_none());
@@ -1297,7 +1494,10 @@ mod tests {
 
     #[test]
     fn a_merge_request_reads_as_a_pull_request() {
-        let project = GitLabProject { host: "ci.example.net".into(), path: "a/b".into() };
+        let project = GitLabProject {
+            host: "ci.example.net".into(),
+            path: "a/b".into(),
+        };
         let data: DetailData = serde_json::from_str(r#"{
             "currentUser": { "username": "me" },
             "project": { "mergeRequest": {
@@ -1327,13 +1527,29 @@ mod tests {
         }"#)
         .unwrap();
         let d = detail(&project, data).unwrap();
-        assert_eq!((d.number, d.state.as_str(), d.mergeable.as_str()), (7, "OPEN", "CONFLICTING"));
-        assert_eq!((d.base_ref_oid.as_str(), d.review_decision.as_str()), ("b", "APPROVED"));
+        assert_eq!(
+            (d.number, d.state.as_str(), d.mergeable.as_str()),
+            (7, "OPEN", "CONFLICTING")
+        );
+        assert_eq!(
+            (d.base_ref_oid.as_str(), d.review_decision.as_str()),
+            ("b", "APPROVED")
+        );
         assert_eq!(d.author.avatar_url, "https://ci.example.net/u/1.png");
         assert_eq!(d.ci.state, CiState::Failed);
-        assert_eq!(d.status_check_rollup[0].details_url, "https://ci.example.net/a/b/-/jobs/1");
+        assert_eq!(
+            d.status_check_rollup[0].details_url,
+            "https://ci.example.net/a/b/-/jobs/1"
+        );
         let threads = d.review_threads.unwrap();
-        assert_eq!((threads[0].id.as_str(), threads[0].line, threads[0].diff_side.as_str()), ("abc", Some(3), "RIGHT"));
+        assert_eq!(
+            (
+                threads[0].id.as_str(),
+                threads[0].line,
+                threads[0].diff_side.as_str()
+            ),
+            ("abc", Some(3), "RIGHT")
+        );
         assert_eq!(d.comments.len(), 1);
         assert!(d.comments[0].viewer_did_author);
         assert_eq!(d.review_requests[0].login, "ann");

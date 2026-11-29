@@ -389,18 +389,6 @@ impl PullRequestDetailPage {
                 .find_map(|r| if r.role == RowRole::Line { r.new } else { None });
             crate::changes::unchanged_before(&rows[ix].text, previous)
         };
-        let emphasis = |ix: usize| {
-            let kind_at = |i: usize| rows.get(i).filter(|r| r.role == RowRole::Line).map(|r| r.kind);
-            let Some(other) = crate::changes::partner(rows.len(), kind_at, ix) else {
-                return Vec::new();
-            };
-            let (row, other) = (&rows[ix], &rows[other]);
-            if row.kind == crate::changes::LineKind::Del {
-                crate::changes::word_emphasis(&row.text, &other.text).0
-            } else {
-                crate::changes::word_emphasis(&other.text, &row.text).1
-            }
-        };
         let meta = |ix: usize, theme: &Theme| match rows[ix].role {
             RowRole::Hunk => Some(crate::changes::hunk_header_row(&rows[ix].text, unchanged(ix), theme)),
             RowRole::Notice => Some(crate::changes::notice_row(rows[ix].text.to_string(), theme)),
@@ -417,7 +405,7 @@ impl PullRequestDetailPage {
                     crate::changes::readonly_scrolled_diff_line(
                         &diff_line(row),
                         &row.spans,
-                        &emphasis(ix),
+                        &diff.emphasis[ix],
                         &theme,
                         gutter,
                         text_width,
@@ -429,6 +417,12 @@ impl PullRequestDetailPage {
             StreamRow::Pair(file, pair) => {
                 let (left, right) = diff.pairs[file][pair];
                 let first = left.or(right).unwrap_or_default() as usize;
+                let old_emphasis = left
+                    .map(|index| diff.emphasis[index as usize].as_slice())
+                    .unwrap_or_default();
+                let new_emphasis = right
+                    .map(|index| diff.emphasis[index as usize].as_slice())
+                    .unwrap_or_default();
                 meta(first, &theme).unwrap_or_else(|| {
                     let left_row = left.map(|i| &rows[i as usize]);
                     let right_row = right.map(|i| &rows[i as usize]);
@@ -443,6 +437,8 @@ impl PullRequestDetailPage {
                             .as_ref()
                             .zip(right_row)
                             .map(|(line, row)| (line, row.spans.as_slice())),
+                        old_emphasis,
+                        new_emphasis,
                         &theme,
                         gutter,
                         text_width,
@@ -882,10 +878,14 @@ impl PullRequestDetailPage {
                             cx.notify();
                         }
                     }))
-                    .child(
+                    .child(crate::overscroll::overscroll(
+                        "pr-tree-overscroll",
+                        crate::overscroll::OverscrollSource::Handle(
+                            self.review.tree_scroll.clone(),
+                        ),
                         crate::edge_fade::edge_faded(16.0, true, true, list)
                             .fade_overflow_y(&self.review.tree_scroll),
-                    )
+                    ))
                     .children(tree_rail),
             )
             .into_any_element()
@@ -1038,16 +1038,47 @@ impl PullRequestDetailPage {
                     cx,
                 ))
             } else {
-                el.child(
+                el.child(crate::overscroll::overscroll(
+                    "pr-code-overscroll",
+                    crate::overscroll::OverscrollSource::List(self.review.list.clone()),
                     gpui::list(
                         self.review.list.clone(),
                         cx.processor(Self::render_code_row),
                     )
                     .size_full()
                     .with_sizing_behavior(gpui::ListSizingBehavior::Auto),
-                )
+                ))
                 .children(self.sticky_header(theme, cx))
                 .children(stream_rail)
+                // Code rows expose the shared horizontal plane while their
+                // text is under the pointer. Keep the same gesture working
+                // over gutters, headers, and the empty space between rows.
+                .on_scroll_wheel(cx.listener(|page, event: &gpui::ScrollWheelEvent, _, cx| {
+                    let delta = event.delta.pixel_delta(px(crate::changes::DIFF_LINE_HEIGHT));
+                    // Lock each wheel gesture to its dominant axis, at the
+                    // native speed. Neither `scroll_by` nor `set_offset`
+                    // schedules a frame, so the notify below is what paints.
+                    let (horizontal, amount) = if event.modifiers.shift && delta.x == px(0.0) {
+                        (true, delta.y)
+                    } else if delta.x.abs() > delta.y.abs() {
+                        (true, delta.x)
+                    } else {
+                        (false, delta.y)
+                    };
+                    if amount != px(0.0) {
+                        cx.notify();
+                        if horizontal {
+                            let offset = page.review.horizontal.offset();
+                            page.review.horizontal.set_offset(gpui::point(
+                                (offset.x + amount).min(px(0.0)),
+                                offset.y,
+                            ));
+                        } else {
+                            page.review.list.scroll_by(amount);
+                        }
+                        cx.stop_propagation();
+                    }
+                }))
                 .on_hover(cx.listener(|page, hovered: &bool, _, cx| {
                     if page.review.stream_bar.set_list_hovered(*hovered) {
                         cx.notify();

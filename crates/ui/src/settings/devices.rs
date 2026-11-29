@@ -2,13 +2,17 @@
 //! platform, last-seen, an Online/Offline badge, a "This device" badge, click-to-copy id,
 //! and a Rename dialog (Mutate renameDevice). A Cloud device reads "Cloud"
 //! and, while its sandbox sleeps, "Asleep" rather than a last-seen time.
+//! Add a server mints a one-time pair code (MintPairCode) and shows the
+//! one-line install for another machine. The Engine row says which build
+//! runs and, when a newer one is installed, offers a reload (StopEngine:
+//! the app reconnects and starts the installed one).
 
 use chrono::{DateTime, Utc};
 use gpui::{
     AnyElement, ClipboardItem, Context, Entity, SharedString, Subscription, Task, Window, div,
     prelude::*, px,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use commutator_proto::WorkspaceScope;
 use commutator_rpc::methods;
@@ -68,17 +72,65 @@ pub fn reload_note(working: usize) -> String {
     }
 }
 
+/// The one-liner that adds a machine (the server's install.sh, with the
+/// pair code). Pure.
+pub fn install_command(server: &str, code: &str) -> String {
+    format!(
+        "curl -fsSL {server}/install.sh | sh -s -- --code {code}",
+        server = server.trim_end_matches('/')
+    )
+}
+
+/// How much longer a pair code stays good, as `9:32`; expired codes say so.
+/// Pure.
+pub fn pair_countdown(expires_in: u64, minted: Instant, now: Instant) -> String {
+    let left = expires_in.saturating_sub(now.saturating_duration_since(minted).as_secs());
+    match left {
+        0 => "expired".to_string(),
+        secs => format!("{}:{:02}", secs / 60, secs % 60),
+    }
+}
+
+/// The commit a build id was built from (its part before the build-time
+/// seconds): what tells two engines apart at a glance. Pure.
+pub fn build_commit(build: &str) -> &str {
+    build.split('.').next().unwrap_or(build)
+}
+
 struct RenameDialog {
     device_id: String,
     input: Entity<ComposerInput>,
     _events: Subscription,
 }
 
+/// A minted pair code (MintPairCode) and the server it signs a machine in
+/// to: the Add a server dialog's live state.
+struct PairDialog {
+    server: String,
+    code: String,
+    /// Seconds the code stays good for, counted from `minted`.
+    expires_in: u64,
+    minted: Instant,
+}
+
+impl PairDialog {
+    /// The command the dialog shows and copies.
+    fn command(&self) -> String {
+        install_command(&self.server, &self.code)
+    }
+}
+
 pub struct DevicesPage {
     state: Entity<AppState>,
     scroll: widgets::PageScroll,
     rename: Option<RenameDialog>,
-    /// Device id whose id-chip shows "Copied" right now.
+    /// Add a server: a minted pair code, and the minting task while one runs.
+    pair: Option<PairDialog>,
+    pair_task: Option<Task<()>>,
+    /// Keeps the pair code's countdown re-rendering while the dialog is open.
+    pair_clock: Option<Task<()>>,
+    /// Device id whose id-chip shows "Copied" right now ("add-server-command"
+    /// while the install one-liner's Copy shows it).
     copied: Option<String>,
     error: Option<SharedString>,
     task: Option<Task<()>>,
@@ -98,6 +150,9 @@ impl DevicesPage {
             state,
             scroll: widgets::PageScroll::default(),
             rename: None,
+            pair: None,
+            pair_task: None,
+            pair_clock: None,
             copied: None,
             error: None,
             task: None,
@@ -178,12 +233,15 @@ impl DevicesPage {
         cx.notify();
     }
 
-    /// Escape that reached Settings unclaimed closes the rename dialog first,
-    /// so it never closes Settings under the dialog. Returns whether it did.
+    /// Escape that reached Settings unclaimed closes the rename and pair
+    /// dialogs first, so it never closes Settings under one. Returns whether
+    /// it did.
     pub(crate) fn dismiss_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.rename.take().is_none() {
+        if self.rename.is_none() && self.pair.is_none() {
             return false;
         }
+        self.rename = None;
+        self.pair = None;
         cx.notify();
         true
     }
@@ -221,6 +279,94 @@ impl DevicesPage {
     fn copy_id(&mut self, device_id: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(device_id.clone()));
         self.copied = Some(device_id);
+        self.copy_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            this.update(cx, |page, cx| {
+                page.copied = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Mint a pair code for another machine (MintPairCode): the dialog shows
+    /// it as a one-line install. Replacing a code that's still good mints a
+    /// fresh one; only the newest is shown.
+    fn add_server(&mut self, cx: &mut Context<Self>) {
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        self.pair_task = Some(cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call(methods::MINT_PAIR_CODE, serde_json::json!({}))
+                .await;
+            this.update(cx, |page, cx| {
+                page.pair_task = None;
+                match result {
+                    Ok(reply) => {
+                        if let (Some(code), Some(server), expires_in) = (
+                            reply["code"].as_str(),
+                            reply["server"].as_str(),
+                            reply["expiresIn"].as_u64().unwrap_or(600),
+                        ) {
+                            let first = page.pair.is_none();
+                            page.pair = Some(PairDialog {
+                                server: server.to_owned(),
+                                code: code.to_owned(),
+                                expires_in,
+                                minted: Instant::now(),
+                            });
+                            if first {
+                                page.keep_pair_clock(cx);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        page.error = Some(format!("Couldn't mint a pair code: {err}").into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Repaint the countdown while the dialog is open; stops itself once the
+    /// dialog closes (the next tick after, or when the page goes away).
+    fn keep_pair_clock(&mut self, cx: &mut Context<Self>) {
+        self.pair_clock = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(5))
+                    .await;
+                let alive = this
+                    .update(cx, |page, cx| {
+                        if page.pair.is_none() {
+                            false
+                        } else {
+                            cx.notify();
+                            true
+                        }
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            }
+            // Free the handle so a later dialog can start the clock again.
+            let _ = this.update(cx, |page, _| page.pair_clock = None);
+        }));
+    }
+
+    /// Copy the install one-liner; its button reads "Copied" for a moment.
+    fn copy_pair_command(&mut self, command: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(command));
+        self.copied = Some("add-server-command".into());
         self.copy_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(1500))
@@ -290,6 +436,120 @@ impl DevicesPage {
         Some(popover::modal("rename-device-dialog", viewport, card))
     }
 
+    /// Add a server: the minted pair code as a one-line install, with a
+    /// countdown and Copy. `None` with no code minted.
+    fn render_pair_dialog(
+        &mut self,
+        viewport: gpui::Size<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let theme = Theme::of(cx).for_popup();
+        let pair = self.pair.as_ref()?;
+        let command = pair.command();
+        let countdown = pair_countdown(pair.expires_in, pair.minted, Instant::now());
+        let expired = countdown == "expired";
+        let copied = self.copied.as_deref() == Some("add-server-command");
+        let copy_command = command.clone();
+        let card = popover::dialog_card(&theme)
+            .id("add-server-card")
+            .role(gpui::Role::Dialog)
+            .aria_label("Add a server")
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.pair = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
+            .child(popover::dialog_title(&theme, "Add a server"))
+            .child(
+                div()
+                    .mt(px(8.0))
+                    .child(popover::dialog_body(
+                        &theme,
+                        "Run this on the machine to add — a Linux server or a build box. \
+                         It installs the engine and signs it in with a one-time code; \
+                         the machine then appears under Other devices.",
+                    )),
+            )
+            // The one-liner, in the shared field frame so it reads as one
+            // thing to run.
+            .child(
+                div().mt(px(12.0)).child(popover::dialog_field(
+                    div()
+                        .font_family(theme.font_mono.clone())
+                        .text_size(crate::typography::ui_rems(12.0))
+                        .line_height(px(17.0))
+                        .text_color(theme.text)
+                        .child(SharedString::from(command))
+                        .into_any_element(),
+                )),
+            )
+            .child(
+                div()
+                    .mt(px(8.0))
+                    .text_size(crate::typography::ui_rems(12.0))
+                    .text_color(if expired {
+                        theme.warning_muted
+                    } else {
+                        theme.text_muted
+                    })
+                    .child(SharedString::from(if expired {
+                        "The code has expired.".to_string()
+                    } else {
+                        format!("The code is good for {countdown} more.")
+                    })),
+            )
+            .child(
+                div()
+                    .mt(px(16.0))
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        widgets::text_action(&theme, widgets::ActionTone::Quiet, "New code")
+                            .id("add-server-new")
+                            .tab_index(0)
+                            .role(gpui::Role::Button)
+                            .focus_visible(|s| {
+                                s.border_2().border_color(theme.accent).opacity(1.0)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.add_server(cx))),
+                    )
+                    .when(!expired, |el| {
+                        el.child(
+                            widgets::text_action(
+                                &theme,
+                                widgets::ActionTone::Quiet,
+                                if copied { "Copied" } else { "Copy command" },
+                            )
+                            .id("add-server-copy")
+                            .tab_index(0)
+                            .role(gpui::Role::Button)
+                            .aria_label("Copy the install command")
+                            .focus_visible(|s| s.border_2().border_color(theme.accent))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_pair_command(copy_command.clone(), cx);
+                            })),
+                        )
+                    })
+                    .child(
+                        widgets::text_action(&theme, widgets::ActionTone::Solid, "Done")
+                            .id("add-server-done")
+                            .tab_index(0)
+                            .role(gpui::Role::Button)
+                            .focus_visible(|s| s.border_2().border_color(theme.accent).opacity(1.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pair = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element();
+        Some(popover::modal("add-server-dialog", viewport, card))
+    }
+
     fn on_scroll_hovered(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
         if self.scroll.set_list_hovered(*hovered) {
             cx.notify();
@@ -334,7 +594,7 @@ impl Render for DevicesPage {
         crate::toast::take_error(&mut self.error, cx);
         let theme = Theme::of(cx).for_settings_surface();
         let now = Utc::now();
-        let (devices, local_id, workspace_scope) = {
+        let (devices, local_id, workspace_scope, signed_in, engine_build) = {
             let state = self.state.read(cx);
             (
                 state
@@ -343,38 +603,16 @@ impl Render for DevicesPage {
                     .collect::<Vec<_>>(),
                 state.local_device_id.clone(),
                 state.workspace_scope,
+                state.signed_in(),
+                // The running engine's build (EngineInfo), not the doc's.
+                state
+                    .engine()
+                    .and_then(|engine| engine.engine_info().build.clone()),
             )
         };
         let copied = self.copied.clone();
         let dialog = self.render_rename_dialog(window.viewport_size(), cx);
-        let reload_banner = self.engine_reload.map(|working| {
-            widgets::section_card(&theme).mt(px(8.0)).child(
-                widgets::card_row(&theme, true)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(160.0))
-                            .child(widgets::row_title(&theme, "A newer engine is installed"))
-                            .child(widgets::meta_line(
-                                &theme,
-                                vec![
-                                    div()
-                                        .child(SharedString::from(reload_note(working)))
-                                        .into_any_element(),
-                                ],
-                            )),
-                    )
-                    .child(
-                        widgets::text_action(&theme, widgets::ActionTone::Filled, "Reload engine")
-                            .id("engine-reload")
-                            .tab_index(0)
-                            .role(gpui::Role::Button)
-                            .aria_label("Reload engine")
-                            .focus_visible(|s| s.border_2().border_color(theme.accent))
-                            .on_click(cx.listener(|this, _, _, cx| this.reload_engine(cx))),
-                    ),
-            )
-        });
+        let pair_dialog = self.render_pair_dialog(window.viewport_size(), cx);
         // Split into this device and the rest; each renders as rows in one
         // block, like every other settings page.
         let (local, others): (Vec<_>, Vec<_>) = devices
@@ -464,39 +702,166 @@ impl Render for DevicesPage {
                 )
                 .into_any_element()
         };
-        let local_block = (!local.is_empty()).then(|| {
+        // The engine's version, from the local device's doc row (the version
+        // it booted with), for the Engine row below.
+        let local_version = local
+            .first()
+            .and_then(|(_, (device, _))| device.version.clone())
+            .filter(|v| !v.is_empty());
+        // This device's engine: which build runs, whether a newer one is
+        // installed, and a reload that stops it (the app reconnects and
+        // starts the installed one). Always available — the stale check only
+        // decides whether it's flagged.
+        let engine_stale = self.engine_reload;
+        let mut engine_meta: Vec<AnyElement> = Vec::new();
+        if let Some(version) = local_version.as_deref() {
+            engine_meta.push(
+                div()
+                    .child(SharedString::from(format!("v{version}")))
+                    .into_any_element(),
+            );
+        }
+        if let Some(build) = engine_build.as_deref() {
+            engine_meta.push(
+                div()
+                    .child(SharedString::from(format!(
+                        "build {}",
+                        build_commit(build)
+                    )))
+                    .into_any_element(),
+            );
+        }
+        engine_meta.push(
+            if engine_stale.is_some() {
+                div()
+                    .text_color(theme.warning_muted)
+                    .child(SharedString::from("a newer engine is installed"))
+                    .into_any_element()
+            } else {
+                div()
+                    .text_color(theme.success_muted)
+                    .child(SharedString::from("up to date"))
+                    .into_any_element()
+            },
+        );
+        let engine_row = widgets::card_row(&theme, local.is_empty())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(160.0))
+                    .child(widgets::row_title(&theme, "Engine"))
+                    .child(widgets::meta_line(&theme, engine_meta))
+                    .when_some(engine_stale, |el, working| {
+                        el.child(widgets::meta_line(
+                            &theme,
+                            vec![
+                                div()
+                                    .child(SharedString::from(reload_note(working)))
+                                    .into_any_element(),
+                            ],
+                        ))
+                    }),
+            )
+            .child(
+                widgets::text_action(
+                    &theme,
+                    if engine_stale.is_some() {
+                        widgets::ActionTone::Filled
+                    } else {
+                        widgets::ActionTone::Quiet
+                    },
+                    "Reload engine",
+                )
+                .id("engine-reload")
+                .tab_index(0)
+                .role(gpui::Role::Button)
+                .aria_label("Reload engine")
+                .focus_visible(|s| s.border_2().border_color(theme.accent))
+                .on_click(cx.listener(|this, _, _, cx| this.reload_engine(cx))),
+            )
+            .into_any_element();
+        let local_block = {
             let mut block = widgets::section_card(&theme).mt(px(8.0));
             for (n, (ix, device)) in local.into_iter().enumerate() {
                 block = block.child(device_row(ix, device, n == 0));
             }
-            block
-        });
-        let others_block = if others.is_empty() {
-            widgets::section_card(&theme).mt(px(8.0)).child(
-                widgets::card_row(&theme, true).child(
-                    div()
-                        .text_size(crate::typography::ui_rems(13.0))
-                        .text_color(theme.text_muted)
-                        .child(SharedString::from(
-                            "Sign in on another device to see it here.",
-                        )),
-                ),
-            )
-        } else {
+            block.child(engine_row)
+        };
+        // Add a server: pairs another machine with a one-time code — only
+        // with an account to pair it into.
+        let add_server_row = (signed_in && workspace_scope != Some(WorkspaceScope::Local)).then(
+            || {
+                let minting = self.pair_task.is_some();
+                widgets::card_row(&theme, others.is_empty())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(160.0))
+                            .child(widgets::row_title(&theme, "Add a server"))
+                            .child(widgets::meta_line(
+                                &theme,
+                                vec![
+                                    div()
+                                        .child(SharedString::from(
+                                            "Install the engine on another machine with a one-time code.",
+                                        ))
+                                        .into_any_element(),
+                                ],
+                            )),
+                    )
+                    .child(div().flex_none().flex().items_center().child(
+                        if minting {
+                            crate::loaders::ring_spinner(
+                                "pair-minting",
+                                16.0,
+                                theme.text_muted,
+                            )
+                            .into_any_element()
+                        } else {
+                            widgets::text_action(&theme, widgets::ActionTone::Filled, "Add a server")
+                                .id("add-server")
+                                .tab_index(0)
+                                .role(gpui::Role::Button)
+                                .aria_label("Add a server")
+                                .focus_visible(|s| s.border_2().border_color(theme.accent))
+                                .on_click(cx.listener(|this, _, _, cx| this.add_server(cx)))
+                                .into_any_element()
+                        },
+                    ))
+                    .into_any_element()
+            },
+        );
+        let others_block = {
             let mut block = widgets::section_card(&theme).mt(px(8.0));
-            for (n, (ix, device)) in others.into_iter().enumerate() {
-                block = block.child(device_row(ix, device, n == 0));
+            let mut first = true;
+            if let Some(row) = add_server_row {
+                block = block.child(row);
+                first = false;
             }
-            block
+            if others.is_empty() {
+                block.child(
+                    widgets::card_row(&theme, first).child(
+                        div()
+                            .text_size(crate::typography::ui_rems(13.0))
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(
+                                "Sign in on another device to see it here.",
+                            )),
+                    ),
+                )
+            } else {
+                for (ix, device) in others.into_iter() {
+                    block = block.child(device_row(ix, device, first));
+                    first = false;
+                }
+                block
+            }
         };
         let card = div()
             .flex()
             .flex_col()
-            .when_some(local_block, |el, block| {
-                el.child(widgets::section_label(&theme, "This device").mt(px(28.0)))
-                    .children(reload_banner)
-                    .child(block)
-            })
+            .child(widgets::section_label(&theme, "This device").mt(px(28.0)))
+            .child(local_block)
             // A local-only workspace never has other devices to list.
             .when(workspace_scope != Some(WorkspaceScope::Local), |el| {
                 el.child(widgets::section_label(&theme, "Other devices").mt(px(28.0)))
@@ -533,6 +898,7 @@ impl Render for DevicesPage {
             )
             .children(scrollbar)
             .when_some(dialog, |el, dialog| el.child(dialog))
+            .when_some(pair_dialog, |el, dialog| el.child(dialog))
     }
 }
 
@@ -586,5 +952,39 @@ mod tests {
         let copy = devices_subtitle(Some(WorkspaceScope::Local));
         assert!(copy.contains("local workspace"));
         assert!(!copy.contains("synced"));
+    }
+
+    #[test]
+    fn install_command_carries_the_pair_code() {
+        assert_eq!(
+            install_command("https://commutator.example/", "AB12-CD34"),
+            "curl -fsSL https://commutator.example/install.sh | sh -s -- --code AB12-CD34",
+        );
+    }
+
+    #[test]
+    fn countdown_counts_down_to_expired() {
+        let minted = Instant::now();
+        assert_eq!(pair_countdown(600, minted, minted), "10:00");
+        assert_eq!(
+            pair_countdown(600, minted, minted + Duration::from_secs(27)),
+            "9:33"
+        );
+        assert_eq!(
+            pair_countdown(90, minted, minted + Duration::from_secs(90)),
+            "expired"
+        );
+        // Past its window stays expired, never negative.
+        assert_eq!(
+            pair_countdown(90, minted, minted + Duration::from_secs(600)),
+            "expired"
+        );
+    }
+
+    #[test]
+    fn build_commit_is_the_part_before_the_seconds() {
+        assert_eq!(build_commit("abc123def456.1766998400"), "abc123def456");
+        assert_eq!(build_commit("unknown"), "unknown");
+        assert_eq!(build_commit(""), "");
     }
 }
