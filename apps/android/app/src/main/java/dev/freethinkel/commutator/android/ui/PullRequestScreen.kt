@@ -1,0 +1,903 @@
+package dev.freethinkel.commutator.android.ui
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.LruCache
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.freethinkel.commutator.android.core.AppModel
+import dev.freethinkel.commutator.android.design.IoskeleyMono
+import dev.freethinkel.commutator.android.design.LocalDarkTheme
+import dev.freethinkel.commutator.android.design.ZIcon
+import dev.freethinkel.commutator.android.design.ZIcons
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.commutator_core.CoreClient
+import uniffi.commutator_core.CoreException
+import uniffi.commutator_core.PullRequestAction
+import uniffi.commutator_core.PullRequestCheck
+import uniffi.commutator_core.PullRequestCheckState
+import uniffi.commutator_core.PullRequestDetail
+import uniffi.commutator_core.PullRequestDiffFile
+import uniffi.commutator_core.PullRequestDiffLine
+import uniffi.commutator_core.PullRequestDiffLineKind
+import uniffi.commutator_core.PullRequestEvent
+import uniffi.commutator_core.PullRequestEventKind
+import uniffi.commutator_core.PullRequestFileStatus
+import uniffi.commutator_core.PullRequestMergeMethod
+import uniffi.commutator_core.PullRequestPerson
+import uniffi.commutator_core.PullRequestState
+import uniffi.commutator_core.relativeTimeLabel
+import java.net.URL
+import kotlin.math.roundToInt
+
+/** The desktop page's tabs, named as there. */
+private enum class PrTab(val label: String) { OVERVIEW("Overview"), TIMELINE("Timeline"), CODE("Code"), CHECKS("Checks") }
+
+/**
+ * One pull (GitHub) or merge (GitLab) request, read by the computer that
+ * listed it: Overview, Timeline, Code and Checks, with the desktop page's
+ * actions. Line comments on the changes aren't offered yet.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: () -> Unit) {
+    val client by model.client.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var detail by remember { mutableStateOf<PullRequestDetail?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var refreshing by remember { mutableStateOf(false) }
+    var tab by rememberSaveable { mutableStateOf(PrTab.OVERVIEW) }
+    // The Code tab's patch, for `diffFor` (the head revision it was read at).
+    var diff by remember { mutableStateOf<List<PullRequestDiffFile>?>(null) }
+    var diffFor by remember { mutableStateOf<String?>(null) }
+    var diffError by remember { mutableStateOf<String?>(null) }
+    // An action under way ("Merging…"), and the host's refusal of the last one.
+    var acting by remember { mutableStateOf<String?>(null) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    var comment by rememberSaveable { mutableStateOf("") }
+
+    suspend fun load(refresh: Boolean) {
+        val c = client ?: return
+        try {
+            detail = c.pullRequest(deviceId, url, refresh)
+            error = null
+        } catch (e: CoreException) {
+            error = e.reason()
+        }
+    }
+
+    suspend fun loadDiff(d: PullRequestDetail, refresh: Boolean) {
+        val c = client ?: return
+        if (diffFor != d.headRefOid) diff = null
+        diffFor = d.headRefOid
+        diffError = null
+        try {
+            diff = c.pullRequestDiff(deviceId, url, d.baseRefOid, d.headRefOid, refresh)
+        } catch (e: CoreException) {
+            diffError = e.reason()
+        }
+    }
+
+    fun act(label: String, run: suspend (CoreClient) -> Unit) {
+        val c = client ?: return
+        scope.launch {
+            acting = label
+            actionError = null
+            try {
+                run(c)
+                load(true)
+            } catch (e: CoreException) {
+                actionError = e.reason()
+            } finally {
+                acting = null
+            }
+        }
+    }
+
+    LaunchedEffect(client, deviceId, url) { load(false) }
+    // The patch is read the first time Code opens (and again after a push).
+    LaunchedEffect(tab, detail?.headRefOid) {
+        val d = detail ?: return@LaunchedEffect
+        if (tab == PrTab.CODE && diffFor != d.headRefOid) loadDiff(d, false)
+    }
+
+    var confirmClose by remember { mutableStateOf(false) }
+    if (confirmClose) {
+        val noun = if (detail?.provider == "gitlab") "merge request" else "pull request"
+        ConfirmDialog("Close this $noun?", "It can be reopened later.", "Close", { confirmClose = false }) {
+            act("Closing…") { it.actOnPullRequest(deviceId, url, PullRequestAction.Close) }
+        }
+    }
+
+    // Code lines scroll sideways together, past the fixed line numbers.
+    val codeStyle = TextStyle(fontFamily = IoskeleyMono, fontSize = 12.sp, lineHeight = 18.sp)
+    val measurer = rememberTextMeasurer()
+    val charWidth = remember(measurer) { measurer.measure("0000000000", codeStyle).size.width / 10f }
+    val layout = remember(diff) { diff?.let { DiffLayout(it) } }
+    var viewport by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val gutterPx = with(density) { (CODE_GUTTER_PADDING * 2 + CODE_MARKER).toPx() } + 2 * (layout?.digits ?: 0) * charWidth
+    val cardInsetPx = with(density) { 32.dp.toPx() }
+    var shift by remember { mutableFloatStateOf(0f) }
+    val maxShift by rememberUpdatedState(
+        ((layout?.widest ?: 0) * charWidth + with(density) { 12.dp.toPx() } - (viewport - cardInsetPx - gutterPx)).coerceAtLeast(0f),
+    )
+    val sideways = rememberScrollableState { delta ->
+        val before = shift
+        shift = (shift - delta).coerceIn(0f, maxShift)
+        before - shift
+    }
+
+    val state = rememberLazyListState()
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = {
+            scope.launch {
+                refreshing = true
+                load(true)
+                val d = detail
+                if (d != null && tab == PrTab.CODE) {
+                    loadDiff(d, true)
+                } else {
+                    diffFor = null
+                }
+                refreshing = false
+            }
+        },
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        LazyColumn(
+            state = state,
+            contentPadding = PaddingValues(bottom = 32.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { viewport = it.width }
+                .then(if (tab == PrTab.CODE) Modifier.scrollable(sideways, Orientation.Horizontal) else Modifier),
+        ) {
+            item("bar") {
+                Row(
+                    Modifier.statusBarsPadding().fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TonalCircleButton(ZIcons.Back, "Back", onClick = onBack)
+                    Spacer(Modifier.weight(1f))
+                    TonalCircleButton(ZIcons.Link, "Open in browser", onClick = { openUrl(context, url) })
+                    detail?.takeIf { it.actions.enableAutoMerge || it.actions.disableAutoMerge || it.actions.draft || it.actions.close }?.let { d ->
+                        var menu by remember { mutableStateOf(false) }
+                        Box {
+                            TonalCircleButton(ZIcons.More, "More actions", onClick = { menu = true })
+                            ActionMenu(
+                                menu,
+                                { menu = false },
+                                listOfNotNull(
+                                    MenuAction("Enable auto-merge", ZIcons.Queue, enabled = acting == null) {
+                                        act("Enabling auto-merge…") { it.actOnPullRequest(deviceId, url, PullRequestAction.EnableAutoMerge) }
+                                    }.takeIf { d.actions.enableAutoMerge },
+                                    MenuAction("Disable auto-merge", ZIcons.Close, enabled = acting == null) {
+                                        act("Disabling auto-merge…") { it.actOnPullRequest(deviceId, url, PullRequestAction.DisableAutoMerge) }
+                                    }.takeIf { d.actions.disableAutoMerge },
+                                    MenuAction("Convert to draft", ZIcons.Rename, enabled = acting == null) {
+                                        act("Converting to draft…") { it.actOnPullRequest(deviceId, url, PullRequestAction.Draft) }
+                                    }.takeIf { d.actions.draft },
+                                    MenuAction("Close", ZIcons.Close, destructive = true, enabled = acting == null) { confirmClose = true }
+                                        .takeIf { d.actions.close },
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            val d = detail
+            if (d == null) {
+                item("state") {
+                    Column(Modifier.fillMaxWidth().padding(48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        val failure = error
+                        if (failure == null) {
+                            LoadingIndicator()
+                        } else {
+                            ZIcon(ZIcons.PullRequest, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.outline)
+                            Spacer(Modifier.height(12.dp))
+                            Text("Couldn’t load it", style = MaterialTheme.typography.titleLarge)
+                            Spacer(Modifier.height(4.dp))
+                            Text(failure, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                            Spacer(Modifier.height(12.dp))
+                            FilledTonalButton(onClick = { error = null; scope.launch { load(true) } }) { Text("Try again") }
+                        }
+                    }
+                }
+                return@LazyColumn
+            }
+            item("header") { Header(d) }
+            item("actions") {
+                Actions(
+                    d,
+                    acting,
+                    actionError,
+                    onAct = { label, action -> act(label) { it.actOnPullRequest(deviceId, url, action) } },
+                )
+            }
+            error?.let { failure ->
+                item("refresh-error") { Notice(failure, MaterialTheme.colorScheme.error) }
+            }
+            item("tabs") {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (t in PrTab.entries) {
+                        val count = when (t) {
+                            PrTab.OVERVIEW -> null
+                            PrTab.TIMELINE -> d.timeline.size
+                            PrTab.CODE -> d.files.size
+                            PrTab.CHECKS -> d.checks.size
+                        }
+                        Pill(t.label, tab == t, onClick = { tab = t }, count = count)
+                    }
+                }
+            }
+            when (tab) {
+                PrTab.OVERVIEW -> overview(d, onFiles = { tab = PrTab.CODE })
+                PrTab.TIMELINE -> {
+                    timeline(d)
+                    if (d.actions.comment) item("comment") {
+                        CommentComposer(comment, { comment = it }, enabled = acting == null) {
+                            val body = comment.trim()
+                            act("Commenting…") {
+                                it.commentOnPullRequest(deviceId, url, body)
+                                comment = ""
+                            }
+                        }
+                    }
+                }
+                PrTab.CODE -> code(diff, layout, diffError, codeStyle, charWidth, { shift }, onRetry = { scope.launch { loadDiff(d, true) } }, onOpenWeb = { openUrl(context, d.url) })
+                PrTab.CHECKS -> checks(d.checks, onOpen = { openUrl(context, it) })
+            }
+        }
+        StatusBarScrim(state)
+    }
+}
+
+/** The text of a core error: GitHub's reason for a refused action. */
+// UniFFI renames the Rust `message` fields to `reason`, and `message` reads "reason=…".
+private fun CoreException.reason(): String = message?.removePrefix("reason=")?.takeIf { it.isNotBlank() } ?: javaClass.simpleName
+
+private fun openUrl(context: Context, url: String) {
+    CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
+}
+
+private fun PullRequestPerson.display(): String = login.ifEmpty { name.ifEmpty { "Someone" } }
+
+@Composable
+private fun mergedColor(): Color = if (LocalDarkTheme.current) Color(0xFFC4B5FD) else Color(0xFF7C3AED)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Header(d: PullRequestDetail) {
+    val (stateLabel, tone) = when {
+        d.state == PullRequestState.MERGED -> "Merged" to mergedColor()
+        d.state == PullRequestState.CLOSED -> "Closed" to MaterialTheme.colorScheme.error
+        d.isDraft -> "Draft" to MaterialTheme.colorScheme.outline
+        else -> "Open" to successColor()
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp)) {
+        Text(
+            "${d.repository} ${if (d.provider == "gitlab") "!" else "#"}${d.number}",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(d.title, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
+        Spacer(Modifier.height(12.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(shape = RoundedCornerShape(50), color = tone.copy(alpha = 0.14f), contentColor = tone) {
+                Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ZIcon(ZIcons.PullRequest, null, Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(stateLabel, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Avatar(d.author.avatarUrl, 22.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(d.author.display(), style = MaterialTheme.typography.labelLarge)
+            }
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = successColor())) { append("+${d.additions}") }
+                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.error)) { append(" −${d.deletions}") }
+                },
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ZIcon(ZIcons.Branch, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "${d.headBranch} → ${d.baseBranch}",
+                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = IoskeleyMono),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (d.status.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(d.status, style = MaterialTheme.typography.bodyMedium, color = warningColor())
+        }
+    }
+}
+
+/** The desktop page's buttons: Merge (with its methods), Approve, Mark as ready, Reopen; the rest are in the bar's menu. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun Actions(d: PullRequestDetail, acting: String?, failure: String?, onAct: (String, PullRequestAction) -> Unit) {
+    val a = d.actions
+    if (!(a.merge || a.approve || a.ready || a.reopen) && acting == null && failure == null && !d.autoMerge) return
+    val idle = acting == null
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (a.merge) {
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    Button(onClick = { menu = true }, enabled = idle) {
+                        Text("Merge")
+                        Spacer(Modifier.width(4.dp))
+                        ZIcon(ZIcons.ChevronDown, null, Modifier.size(18.dp))
+                    }
+                    ActionMenu(
+                        menu,
+                        { menu = false },
+                        listOf(
+                            Triple("Merge", PullRequestMergeMethod.MERGE, "Merging…"),
+                            Triple("Squash and merge", PullRequestMergeMethod.SQUASH, "Squashing…"),
+                            Triple("Rebase and merge", PullRequestMergeMethod.REBASE, "Rebasing…"),
+                        ).map { (label, method, progress) ->
+                            MenuAction(label, ZIcons.PullRequest) { onAct(progress, PullRequestAction.Merge(method)) }
+                        },
+                    )
+                }
+            }
+            if (a.approve) FilledTonalButton(onClick = { onAct("Approving…", PullRequestAction.Approve) }, enabled = idle) {
+                ZIcon(ZIcons.Check, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Approve")
+            }
+            if (a.ready) FilledTonalButton(onClick = { onAct("Marking as ready…", PullRequestAction.Ready) }, enabled = idle) { Text("Mark as ready") }
+            if (a.reopen) FilledTonalButton(onClick = { onAct("Reopening…", PullRequestAction.Reopen) }, enabled = idle) { Text("Reopen") }
+        }
+        if (acting != null) {
+            Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                LoadingIndicator(Modifier.size(24.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(acting, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else if (d.autoMerge) {
+            Text(
+                "Merges by itself once the checks pass",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+        failure?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 6.dp)) }
+    }
+}
+
+@Composable
+private fun Notice(text: String, color: Color) {
+    Text(text, style = MaterialTheme.typography.bodyMedium, color = color, modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+}
+
+@Composable
+private fun EmptyTab(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(32.dp),
+    )
+}
+
+// ── Overview ────────────────────────────────────────────────────────────────
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
+private fun LazyListScope.overview(d: PullRequestDetail, onFiles: () -> Unit) {
+    item("body") {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = cardColor(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                val now = System.currentTimeMillis()
+                Text(
+                    listOfNotNull(
+                        "${d.commitCount} commit${if (d.commitCount == 1uL) "" else "s"}",
+                        "opened ${relativeTimeLabel(d.createdAtMs, now)}",
+                        d.mergedAtMs?.let { "merged ${relativeTimeLabel(it, now)}" },
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                if (d.body.isEmpty()) {
+                    Text("No description provided.", style = MaterialTheme.typography.bodyLarge.copy(fontStyle = FontStyle.Italic), color = MaterialTheme.colorScheme.outline)
+                } else {
+                    BodyText(d.body)
+                }
+            }
+        }
+    }
+    if (d.labels.isNotEmpty()) {
+        item("labels-h") { SectionHeader("Labels") }
+        item("labels") {
+            FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (label in d.labels) {
+                    val color = runCatching { Color(("FF" + label.color.removePrefix("#")).toLong(16)) }.getOrNull()
+                    Surface(shape = RoundedCornerShape(50), color = chipContainer()) {
+                        Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (color != null) {
+                                Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(label.name, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (d.reviewers.isNotEmpty()) {
+        item("reviewers-h") { SectionHeader("Reviewers requested") }
+        item("reviewers") {
+            FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (person in d.reviewers) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(person.avatarUrl, 24.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(person.display(), style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+    }
+    if (d.files.isNotEmpty()) {
+        item("files-h") { SectionHeader("Files · ${d.files.size}") }
+        itemsIndexed(d.files, key = { _, f -> "file-" + f.path }) { i, f ->
+            Box(Modifier.padding(horizontal = 16.dp).padding(bottom = ListItemDefaults.SegmentedGap)) {
+                SegmentedListItem(
+                    onClick = onFiles,
+                    shapes = segmentedShapes(i, d.files.size),
+                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+                    trailingContent = { Stat(f.additions, f.deletions) },
+                ) {
+                    Text(f.path, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = IoskeleyMono), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Stat(additions: ULong, deletions: ULong) {
+    Text(
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = successColor())) { append("+$additions") }
+            withStyle(SpanStyle(color = MaterialTheme.colorScheme.error)) { append(" −$deletions") }
+        },
+        style = MaterialTheme.typography.labelMedium,
+    )
+}
+
+private val LINK = Regex("""https?://[^\s<>()\[\]]+""")
+
+/** A description or comment, with its links tappable. */
+// ponytail: markdown shown as plain text (links only); the app's markdown is the transcript engine's (TranscriptView), not reusable for a string.
+@Composable
+private fun BodyText(markdown: String, style: TextStyle = MaterialTheme.typography.bodyLarge) {
+    val linkStyle = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary))
+    val text = remember(markdown, linkStyle) {
+        buildAnnotatedString {
+            var at = 0
+            for (m in LINK.findAll(markdown)) {
+                val href = m.value.trimEnd('.', ',', ';', ':', '!', '?', '*', '_', '`')
+                append(markdown.substring(at, m.range.first))
+                withLink(LinkAnnotation.Url(href, linkStyle)) { append(href) }
+                at = m.range.first + href.length
+            }
+            append(markdown.substring(at))
+        }
+    }
+    Text(text, style = style, color = MaterialTheme.colorScheme.onSurface)
+}
+
+private val avatars = LruCache<String, ImageBitmap>(64)
+
+/** A person's picture, fetched once per process; a tinted circle until then. */
+@Composable
+private fun Avatar(url: String?, size: Dp) {
+    val image by produceState(url?.let { avatars.get(it) }, url) {
+        if (url == null || value != null) return@produceState
+        value = withContext(Dispatchers.IO) {
+            runCatching { URL(url).openStream().use { BitmapFactory.decodeStream(it) }?.asImageBitmap() }.getOrNull()
+        }?.also { avatars.put(url, it) }
+    }
+    Box(Modifier.size(size).clip(CircleShape).background(chipContainer())) {
+        image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+    }
+}
+
+// ── Timeline ────────────────────────────────────────────────────────────────
+
+private fun LazyListScope.timeline(d: PullRequestDetail) {
+    if (d.timeline.isEmpty()) {
+        item("timeline-empty") { EmptyTab("Nothing has happened yet.") }
+        return
+    }
+    itemsIndexed(d.timeline, key = { i, e -> "event-$i-${e.atMs}" }) { _, e -> Event(e) }
+}
+
+@Composable
+private fun Event(e: PullRequestEvent) {
+    val now = System.currentTimeMillis()
+    val (icon, tint, verb) = when (e.kind) {
+        PullRequestEventKind.COMMENT -> Triple(ZIcons.Chat, MaterialTheme.colorScheme.onSurfaceVariant, "commented")
+        PullRequestEventKind.APPROVED -> Triple(ZIcons.Check, successColor(), "approved")
+        PullRequestEventKind.CHANGES_REQUESTED -> Triple(ZIcons.Warning, warningColor(), "requested changes")
+        PullRequestEventKind.REVIEWED -> Triple(ZIcons.Chat, MaterialTheme.colorScheme.onSurfaceVariant, "reviewed")
+        PullRequestEventKind.COMMIT -> Triple(ZIcons.Branch, MaterialTheme.colorScheme.onSurfaceVariant, "committed")
+        PullRequestEventKind.THREAD -> Triple(ZIcons.Chat, MaterialTheme.colorScheme.onSurfaceVariant, "commented on")
+    }
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = cardColor(),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ZIcon(icon, null, Modifier.size(18.dp), tint = tint)
+                Spacer(Modifier.width(8.dp))
+                Avatar(e.author.avatarUrl, 20.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(e.author.display()) }
+                        append(" $verb")
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(relativeTimeLabel(e.atMs, now), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+            }
+            when (e.kind) {
+                PullRequestEventKind.COMMIT -> Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(e.detail, style = MaterialTheme.typography.labelMedium.copy(fontFamily = IoskeleyMono), color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(e.body, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                else -> {
+                    if (e.kind == PullRequestEventKind.THREAD) Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            e.detail,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = IoskeleyMono),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (e.resolved) Mark("Resolved", successColor())
+                        if (e.outdated) Mark("Outdated", MaterialTheme.colorScheme.outline)
+                    }
+                    if (e.body.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        BodyText(e.body, MaterialTheme.typography.bodyMedium)
+                    }
+                    for (reply in e.replies) {
+                        Column(Modifier.padding(start = 12.dp, top = 10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Avatar(reply.author.avatarUrl, 18.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(reply.author.display(), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                                Text(relativeTimeLabel(reply.atMs, now), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            BodyText(reply.body, MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Mark(text: String, color: Color) {
+    Spacer(Modifier.width(8.dp))
+    Text(text, style = MaterialTheme.typography.labelSmall, color = color)
+}
+
+@Composable
+private fun CommentComposer(text: String, onText: (String) -> Unit, enabled: Boolean, onSend: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = onText,
+            placeholder = { Text("Leave a comment") },
+            minLines = 3,
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = onSend, enabled = enabled && text.isNotBlank(), modifier = Modifier.align(Alignment.End)) { Text("Comment") }
+    }
+}
+
+// ── Code ────────────────────────────────────────────────────────────────────
+
+private val CODE_GUTTER_PADDING = 4.dp
+private val CODE_MARKER = 14.dp
+
+/** What the patch's lines need laid out: the widest line (tabs as 4 spaces) and the line numbers' digits. */
+private class DiffLayout(files: List<PullRequestDiffFile>) {
+    val widest: Int = files.maxOfOrNull { f -> f.lines.maxOfOrNull { it.shown().length } ?: 0 } ?: 0
+    val digits: Int = maxOf(3, (files.maxOfOrNull { f -> f.lines.maxOfOrNull { maxOf(it.oldLine ?: 0u, it.newLine ?: 0u) } ?: 0u } ?: 0u).toString().length)
+}
+
+private fun PullRequestDiffLine.shown(): String = text.replace("\t", "    ")
+
+private fun LazyListScope.code(
+    diff: List<PullRequestDiffFile>?,
+    layout: DiffLayout?,
+    failure: String?,
+    style: TextStyle,
+    charWidth: Float,
+    shift: () -> Float,
+    onRetry: () -> Unit,
+    onOpenWeb: () -> Unit,
+) {
+    when {
+        failure != null && diff == null -> item("diff-error") {
+            Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(failure, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+                TextButton(onClick = onRetry) { Text("Try again") }
+            }
+        }
+        diff == null || layout == null -> item("diff-loading") {
+            Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
+        }
+        diff.isEmpty() -> item("diff-empty") { EmptyTab("No changes.") }
+        else -> for (file in diff) diffFile(file, layout, style, charWidth, shift, onOpenWeb)
+    }
+}
+
+/** Collapsed files, by path (shared by every pull request: a path collapsed in one stays so). */
+// ponytail: process-wide; key it by pull request if that ever surprises anyone.
+private val collapsedFiles = mutableStateMapOf<String, Boolean>()
+
+private fun LazyListScope.diffFile(
+    file: PullRequestDiffFile,
+    layout: DiffLayout,
+    style: TextStyle,
+    charWidth: Float,
+    shift: () -> Float,
+    onOpenWeb: () -> Unit,
+) {
+    val key = file.path
+    item("diff-h-$key") {
+        val collapsed = collapsedFiles[key] == true
+        val corner = 16.dp
+        Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(if (collapsed) RoundedCornerShape(corner) else RoundedCornerShape(topStart = corner, topEnd = corner))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .clickable { collapsedFiles[key] = !collapsed }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ZIcon(if (collapsed) ZIcons.ChevronRight else ZIcons.ChevronDown, if (collapsed) "Expand" else "Collapse", Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(file.path, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = IoskeleyMono), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val status = when (file.status) {
+                        PullRequestFileStatus.ADDED -> "Added"
+                        PullRequestFileStatus.DELETED -> "Deleted"
+                        PullRequestFileStatus.RENAMED -> if (file.oldPath.isEmpty()) "Renamed" else "Renamed from ${file.oldPath}"
+                        PullRequestFileStatus.MODIFIED -> "Modified"
+                    }
+                    Text(status, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Spacer(Modifier.width(8.dp))
+                Stat(file.additions, file.deletions)
+            }
+        }
+    }
+    if (collapsedFiles[key] == true) return
+    items(file.lines.size, key = { "diff-$key-$it" }) { i -> DiffLineRow(file.lines[i], layout, style, charWidth, shift) }
+    item("diff-f-$key") {
+        Column(
+            Modifier
+                .padding(horizontal = 16.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp))
+                .background(cardColor())
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            val muted = MaterialTheme.colorScheme.onSurfaceVariant
+            if (file.binary) Text("Binary file not shown", style = MaterialTheme.typography.bodyMedium, color = muted)
+            else if (file.lines.isEmpty()) Text("No changes to show", style = MaterialTheme.typography.bodyMedium, color = muted)
+            if (file.truncated) {
+                Text("Too long to show here; the rest is on the web.", style = MaterialTheme.typography.bodyMedium, color = muted)
+                TextButton(onClick = onOpenWeb) { Text("Open in browser") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiffLineRow(line: PullRequestDiffLine, layout: DiffLayout, style: TextStyle, charWidth: Float, shift: () -> Float) {
+    val scheme = MaterialTheme.colorScheme
+    val (tint, marker, markerColor) = when (line.kind) {
+        PullRequestDiffLineKind.ADDED -> Triple(successColor().copy(alpha = 0.12f), "+", successColor())
+        PullRequestDiffLineKind.REMOVED -> Triple(scheme.error.copy(alpha = 0.12f), "−", scheme.error)
+        PullRequestDiffLineKind.HUNK -> Triple(scheme.primary.copy(alpha = 0.08f), "", scheme.onSurfaceVariant)
+        PullRequestDiffLineKind.CONTEXT -> Triple(Color.Transparent, "", scheme.onSurfaceVariant)
+    }
+    val density = LocalDensity.current
+    val number = with(density) { (layout.digits * charWidth).toDp() } + CODE_GUTTER_PADDING
+    val muted = scheme.outline
+    Row(
+        Modifier
+            .padding(horizontal = 16.dp)
+            .fillMaxWidth()
+            .background(cardColor())
+            .background(tint),
+    ) {
+        Text(line.oldLine?.toString() ?: "", style = style, color = muted, textAlign = TextAlign.End, maxLines = 1, modifier = Modifier.width(number))
+        Text(line.newLine?.toString() ?: "", style = style, color = muted, textAlign = TextAlign.End, maxLines = 1, modifier = Modifier.width(number))
+        Text(marker, style = style, color = markerColor, textAlign = TextAlign.Center, modifier = Modifier.width(CODE_MARKER))
+        Box(Modifier.weight(1f).clipToBounds()) {
+            Text(
+                AnnotatedString(line.shown()),
+                style = style,
+                color = if (line.kind == PullRequestDiffLineKind.HUNK) scheme.onSurfaceVariant else scheme.onSurface,
+                softWrap = false,
+                maxLines = 1,
+                modifier = Modifier
+                    .wrapContentWidth(Alignment.Start, unbounded = true)
+                    .offset { IntOffset(-shift().roundToInt(), 0) },
+            )
+        }
+    }
+}
+
+// ── Checks ──────────────────────────────────────────────────────────────────
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private fun LazyListScope.checks(checks: List<PullRequestCheck>, onOpen: (String) -> Unit) {
+    if (checks.isEmpty()) {
+        item("checks-empty") { EmptyTab("No checks.") }
+        return
+    }
+    itemsIndexed(checks, key = { i, c -> "check-$i-${c.name}" }) { i, c ->
+        val (icon, tint) = when (c.state) {
+            PullRequestCheckState.PASSED -> ZIcons.Check to successColor()
+            PullRequestCheckState.FAILED -> ZIcons.Close to MaterialTheme.colorScheme.error
+            PullRequestCheckState.PENDING -> ZIcons.Queue to warningColor()
+            PullRequestCheckState.SKIPPED -> ZIcons.Minus to MaterialTheme.colorScheme.outline
+        }
+        Box(Modifier.padding(horizontal = 16.dp).padding(bottom = ListItemDefaults.SegmentedGap)) {
+            SegmentedListItem(
+                onClick = { if (c.url.isNotEmpty()) onOpen(c.url) },
+                shapes = segmentedShapes(i, checks.size),
+                colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+                leadingContent = { ZIcon(icon, null, Modifier.size(20.dp), tint = tint) },
+                supportingContent = { Text(c.status.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }) },
+                trailingContent = if (c.url.isNotEmpty()) ({ ZIcon(ZIcons.Link, "Open", Modifier.size(18.dp)) }) else null,
+            ) { Text(c.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        }
+    }
+}

@@ -107,12 +107,14 @@ object Routes {
     const val SETTINGS = "settings"
     const val ARCHIVED = "archived"
     const val PULL_REQUESTS = "pull-requests"
+    const val PULL_REQUEST = "pull-request/{device}?url={url}"
     const val APPEARANCE = "appearance"
     const val CHAT_SETTINGS = "chat-settings"
     const val NOTIFICATIONS = "notifications"
     const val TERMINAL = "terminal/{chat}?id={id}"
     const val SUBAGENT = "subagent/{parent}/{doc}?title={title}&running={running}"
     fun chat(id: String) = "chat/$id"
+    fun pullRequest(device: String, url: String) = "pull-request/${Uri.encode(device)}?url=${Uri.encode(url)}"
     fun terminal(chat: String, id: String?) = "terminal/${Uri.encode(chat)}" + (id?.let { "?id=${Uri.encode(it)}" } ?: "")
     fun subagent(parent: String, doc: String, title: String, running: Boolean) =
         "subagent/${Uri.encode(parent)}/${Uri.encode(doc)}?title=${Uri.encode(title)}&running=$running"
@@ -346,7 +348,7 @@ private fun MainNav(model: AppModel) {
 private val TERMINAL_DEMO = listOf("git log --oneline -5", "cargo test -p commutator-veil")
 
 /**
- * Settings and the pages it leads to (Archived, Pull requests, Appearance, Notifications): on the phone's stack, or in the large-screen
+ * Settings and the pages it leads to (Archived, Pull requests and one pull request, Appearance, Notifications): on the phone's stack, or in the large-screen
  * Settings dialog's own. `onClose` ends the dialog from its first page.
  */
 private fun androidx.navigation.NavGraphBuilder.settingsGraph(
@@ -374,7 +376,15 @@ private fun androidx.navigation.NavGraphBuilder.settingsGraph(
         ArchivedScreen(model, onBack = ::back, onOpen = openChat)
     }
     composable(Routes.PULL_REQUESTS) {
-        PullRequestsScreen(model, onBack = ::back)
+        PullRequestsScreen(model, onBack = ::back, onOpen = { pr -> nav.navigate(Routes.pullRequest(pr.deviceId, pr.url)) })
+    }
+    composable(
+        Routes.PULL_REQUEST,
+        arguments = listOf(navArgument("device") { type = NavType.StringType }, navArgument("url") { type = NavType.StringType; nullable = true }),
+    ) { entry ->
+        val device = entry.arguments?.getString("device") ?: return@composable
+        val url = entry.arguments?.getString("url") ?: return@composable
+        PullRequestScreen(model, device, url, onBack = ::back)
     }
     composable(Routes.APPEARANCE) {
         AppearanceScreen(model, onBack = ::back)

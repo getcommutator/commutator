@@ -1,0 +1,1077 @@
+import SafariServices
+import UIKit
+
+/// One pull (GitHub) or merge (GitLab) request, after the desktop page: a header (repository,
+/// title, state, author, branches, size, what blocks it, the actions it offers) over the
+/// desktop's tabs, Overview, Timeline, Code and Checks. Read from the device that listed it;
+/// the patch loads the first time Code opens.
+// ponytail: no review comments on diff lines yet; the conversation's Comment only.
+final class PullRequestViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+    private enum Tab: Int, CaseIterable {
+        case overview, timeline, code, checks
+        var title: String {
+            switch self {
+            case .overview: "Overview"
+            case .timeline: "Timeline"
+            case .code: "Code"
+            case .checks: "Checks"
+            }
+        }
+    }
+
+    private enum Row {
+        case markdown(String)
+        case note(String)
+        case heading(String)
+        case labels([PullRequestLabel])
+        case file(PullRequestFileStat)
+        case event(PullRequestEvent)
+        case compose
+        case diffFile(Int)
+        case diffLine(Int, Int)
+        /// Tap to load the patch again.
+        case diffRetry(String)
+        case check(PullRequestCheck)
+    }
+
+    private let app: AppModel
+    private let item: PullRequestItem
+    private let table = UITableView(frame: .zero, style: .plain)
+    private let tabs = UISegmentedControl(items: Tab.allCases.map(\.title))
+    private lazy var tabBar = makeTabBar()
+    private let placeholder = UILabel()
+    private let spinner = UIActivityIndicatorView(style: .medium)
+
+    private var detail: PullRequestDetail?
+    private var failure: String?
+    private var loadTask: Task<Void, Never>?
+    private var shown = Tab.overview
+    private var rows: [Row] = []
+
+    private var diff: [PullRequestDiffFile]?
+    private var diffError: String?
+    private var diffTask: Task<Void, Never>?
+    private var collapsed: Set<Int> = []
+
+    private var acting = false
+
+    init(app: AppModel, item: PullRequestItem) {
+        self.app = app
+        self.item = item
+        super.init(nibName: nil, bundle: nil)
+        title = "\(item.provider == "gitlab" ? "!" : "#")\(item.number)"
+        // Code wants the room: over the tab bar, as a chat is.
+        hidesBottomBarWhenPushed = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var noun: String { item.provider == "gitlab" ? "merge request" : "pull request" }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Palette.background
+        navigationItem.largeTitleDisplayMode = .never
+
+        table.backgroundColor = .clear
+        table.separatorStyle = .none
+        table.dataSource = self
+        table.delegate = self
+        table.estimatedRowHeight = 44
+        table.rowHeight = UITableView.automaticDimension
+        table.sectionHeaderTopPadding = 0
+        table.refreshControl = UIRefreshControl(frame: .zero, primaryAction: UIAction { [weak self] _ in self?.load(refresh: true) })
+        table.register(PullRequestHeaderCell.self, forCellReuseIdentifier: "header")
+        table.register(PullRequestMarkdownCell.self, forCellReuseIdentifier: "markdown")
+        table.register(PullRequestChipsCell.self, forCellReuseIdentifier: "labels")
+        table.register(PullRequestEventCell.self, forCellReuseIdentifier: "event")
+        table.register(PullRequestDiffLineCell.self, forCellReuseIdentifier: "line")
+        table.register(UITableViewCell.self, forCellReuseIdentifier: "plain")
+        table.frame = view.bounds
+        table.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(table)
+
+        placeholder.font = Fonts.ui(.sans, 15)
+        placeholder.textColor = Palette.secondary
+        placeholder.numberOfLines = 0
+        placeholder.textAlignment = .center
+        for v in [placeholder, spinner] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            placeholder.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
+            placeholder.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor, constant: 16),
+            placeholder.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor, constant: -16),
+            spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
+        ])
+
+        tabs.selectedSegmentIndex = shown.rawValue
+        tabs.addAction(UIAction { [weak self] _ in
+            guard let self, let picked = Tab(rawValue: self.tabs.selectedSegmentIndex) else { return }
+            self.select(picked)
+        }, for: .valueChanged)
+
+        updateNavItems()
+        reload()
+        load(refresh: false)
+    }
+
+    // MARK: Loading
+
+    private func load(refresh: Bool) {
+        guard let client = app.client else {
+            failure = "Not connected to your server."
+            return reload()
+        }
+        loadTask?.cancel()
+        if detail == nil { spinner.startAnimating(); placeholder.isHidden = true }
+        let device = item.deviceId, url = item.url
+        loadTask = Task { @MainActor [weak self] in
+            do {
+                let d = try await client.pullRequest(deviceId: device, url: url, refresh: refresh)
+                guard !Task.isCancelled else { return }
+                self?.loaded(d, refresh: refresh)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.failed(error)
+            }
+        }
+    }
+
+    private func loaded(_ d: PullRequestDetail, refresh: Bool) {
+        spinner.stopAnimating()
+        table.refreshControl?.endRefreshing()
+        let moved = detail.map { $0.baseRefOid != d.baseRefOid || $0.headRefOid != d.headRefOid } ?? false
+        detail = d
+        failure = nil
+        if moved {
+            diffTask?.cancel()
+            diff = nil
+            diffError = nil
+            diffTask = nil
+        }
+        // A pull to refresh reads the patch again too, once it was read.
+        if shown == .code, diff == nil || refresh { loadDiff(refresh: refresh) }
+        updateNavItems()
+        reload()
+    }
+
+    private func failed(_ error: Error) {
+        spinner.stopAnimating()
+        table.refreshControl?.endRefreshing()
+        let text = Self.message(error)
+        if detail == nil {
+            failure = text
+            reload()
+        } else {
+            Toast.show(text, in: view.window)
+        }
+    }
+
+    private func loadDiff(refresh: Bool) {
+        guard let client = app.client, let d = detail, !d.baseRefOid.isEmpty, !d.headRefOid.isEmpty else { return }
+        diffTask?.cancel()
+        diffError = nil
+        let device = item.deviceId, url = item.url
+        diffTask = Task { @MainActor [weak self] in
+            do {
+                let files = try await client.pullRequestDiff(deviceId: device, url: url, baseRefOid: d.baseRefOid, headRefOid: d.headRefOid, refresh: refresh)
+                guard !Task.isCancelled, let self else { return }
+                // A long patch opens folded, a file at a time; a short one open.
+                if self.diff == nil {
+                    self.collapsed = files.count > 15
+                        ? Set(files.indices)
+                        : Set(files.indices.filter { files[$0].lines.count > 400 })
+                }
+                self.diff = files
+                self.diffTask = nil
+                if self.shown == .code { self.reload() }
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.diffError = Self.message(error)
+                self.diffTask = nil
+                if self.shown == .code { self.reload() }
+            }
+        }
+    }
+
+    /// CoreError's own words (for a refusal, GitHub's reason).
+    static func message(_ error: Error) -> String {
+        guard let e = error as? CoreError else { return error.localizedDescription }
+        switch e {
+        case let .NotFound(m), let .InvalidArgument(m), let .HostUnavailable(m), let .Unsupported(m), let .HostError(m),
+             let .Network(m), let .Auth(m), let .Storage(m), let .NotImplemented(m), let .Internal(m):
+            return m
+        case .Closed: return "The connection closed."
+        }
+    }
+
+    // MARK: Tabs
+
+    private func makeTabBar() -> UIView {
+        let bar = UIView()
+        bar.backgroundColor = Palette.background
+        tabs.translatesAutoresizingMaskIntoConstraints = false
+        bar.addSubview(tabs)
+        NSLayoutConstraint.activate([
+            tabs.leadingAnchor.constraint(equalTo: bar.layoutMarginsGuide.leadingAnchor),
+            tabs.trailingAnchor.constraint(equalTo: bar.layoutMarginsGuide.trailingAnchor),
+            tabs.topAnchor.constraint(equalTo: bar.topAnchor, constant: 6),
+            tabs.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -8),
+        ])
+        return bar
+    }
+
+    private func select(_ picked: Tab) {
+        shown = picked
+        if picked == .code, diff == nil, diffTask == nil, diffError == nil { loadDiff(refresh: false) }
+        reload()
+        // Scrolled past the header, the new tab starts at its top, under the pinned tabs.
+        guard table.numberOfSections > 1 else { return }
+        let pinned = table.rectForHeader(inSection: 1).minY - table.adjustedContentInset.top
+        if table.contentOffset.y > pinned { table.setContentOffset(CGPoint(x: 0, y: pinned), animated: false) }
+    }
+
+    private func reload() {
+        rows = detail.map(content) ?? []
+        if detail == nil, let failure {
+            placeholder.text = "\(failure)\nPull to try again."
+            placeholder.isHidden = false
+        } else {
+            placeholder.isHidden = true
+        }
+        table.reloadData()
+    }
+
+    private func content(_ d: PullRequestDetail) -> [Row] {
+        switch shown {
+        case .overview:
+            var out: [Row] = [d.body.isEmpty ? .note("No description provided.") : .markdown(d.body)]
+            if !d.labels.isEmpty { out += [.heading("Labels"), .labels(d.labels)] }
+            if !d.reviewers.isEmpty {
+                out += [.heading("Review requested"), .note(d.reviewers.map { $0.name.isEmpty ? $0.login : "\($0.login) (\($0.name))" }.joined(separator: ", "))]
+            }
+            if !d.files.isEmpty {
+                out.append(.heading("Files changed · \(d.files.count)"))
+                out += d.files.map(Row.file)
+            }
+            return out
+        case .timeline:
+            var out: [Row] = d.timeline.isEmpty ? [.note("Nothing here yet.")] : d.timeline.map(Row.event)
+            if d.actions.comment { out.append(.compose) }
+            return out
+        case .code:
+            if d.baseRefOid.isEmpty || d.headRefOid.isEmpty { return [.note("The host didn't say which revisions to compare.")] }
+            guard let diff else {
+                if let diffError { return [.diffRetry(diffError)] }
+                return [.note("Loading changes…")]
+            }
+            if diff.isEmpty { return [.note("No changes.")] }
+            var out: [Row] = []
+            for (i, file) in diff.enumerated() {
+                out.append(.diffFile(i))
+                guard !collapsed.contains(i) else { continue }
+                if file.binary { out.append(.note("Binary file not shown.")) }
+                out += file.lines.indices.map { Row.diffLine(i, $0) }
+                if file.truncated { out.append(.note("The rest of this file is too long for here. Open it in the browser.")) }
+            }
+            return out
+        case .checks:
+            if d.checks.isEmpty { return [.note("No checks.")] }
+            let order: [PullRequestCheckState] = [.failed, .pending, .passed, .skipped]
+            return d.checks.enumerated()
+                .sorted { (order.firstIndex(of: $0.element.state)!, $0.offset) < (order.firstIndex(of: $1.element.state)!, $1.offset) }
+                .map { Row.check($0.element) }
+        }
+    }
+
+    // MARK: Table
+
+    func numberOfSections(in tableView: UITableView) -> Int { detail == nil ? 0 : 2 }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 1 : rows.count }
+
+    func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? { section == 1 ? tabBar : nil }
+
+    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
+        section == 1 ? UITableView.automaticDimension : 0
+    }
+
+    func tableView(_ tableView: UITableView, estimatedHeightForHeaderInSection section: Int) -> CGFloat { section == 1 ? 46 : 0 }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        guard let d = detail else { return UITableViewCell() }
+        if indexPath.section == 0 {
+            let cell = tableView.dequeueReusableCell(withIdentifier: "header", for: indexPath) as! PullRequestHeaderCell
+            cell.configure(d, buttons: actionButtons(d))
+            return cell
+        }
+        switch rows[indexPath.row] {
+        case let .markdown(text):
+            let cell = tableView.dequeueReusableCell(withIdentifier: "markdown", for: indexPath) as! PullRequestMarkdownCell
+            cell.configure(text)
+            return cell
+        case let .labels(labels):
+            let cell = tableView.dequeueReusableCell(withIdentifier: "labels", for: indexPath) as! PullRequestChipsCell
+            cell.configure(labels)
+            return cell
+        case let .event(event):
+            let cell = tableView.dequeueReusableCell(withIdentifier: "event", for: indexPath) as! PullRequestEventCell
+            cell.configure(event)
+            return cell
+        case let .diffLine(f, l):
+            let cell = tableView.dequeueReusableCell(withIdentifier: "line", for: indexPath) as! PullRequestDiffLineCell
+            if let line = diff?[f].lines[l] { cell.configure(line) }
+            return cell
+        default:
+            let cell = tableView.dequeueReusableCell(withIdentifier: "plain", for: indexPath)
+            cell.backgroundColor = .clear
+            cell.accessoryType = .none
+            cell.contentConfiguration = plainContent(rows[indexPath.row])
+            cell.selectionStyle = selectable(rows[indexPath.row]) ? .default : .none
+            if case let .check(check) = rows[indexPath.row], !check.url.isEmpty { cell.accessoryType = .disclosureIndicator }
+            return cell
+        }
+    }
+
+    private func plainContent(_ row: Row) -> UIContentConfiguration {
+        var c = UIListContentConfiguration.cell()
+        c.textProperties.font = Fonts.ui(.sans, TypeScale.size(15))
+        c.textProperties.color = Palette.text
+        c.secondaryTextProperties.font = Fonts.ui(.sans, TypeScale.size(13))
+        c.secondaryTextProperties.color = Palette.secondary
+        switch row {
+        case let .note(text):
+            c.text = text
+            c.textProperties.color = Palette.secondary
+        case let .heading(text):
+            c.text = text
+            c.textProperties.font = Fonts.ui(.sansSemibold, TypeScale.size(15))
+            c.directionalLayoutMargins.top = 18
+            c.directionalLayoutMargins.bottom = 4
+        case let .file(file):
+            c = .valueCell()
+            c.text = file.path
+            c.textProperties.font = Fonts.ui(.mono, TypeScale.size(13))
+            c.textProperties.color = Palette.text
+            c.textProperties.numberOfLines = 1
+            c.textProperties.lineBreakMode = .byTruncatingHead
+            c.secondaryAttributedText = Self.stats(file.additions, file.deletions, size: TypeScale.size(12.5))
+            c.directionalLayoutMargins.top = 6
+            c.directionalLayoutMargins.bottom = 6
+        case .compose:
+            c.text = "Comment"
+            c.image = UIImage(systemName: "square.and.pencil")
+            c.imageProperties.tintColor = Palette.accent
+            c.textProperties.color = Palette.accent
+            c.directionalLayoutMargins.top = 16
+        case let .diffRetry(message):
+            c.text = "Couldn't load the changes"
+            c.secondaryText = "\(message)\nTap to try again."
+            c.secondaryTextProperties.color = Palette.danger
+        case let .check(check):
+            c.text = check.name
+            c.secondaryText = check.status.isEmpty ? nil : check.status.replacingOccurrences(of: "_", with: " ").capitalized
+            let (symbol, tint) = Self.glyph(check.state)
+            c.image = UIImage(systemName: symbol)
+            c.imageProperties.tintColor = tint
+            c.imageProperties.preferredSymbolConfiguration = .init(pointSize: 15, weight: .regular)
+        case let .diffFile(i):
+            guard let file = diff?[i] else { break }
+            c = .valueCell()
+            let path = file.oldPath.isEmpty ? file.path : "\(file.oldPath) → \(file.path)"
+            c.text = path
+            c.textProperties.font = Fonts.ui(.monoMedium, TypeScale.size(13))
+            c.textProperties.color = Palette.text
+            c.textProperties.numberOfLines = 2
+            c.textProperties.lineBreakMode = .byTruncatingHead
+            let tail = NSMutableAttributedString(string: Self.word(file.status) + "  ", attributes: [.font: Fonts.ui(.sans, TypeScale.size(12)), .foregroundColor: Palette.secondary])
+            tail.append(Self.stats(file.additions, file.deletions, size: TypeScale.size(12.5)))
+            c.secondaryAttributedText = tail
+            c.image = UIImage(systemName: collapsed.contains(i) ? "chevron.right" : "chevron.down")
+            c.imageProperties.tintColor = Palette.secondary
+            c.imageProperties.preferredSymbolConfiguration = .init(pointSize: 12, weight: .semibold)
+            c.imageProperties.reservedLayoutSize = CGSize(width: 14, height: 14)
+            c.directionalLayoutMargins.top = 14
+            c.directionalLayoutMargins.bottom = 8
+        default: break
+        }
+        return c
+    }
+
+    private func selectable(_ row: Row) -> Bool {
+        switch row {
+        case .compose, .diffFile, .diffRetry: true
+        case let .check(check): !check.url.isEmpty
+        default: false
+        }
+    }
+
+    func tableView(_ tableView: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
+        indexPath.section == 1 && selectable(rows[indexPath.row])
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard indexPath.section == 1 else { return }
+        switch rows[indexPath.row] {
+        case .compose: compose()
+        case let .diffFile(i):
+            if collapsed.contains(i) { collapsed.remove(i) } else { collapsed.insert(i) }
+            reload()
+        case .diffRetry:
+            diffError = nil
+            loadDiff(refresh: true)
+            reload()
+        case let .check(check):
+            guard let url = URL(string: check.url) else { return }
+            present(SFSafariViewController(url: url), animated: true)
+        default: break
+        }
+    }
+
+    // MARK: Actions
+
+    private func updateNavItems() {
+        if acting {
+            let spin = UIActivityIndicatorView(style: .medium)
+            spin.startAnimating()
+            navigationItem.rightBarButtonItem = UIBarButtonItem(customView: spin)
+        } else {
+            navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: moreMenu())
+        }
+    }
+
+    /// What the header doesn't carry as a button, then the web.
+    private func moreMenu() -> UIMenu {
+        var actions: [UIMenuElement] = []
+        if let a = detail?.actions {
+            if a.enableAutoMerge {
+                actions.append(UIAction(title: "Enable Auto-Merge", subtitle: "Squash once the checks pass", image: UIImage(systemName: "clock.arrow.circlepath")) { [weak self] _ in
+                    self?.act(.enableAutoMerge, verb: "enable auto-merge", done: "Auto-merge enabled")
+                })
+            }
+            if a.disableAutoMerge {
+                actions.append(UIAction(title: "Disable Auto-Merge", image: UIImage(systemName: "clock.badge.xmark")) { [weak self] _ in
+                    self?.act(.disableAutoMerge, verb: "disable auto-merge", done: "Auto-merge disabled")
+                })
+            }
+            if a.draft {
+                actions.append(UIAction(title: "Convert to Draft", image: UIImage(systemName: "pencil.and.outline")) { [weak self] _ in
+                    self?.act(.draft, verb: "convert to draft", done: "Converted to draft")
+                })
+            }
+            if a.comment {
+                actions.append(UIAction(title: "Comment", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in self?.compose() })
+            }
+            if a.close {
+                actions.append(UIAction(title: "Close", image: UIImage(systemName: "xmark.circle"), attributes: .destructive) { [weak self] _ in self?.confirmClose() })
+            }
+        }
+        let url = item.url
+        let web = UIMenu(options: .displayInline, children: [
+            UIAction(title: "Open in Browser", image: UIImage(systemName: "safari")) { _ in
+                if let u = URL(string: url) { UIApplication.shared.open(u) }
+            },
+            UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { _ in UIPasteboard.general.string = url },
+        ])
+        return UIMenu(children: [UIMenu(options: .displayInline, children: actions), web])
+    }
+
+    /// The header's buttons: Approve, Merge (its methods behind a menu), Mark as ready, Reopen.
+    private func actionButtons(_ d: PullRequestDetail) -> [UIButton] {
+        let a = d.actions
+        var out: [UIButton] = []
+        if a.merge {
+            let methods: [(String, PullRequestMergeMethod, String)] = [
+                ("Merge", .merge, "arrow.triangle.merge"), ("Squash and Merge", .squash, "arrow.down.to.line.compact"), ("Rebase and Merge", .rebase, "arrow.triangle.branch"),
+            ]
+            let menu = UIMenu(children: methods.map { title, method, symbol in
+                UIAction(title: title, image: UIImage(systemName: symbol)) { [weak self] _ in
+                    self?.act(.merge(method: method), verb: "merge", done: "Merged")
+                }
+            })
+            out.append(Self.button("Merge", symbol: "arrow.triangle.merge", prominent: true, enabled: !acting, menu: menu))
+        }
+        if a.approve {
+            out.append(Self.button("Approve", symbol: "checkmark", prominent: !a.merge, enabled: !acting) { [weak self] in
+                self?.act(.approve, verb: "approve", done: "Approved")
+            })
+        }
+        if a.ready {
+            out.append(Self.button("Mark as Ready", symbol: "eye", prominent: true, enabled: !acting) { [weak self] in
+                self?.act(.ready, verb: "mark as ready", done: "Ready for review")
+            })
+        }
+        if a.reopen {
+            out.append(Self.button("Reopen", symbol: "arrow.uturn.left", prominent: false, enabled: !acting) { [weak self] in
+                self?.act(.reopen, verb: "reopen", done: "Reopened")
+            })
+        }
+        return out
+    }
+
+    private static func button(_ title: String, symbol: String, prominent: Bool, enabled: Bool, menu: UIMenu? = nil, action: (() -> Void)? = nil) -> UIButton {
+        var c = prominent ? UIButton.Configuration.filled() : UIButton.Configuration.gray()
+        c.cornerStyle = .capsule
+        c.baseBackgroundColor = prominent ? Palette.accent : Palette.chip
+        c.baseForegroundColor = prominent ? Palette.onAccent : Palette.text
+        c.title = title
+        let font = Fonts.ui(.sansMedium, TypeScale.size(15))
+        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { var a = $0; a.font = font; return a }
+        c.image = UIImage(systemName: symbol)
+        c.preferredSymbolConfigurationForImage = .init(pointSize: 13, weight: .semibold)
+        c.imagePadding = 6
+        c.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14)
+        let button = UIButton(configuration: c, primaryAction: action.map { run in UIAction { _ in run() } })
+        if let menu {
+            button.menu = menu
+            button.showsMenuAsPrimaryAction = true
+        }
+        button.isEnabled = enabled
+        return button
+    }
+
+    private func confirmClose() {
+        let alert = UIAlertController(title: "Close this \(noun)?", message: nil, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Close", style: .destructive) { [weak self] _ in
+            self?.act(.close, verb: "close", done: "Closed")
+        })
+        present(alert, animated: true)
+    }
+
+    private func act(_ action: PullRequestAction, verb: String, done: String) {
+        guard let client = app.client, !acting else { return }
+        setActing(true)
+        let device = item.deviceId, url = item.url
+        Task { @MainActor [weak self] in
+            do {
+                try await client.actOnPullRequest(deviceId: device, url: url, action: action)
+                guard let self else { return }
+                self.setActing(false)
+                Toast.show(done, in: self.view.window)
+                self.load(refresh: true)
+            } catch {
+                guard let self else { return }
+                self.setActing(false)
+                self.alert("Couldn't \(verb)", Self.message(error))
+            }
+        }
+    }
+
+    private func setActing(_ on: Bool) {
+        acting = on
+        updateNavItems()
+        if detail != nil, table.numberOfSections > 0 { table.reloadRows(at: [IndexPath(row: 0, section: 0)], with: .none) }
+    }
+
+    private func alert(_ title: String, _ message: String) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        present(alert, animated: true)
+    }
+
+    private func compose() {
+        guard let client = app.client else { return }
+        let device = item.deviceId, url = item.url
+        let composer = PullRequestCommentController { [weak self] body in
+            do {
+                try await client.commentOnPullRequest(deviceId: device, url: url, body: body)
+                self?.load(refresh: true)
+                return nil
+            } catch {
+                return Self.message(error)
+            }
+        }
+        let nav = UINavigationController(rootViewController: composer)
+        nav.navigationBar.tintColor = Palette.text
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        }
+        present(nav, animated: true)
+    }
+
+    // MARK: Shared bits
+
+    static func stats(_ additions: UInt64, _ deletions: UInt64, size: CGFloat) -> NSAttributedString {
+        let n = { (v: UInt64) in v.formatted(.number.locale(Locale(identifier: "en_US"))) }
+        let font = Fonts.ui(.mono, size)
+        let text = NSMutableAttributedString(string: "+\(n(additions))", attributes: [.font: font, .foregroundColor: Palette.success])
+        text.append(NSAttributedString(string: " −\(n(deletions))", attributes: [.font: font, .foregroundColor: Palette.danger]))
+        return text
+    }
+
+    static func glyph(_ state: PullRequestCheckState) -> (String, UIColor) {
+        switch state {
+        case .passed: ("checkmark.circle", Palette.success)
+        case .failed: ("xmark.circle", Palette.danger)
+        case .pending: ("circle.dotted.circle", Palette.warning)
+        case .skipped: ("minus.circle", Palette.tertiary)
+        }
+    }
+
+    private static func word(_ status: PullRequestFileStatus) -> String {
+        switch status {
+        case .added: "Added"
+        case .deleted: "Deleted"
+        case .renamed: "Renamed"
+        case .modified: "Modified"
+        }
+    }
+
+    static func ago(_ ms: Int64) -> String {
+        relativeTimeLabel(atMs: ms, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+    }
+
+    /// Inline markdown (bold, italic, code, links, strikethrough), the line breaks kept; blocks
+    /// (headings, lists) read as their source. HTML comments (PR templates' hints) dropped.
+    static func markdown(_ source: String, size: CGFloat) -> NSAttributedString {
+        let text = source.replacingOccurrences(of: "<!--[\\s\\S]*?-->", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let plain: [NSAttributedString.Key: Any] = [.font: Fonts.ui(.sans, size), .foregroundColor: Palette.text]
+        guard let parsed = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)) else {
+            return NSAttributedString(string: text, attributes: plain)
+        }
+        let out = NSMutableAttributedString()
+        for run in parsed.runs {
+            let intent = run.inlinePresentationIntent ?? []
+            let bold = intent.contains(.stronglyEmphasized), italic = intent.contains(.emphasized)
+            let face: FaceRole = intent.contains(.code) ? .mono
+                : bold && italic ? .sansBoldItalic : bold ? .sansBold : italic ? .sansItalic : .sans
+            var attrs = plain
+            attrs[.font] = Fonts.ui(face, intent.contains(.code) ? size - 1.5 : size)
+            if intent.contains(.code) { attrs[.backgroundColor] = Palette.codeBackground }
+            if intent.contains(.strikethrough) { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if let link = run.link { attrs[.link] = link }
+            out.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: attrs))
+        }
+        return out
+    }
+}
+
+// MARK: - Cells
+
+/// Selectable, tappable-link text that sizes to its content inside a cell.
+final class PullRequestMarkdownView: UITextView {
+    init() {
+        super.init(frame: .zero, textContainer: nil)
+        isEditable = false
+        isScrollEnabled = false
+        backgroundColor = .clear
+        textContainerInset = .zero
+        textContainer.lineFragmentPadding = 0
+        linkTextAttributes = [.foregroundColor: Palette.accent]
+        setContentCompressionResistancePriority(.required, for: .vertical)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func set(_ markdown: String, size: CGFloat = TypeScale.size(15)) {
+        attributedText = PullRequestViewController.markdown(markdown, size: size)
+    }
+}
+
+private func plainBackground(_ cell: UITableViewCell) {
+    cell.backgroundColor = .clear
+    cell.selectionStyle = .none
+}
+
+/// Repository and number, the title, state, author, branches and size, what blocks it, the
+/// actions it offers.
+final class PullRequestHeaderCell: UITableViewCell {
+    private let source = UILabel()
+    private let title = UILabel()
+    private let state = UIButton(configuration: .tinted())
+    private let avatar = AvatarView()
+    private let author = UILabel()
+    private let branches = UILabel()
+    private let stats = UILabel()
+    private let status = UILabel()
+    private let actions = UIStackView()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        plainBackground(self)
+        source.font = Fonts.ui(.sans, TypeScale.size(13.5))
+        source.textColor = Palette.secondary
+        source.lineBreakMode = .byTruncatingMiddle
+        title.font = Fonts.ui(.sansSemibold, TypeScale.size(20))
+        title.textColor = Palette.text
+        title.numberOfLines = 0
+        state.isUserInteractionEnabled = false
+        author.font = Fonts.ui(.sansMedium, TypeScale.size(14))
+        author.textColor = Palette.text
+        author.lineBreakMode = .byTruncatingTail
+        branches.font = Fonts.ui(.mono, TypeScale.size(12.5))
+        branches.textColor = Palette.secondary
+        branches.lineBreakMode = .byTruncatingMiddle
+        branches.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        stats.setContentCompressionResistancePriority(.required, for: .horizontal)
+        stats.setContentHuggingPriority(.required, for: .horizontal)
+        status.font = Fonts.ui(.sans, TypeScale.size(13.5))
+        status.textColor = Palette.warning
+        status.numberOfLines = 0
+        actions.spacing = 8
+        actions.alignment = .center
+        for v in [state, avatar] as [UIView] { v.setContentHuggingPriority(.required, for: .horizontal) }
+        state.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let who = UIStackView(arrangedSubviews: [state, avatar, author, UIView()])
+        who.spacing = 8
+        who.alignment = .center
+        who.setCustomSpacing(10, after: state)
+        who.setCustomSpacing(6, after: avatar)
+        let refs = UIStackView(arrangedSubviews: [branches, stats])
+        refs.spacing = 10
+        refs.alignment = .firstBaseline
+        let row = UIScrollView()
+        row.showsHorizontalScrollIndicator = false
+        actions.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(actions)
+        let column = UIStackView(arrangedSubviews: [source, title, who, refs, status, row])
+        column.axis = .vertical
+        column.spacing = 8
+        column.setCustomSpacing(4, after: source)
+        column.setCustomSpacing(12, after: status)
+        column.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(column)
+        NSLayoutConstraint.activate([
+            column.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
+            column.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
+            column.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
+            column.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+            actions.leadingAnchor.constraint(equalTo: row.contentLayoutGuide.leadingAnchor),
+            actions.trailingAnchor.constraint(equalTo: row.contentLayoutGuide.trailingAnchor),
+            actions.topAnchor.constraint(equalTo: row.contentLayoutGuide.topAnchor),
+            actions.bottomAnchor.constraint(equalTo: row.contentLayoutGuide.bottomAnchor),
+            actions.heightAnchor.constraint(equalTo: row.frameLayoutGuide.heightAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ d: PullRequestDetail, buttons: [UIButton]) {
+        let mark = d.provider == "gitlab" ? "!" : "#"
+        source.text = "\(d.repository) \(mark)\(d.number) · opened \(PullRequestViewController.ago(d.createdAtMs))"
+        title.text = d.title
+
+        let (word, tone): (String, UIColor) = switch d.state {
+        case .merged: ("Merged", Palette.projectDots[2])
+        case .closed: ("Closed", Palette.danger)
+        case .open: d.isDraft ? ("Draft", Palette.secondary) : ("Open", Palette.success)
+        }
+        var c = UIButton.Configuration.tinted()
+        c.cornerStyle = .capsule
+        c.baseForegroundColor = tone
+        c.baseBackgroundColor = tone
+        c.image = PRIcon.image(side: 14).withRenderingMode(.alwaysTemplate)
+        c.imagePadding = 5
+        c.title = word
+        let font = Fonts.ui(.sansMedium, TypeScale.size(13))
+        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { var a = $0; a.font = font; return a }
+        c.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 9, bottom: 4, trailing: 10)
+        state.configuration = c
+
+        avatar.load(d.author.avatarUrl, name: d.author.login)
+        author.text = d.author.login
+
+        let refs = NSMutableAttributedString(string: d.headBranch, attributes: [.foregroundColor: Palette.text])
+        refs.append(NSAttributedString(string: " → ", attributes: [.foregroundColor: Palette.tertiary]))
+        refs.append(NSAttributedString(string: d.baseBranch, attributes: [.foregroundColor: Palette.secondary]))
+        branches.attributedText = refs
+        stats.attributedText = PullRequestViewController.stats(d.additions, d.deletions, size: TypeScale.size(12.5))
+
+        var notes = d.status
+        if d.autoMerge { notes = notes.isEmpty ? "Auto-merge enabled" : "\(notes) · Auto-merge enabled" }
+        status.text = notes
+        status.isHidden = notes.isEmpty
+
+        actions.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        buttons.forEach(actions.addArrangedSubview)
+        actions.superview?.isHidden = buttons.isEmpty
+    }
+}
+
+final class PullRequestMarkdownCell: UITableViewCell {
+    private let body = PullRequestMarkdownView()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        plainBackground(self)
+        body.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(body)
+        NSLayoutConstraint.activate([
+            body.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
+            body.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
+            body.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ markdown: String) { body.set(markdown) }
+}
+
+/// Label chips in a row that scrolls sideways.
+final class PullRequestChipsCell: UITableViewCell {
+    private let scroll = UIScrollView()
+    private let row = UIStackView()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        plainBackground(self)
+        scroll.showsHorizontalScrollIndicator = false
+        row.spacing = 6
+        row.alignment = .center
+        for v in [scroll, row] as [UIView] { v.translatesAutoresizingMaskIntoConstraints = false }
+        contentView.addSubview(scroll)
+        scroll.addSubview(row)
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
+            scroll.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
+            row.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            row.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            row.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            row.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ labels: [PullRequestLabel]) {
+        row.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        labels.map(PullRequestCell.chip).forEach(row.addArrangedSubview)
+    }
+}
+
+/// A timeline event: its glyph, who and what and when, the body, a thread's place and
+/// marks, and its replies indented under it.
+final class PullRequestEventCell: UITableViewCell {
+    private let icon = UIImageView()
+    private let avatar = AvatarView()
+    private let head = UILabel()
+    private let detail = UILabel()
+    private let body = PullRequestMarkdownView()
+    private let replies = UIStackView()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        plainBackground(self)
+        icon.preferredSymbolConfiguration = .init(pointSize: 14, weight: .regular)
+        icon.contentMode = .center
+        head.numberOfLines = 0
+        detail.numberOfLines = 0
+        replies.axis = .vertical
+        replies.spacing = 10
+        let who = UIStackView(arrangedSubviews: [avatar, head])
+        who.spacing = 6
+        who.alignment = .center
+        let column = UIStackView(arrangedSubviews: [who, detail, body, replies])
+        column.axis = .vertical
+        column.spacing = 6
+        for v in [icon, column] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
+            icon.centerYAnchor.constraint(equalTo: who.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 20),
+            column.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
+            column.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
+            column.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+            column.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ e: PullRequestEvent) {
+        let (symbol, tint, verb): (String, UIColor, String) = switch e.kind {
+        case .comment: ("bubble.left", Palette.secondary, "commented")
+        case .approved: ("checkmark.circle.fill", Palette.success, "approved")
+        case .changesRequested: ("exclamationmark.circle.fill", Palette.warning, "requested changes")
+        case .reviewed: ("eye", Palette.secondary, "reviewed")
+        case .commit: ("smallcircle.filled.circle", Palette.tertiary, "committed")
+        case .thread: ("text.bubble", Palette.secondary, "commented on a line")
+        }
+        icon.image = UIImage(systemName: symbol)
+        icon.tintColor = tint
+        avatar.load(e.author.avatarUrl, name: e.author.login)
+        head.attributedText = Self.head(e.author.login, verb, e.atMs)
+
+        let marks = NSMutableAttributedString()
+        if !e.detail.isEmpty {
+            marks.append(NSAttributedString(string: e.detail, attributes: [.font: Fonts.ui(.mono, TypeScale.size(12.5)), .foregroundColor: Palette.secondary]))
+        }
+        let tag = { (text: String, color: UIColor) in
+            marks.append(NSAttributedString(string: (marks.length > 0 ? "  " : "") + text, attributes: [.font: Fonts.ui(.sansMedium, TypeScale.size(12.5)), .foregroundColor: color]))
+        }
+        if e.resolved { tag("Resolved", Palette.success) }
+        if e.outdated { tag("Outdated", Palette.tertiary) }
+        detail.attributedText = marks
+        detail.isHidden = marks.length == 0
+
+        body.set(e.body)
+        body.isHidden = e.body.isEmpty
+
+        replies.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for reply in e.replies {
+            let rule = UIView()
+            rule.backgroundColor = Palette.hairline
+            let who = UILabel()
+            who.numberOfLines = 0
+            who.attributedText = Self.head(reply.author.login, "replied", reply.atMs)
+            let text = PullRequestMarkdownView()
+            text.set(reply.body, size: TypeScale.size(14.5))
+            let column = UIStackView(arrangedSubviews: [who, text])
+            column.axis = .vertical
+            column.spacing = 4
+            let row = UIStackView(arrangedSubviews: [rule, column])
+            row.spacing = 10
+            rule.widthAnchor.constraint(equalToConstant: 2).isActive = true
+            replies.addArrangedSubview(row)
+        }
+        replies.isHidden = e.replies.isEmpty
+    }
+
+    private static func head(_ login: String, _ verb: String, _ atMs: Int64) -> NSAttributedString {
+        let size = TypeScale.size(14)
+        let text = NSMutableAttributedString(string: login, attributes: [.font: Fonts.ui(.sansSemibold, size), .foregroundColor: Palette.text])
+        text.append(NSAttributedString(string: " \(verb)", attributes: [.font: Fonts.ui(.sans, size), .foregroundColor: Palette.secondary]))
+        if atMs > 0 {
+            text.append(NSAttributedString(string: " · \(PullRequestViewController.ago(atMs))", attributes: [.font: Fonts.ui(.sans, size), .foregroundColor: Palette.tertiary]))
+        }
+        return text
+    }
+}
+
+/// One line of a patch: the old and new numbers, then the text wrapped (a phone is too narrow
+/// to scroll each line sideways), tinted by what happened to it; a hunk header across.
+final class PullRequestDiffLineCell: UITableViewCell {
+    private let old = UILabel()
+    private let new = UILabel()
+    private let text = UILabel()
+    private var numbers: [NSLayoutConstraint] = []
+
+    private static let font = Fonts.ui(.mono, TypeScale.size(12))
+    private static let numberFont = Fonts.ui(.mono, TypeScale.size(10.5))
+    private static let numberWidth = ceil(("00000" as NSString).size(withAttributes: [.font: numberFont]).width)
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        plainBackground(self)
+        for n in [old, new] {
+            n.font = Self.numberFont
+            n.textColor = Palette.tertiary
+            n.textAlignment = .right
+        }
+        text.font = Self.font
+        text.numberOfLines = 0
+        text.lineBreakMode = .byCharWrapping
+        for v in [old, new, text] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(v)
+        }
+        numbers = [
+            old.widthAnchor.constraint(equalToConstant: Self.numberWidth),
+            new.widthAnchor.constraint(equalToConstant: Self.numberWidth),
+        ]
+        NSLayoutConstraint.activate(numbers + [
+            old.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 6),
+            new.leadingAnchor.constraint(equalTo: old.trailingAnchor, constant: 4),
+            text.leadingAnchor.constraint(equalTo: new.trailingAnchor, constant: 8),
+            text.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
+            text.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 1.5),
+            text.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -1.5),
+            old.firstBaselineAnchor.constraint(equalTo: text.firstBaselineAnchor),
+            new.firstBaselineAnchor.constraint(equalTo: text.firstBaselineAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ line: PullRequestDiffLine) {
+        let hunk = line.kind == .hunk
+        for c in numbers { c.constant = hunk ? 0 : Self.numberWidth }
+        old.text = line.oldLine.map(String.init)
+        new.text = line.newLine.map(String.init)
+        let body = line.text.replacingOccurrences(of: "\t", with: "    ")
+        text.text = body.isEmpty ? " " : body
+        text.textColor = hunk ? Palette.secondary : Palette.text
+        contentView.backgroundColor = switch line.kind {
+        case .added: Palette.success.withAlphaComponent(0.13)
+        case .removed: Palette.danger.withAlphaComponent(0.13)
+        case .hunk: Palette.accentSoft
+        case .context: .clear
+        }
+    }
+}
+
+/// A comment for the conversation, sent from a sheet; stays open with the error when it fails.
+private final class PullRequestCommentController: UIViewController {
+    private let send: (String) async -> String?
+    private let input = UITextView()
+
+    init(send: @escaping (String) async -> String?) {
+        self.send = send
+        super.init(nibName: nil, bundle: nil)
+        title = "Comment"
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Palette.background
+        input.font = Fonts.ui(.sans, TypeScale.size(16))
+        input.textColor = Palette.text
+        input.backgroundColor = .clear
+        input.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        input.frame = view.bounds
+        input.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        input.keyboardDismissMode = .interactive
+        view.addSubview(input)
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
+        setSending(false)
+        input.becomeFirstResponder()
+    }
+
+    private func setSending(_ on: Bool) {
+        if on {
+            let spin = UIActivityIndicatorView(style: .medium)
+            spin.startAnimating()
+            navigationItem.rightBarButtonItem = UIBarButtonItem(customView: spin)
+        } else {
+            let item = UIBarButtonItem(title: "Send", style: .prominent, target: nil, action: nil)
+            item.primaryAction = UIAction(title: "Send") { [weak self] _ in self?.submit() }
+            navigationItem.rightBarButtonItem = item
+        }
+        input.isEditable = !on
+    }
+
+    private func submit() {
+        let body = input.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return }
+        setSending(true)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let failure = await self.send(body) {
+                self.setSending(false)
+                let alert = UIAlertController(title: "Couldn't comment", message: failure, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                self.present(alert, animated: true)
+            } else {
+                self.dismiss(animated: true)
+            }
+        }
+    }
+}

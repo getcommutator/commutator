@@ -66,12 +66,11 @@ private val FILTERS = listOf(PullRequestFilter.AUTHORED to "Mine", PullRequestFi
 
 /**
  * Pull requests of every project repository, grouped like the desktop board.
- * A row opens the pull request on GitHub.
+ * A row opens the pull request's own page ([PullRequestScreen]).
  */
-// ponytail: rows open GitHub; the in-app pull request screen comes later.
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun PullRequestsScreen(model: AppModel, onBack: () -> Unit) {
+fun PullRequestsScreen(model: AppModel, onBack: () -> Unit, onOpen: (PullRequestItem) -> Unit) {
     val client by model.client.collectAsState()
     var filter by rememberSaveable { mutableStateOf(PullRequestFilter.AUTHORED) }
     var list by remember { mutableStateOf<PullRequestList?>(null) }
@@ -137,7 +136,12 @@ fun PullRequestsScreen(model: AppModel, onBack: () -> Unit) {
                         itemsIndexed(rows, key = { _, pr -> pr.url }) { i, pr ->
                             Box(Modifier.animateItem().padding(horizontal = 16.dp).padding(bottom = ListItemDefaults.SegmentedGap)) {
                                 PullRequestRow(pr, i, rows.size) {
-                                    CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(pr.url))
+                                    // An older engine doesn't say which computer listed it: the web has it.
+                                    if (pr.deviceId.isEmpty()) {
+                                        CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(pr.url))
+                                    } else {
+                                        onOpen(pr)
+                                    }
                                 }
                             }
                         }

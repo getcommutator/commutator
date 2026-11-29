@@ -1159,6 +1159,28 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func setHarnessEnabled(deviceId: String, harness: String, enabled: Bool) async throws  -> [HarnessInfo]
     
     /**
+     * Approve, merge, mark ready, close or reopen. A refusal is a
+     * `HostError` carrying GitHub's reason; read the detail again after.
+     */
+    func actOnPullRequest(deviceId: String, url: String, action: PullRequestAction) async throws 
+    
+    /**
+     * A comment on the conversation.
+     */
+    func commentOnPullRequest(deviceId: String, url: String, body: String) async throws 
+    
+    /**
+     * One pull request, asked of `device_id` (the list item's). `refresh`
+     * reaches GitHub; otherwise the device's stored copy may answer.
+     */
+    func pullRequest(deviceId: String, url: String, refresh: Bool) async throws  -> PullRequestDetail
+    
+    /**
+     * The patch between the detail's two revisions, file by file.
+     */
+    func pullRequestDiff(deviceId: String, url: String, baseRefOid: String, headRefOid: String, refresh: Bool) async throws  -> [PullRequestDiffFile]
+    
+    /**
      * Pull requests across every project repository. `refresh` asks GitHub;
      * otherwise each computer's stored copy answers at once when it has one.
      */
@@ -2121,6 +2143,84 @@ open func setHarnessEnabled(deviceId: String, harness: String, enabled: Bool)asy
             completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
             freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
             liftFunc: FfiConverterSequenceTypeHarnessInfo.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * Approve, merge, mark ready, close or reopen. A refusal is a
+     * `HostError` carrying GitHub's reason; read the detail again after.
+     */
+open func actOnPullRequest(deviceId: String, url: String, action: PullRequestAction)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_act_on_pull_request(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(url),FfiConverterTypePullRequestAction_lower(action)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_void,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_void,
+            freeFunc: ffi_commutator_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * A comment on the conversation.
+     */
+open func commentOnPullRequest(deviceId: String, url: String, body: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_comment_on_pull_request(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(url),FfiConverterString.lower(body)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_void,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_void,
+            freeFunc: ffi_commutator_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * One pull request, asked of `device_id` (the list item's). `refresh`
+     * reaches GitHub; otherwise the device's stored copy may answer.
+     */
+open func pullRequest(deviceId: String, url: String, refresh: Bool)async throws  -> PullRequestDetail  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_pull_request(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(url),FfiConverterBool.lower(refresh)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypePullRequestDetail_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * The patch between the detail's two revisions, file by file.
+     */
+open func pullRequestDiff(deviceId: String, url: String, baseRefOid: String, headRefOid: String, refresh: Bool)async throws  -> [PullRequestDiffFile]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_pull_request_diff(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(url),FfiConverterString.lower(baseRefOid),FfiConverterString.lower(headRefOid),FfiConverterBool.lower(refresh)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypePullRequestDiffFile.lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -9206,6 +9306,663 @@ public func FfiConverterTypePullRequest_lower(_ value: PullRequest) -> RustBuffe
 }
 
 
+/**
+ * What the screen may offer, mirroring the desktop page's menu.
+ */
+public struct PullRequestActions: Equatable, Hashable {
+    public var approve: Bool
+    public var merge: Bool
+    public var enableAutoMerge: Bool
+    public var disableAutoMerge: Bool
+    public var ready: Bool
+    public var draft: Bool
+    public var close: Bool
+    public var reopen: Bool
+    public var comment: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(approve: Bool, merge: Bool, enableAutoMerge: Bool, disableAutoMerge: Bool, ready: Bool, draft: Bool, close: Bool, reopen: Bool, comment: Bool) {
+        self.approve = approve
+        self.merge = merge
+        self.enableAutoMerge = enableAutoMerge
+        self.disableAutoMerge = disableAutoMerge
+        self.ready = ready
+        self.draft = draft
+        self.close = close
+        self.reopen = reopen
+        self.comment = comment
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PullRequestActions: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestActions: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestActions {
+        return
+            try PullRequestActions(
+                approve: FfiConverterBool.read(from: &buf), 
+                merge: FfiConverterBool.read(from: &buf), 
+                enableAutoMerge: FfiConverterBool.read(from: &buf), 
+                disableAutoMerge: FfiConverterBool.read(from: &buf), 
+                ready: FfiConverterBool.read(from: &buf), 
+                draft: FfiConverterBool.read(from: &buf), 
+                close: FfiConverterBool.read(from: &buf), 
+                reopen: FfiConverterBool.read(from: &buf), 
+                comment: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PullRequestActions, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.approve, into: &buf)
+        FfiConverterBool.write(value.merge, into: &buf)
+        FfiConverterBool.write(value.enableAutoMerge, into: &buf)
+        FfiConverterBool.write(value.disableAutoMerge, into: &buf)
+        FfiConverterBool.write(value.ready, into: &buf)
+        FfiConverterBool.write(value.draft, into: &buf)
+        FfiConverterBool.write(value.close, into: &buf)
+        FfiConverterBool.write(value.reopen, into: &buf)
+        FfiConverterBool.write(value.comment, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestActions_lift(_ buf: RustBuffer) throws -> PullRequestActions {
+    return try FfiConverterTypePullRequestActions.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestActions_lower(_ value: PullRequestActions) -> RustBuffer {
+    return FfiConverterTypePullRequestActions.lower(value)
+}
+
+
+public struct PullRequestCheck: Equatable, Hashable {
+    public var name: String
+    public var state: PullRequestCheckState
+    /**
+     * The provider's word for it ("SUCCESS", "IN_PROGRESS", …), for a subtitle.
+     */
+    public var status: String
+    /**
+     * Where the run's log lives; empty when the host gave none.
+     */
+    public var url: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, state: PullRequestCheckState, 
+        /**
+         * The provider's word for it ("SUCCESS", "IN_PROGRESS", …), for a subtitle.
+         */status: String, 
+        /**
+         * Where the run's log lives; empty when the host gave none.
+         */url: String) {
+        self.name = name
+        self.state = state
+        self.status = status
+        self.url = url
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PullRequestCheck: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestCheck: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestCheck {
+        return
+            try PullRequestCheck(
+                name: FfiConverterString.read(from: &buf), 
+                state: FfiConverterTypePullRequestCheckState.read(from: &buf), 
+                status: FfiConverterString.read(from: &buf), 
+                url: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PullRequestCheck, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterTypePullRequestCheckState.write(value.state, into: &buf)
+        FfiConverterString.write(value.status, into: &buf)
+        FfiConverterString.write(value.url, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestCheck_lift(_ buf: RustBuffer) throws -> PullRequestCheck {
+    return try FfiConverterTypePullRequestCheck.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestCheck_lower(_ value: PullRequestCheck) -> RustBuffer {
+    return FfiConverterTypePullRequestCheck.lower(value)
+}
+
+
+public struct PullRequestDetail: Equatable, Hashable {
+    public var url: String
+    /**
+     * `owner/repo`, from the url.
+     */
+    public var repository: String
+    /**
+     * `github` · `gitlab`.
+     */
+    public var provider: String
+    public var number: UInt64
+    public var title: String
+    /**
+     * Markdown; empty when the author wrote none.
+     */
+    public var body: String
+    public var author: PullRequestPerson
+    public var state: PullRequestState
+    public var isDraft: Bool
+    public var baseBranch: String
+    public var headBranch: String
+    /**
+     * The revisions [`CoreClient::pull_request_diff`] takes.
+     */
+    public var baseRefOid: String
+    public var headRefOid: String
+    public var additions: UInt64
+    public var deletions: UInt64
+    public var createdAtMs: Int64
+    public var updatedAtMs: Int64
+    public var mergedAtMs: Int64?
+    public var closedAtMs: Int64?
+    public var review: PullRequestReview
+    public var mergeable: PullRequestMergeable
+    public var ci: PullRequestCi
+    /**
+     * "Merge conflicts · CI failing"; empty when nothing blocks or asks.
+     */
+    public var status: String
+    public var labels: [PullRequestLabel]
+    /**
+     * Asked to review and haven't yet.
+     */
+    public var reviewers: [PullRequestPerson]
+    public var files: [PullRequestFileStat]
+    public var checks: [PullRequestCheck]
+    /**
+     * Oldest first.
+     */
+    public var timeline: [PullRequestEvent]
+    public var commitCount: UInt64
+    /**
+     * Merges by itself once the checks pass.
+     */
+    public var autoMerge: Bool
+    public var actions: PullRequestActions
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(url: String, 
+        /**
+         * `owner/repo`, from the url.
+         */repository: String, 
+        /**
+         * `github` · `gitlab`.
+         */provider: String, number: UInt64, title: String, 
+        /**
+         * Markdown; empty when the author wrote none.
+         */body: String, author: PullRequestPerson, state: PullRequestState, isDraft: Bool, baseBranch: String, headBranch: String, 
+        /**
+         * The revisions [`CoreClient::pull_request_diff`] takes.
+         */baseRefOid: String, headRefOid: String, additions: UInt64, deletions: UInt64, createdAtMs: Int64, updatedAtMs: Int64, mergedAtMs: Int64?, closedAtMs: Int64?, review: PullRequestReview, mergeable: PullRequestMergeable, ci: PullRequestCi, 
+        /**
+         * "Merge conflicts · CI failing"; empty when nothing blocks or asks.
+         */status: String, labels: [PullRequestLabel], 
+        /**
+         * Asked to review and haven't yet.
+         */reviewers: [PullRequestPerson], files: [PullRequestFileStat], checks: [PullRequestCheck], 
+        /**
+         * Oldest first.
+         */timeline: [PullRequestEvent], commitCount: UInt64, 
+        /**
+         * Merges by itself once the checks pass.
+         */autoMerge: Bool, actions: PullRequestActions) {
+        self.url = url
+        self.repository = repository
+        self.provider = provider
+        self.number = number
+        self.title = title
+        self.body = body
+        self.author = author
+        self.state = state
+        self.isDraft = isDraft
+        self.baseBranch = baseBranch
+        self.headBranch = headBranch
+        self.baseRefOid = baseRefOid
+        self.headRefOid = headRefOid
+        self.additions = additions
+        self.deletions = deletions
+        self.createdAtMs = createdAtMs
+        self.updatedAtMs = updatedAtMs
+        self.mergedAtMs = mergedAtMs
+        self.closedAtMs = closedAtMs
+        self.review = review
+        self.mergeable = mergeable
+        self.ci = ci
+        self.status = status
+        self.labels = labels
+        self.reviewers = reviewers
+        self.files = files
+        self.checks = checks
+        self.timeline = timeline
+        self.commitCount = commitCount
+        self.autoMerge = autoMerge
+        self.actions = actions
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PullRequestDetail: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestDetail: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestDetail {
+        return
+            try PullRequestDetail(
+                url: FfiConverterString.read(from: &buf), 
+                repository: FfiConverterString.read(from: &buf), 
+                provider: FfiConverterString.read(from: &buf), 
+                number: FfiConverterUInt64.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                body: FfiConverterString.read(from: &buf), 
+                author: FfiConverterTypePullRequestPerson.read(from: &buf), 
+                state: FfiConverterTypePullRequestState.read(from: &buf), 
+                isDraft: FfiConverterBool.read(from: &buf), 
+                baseBranch: FfiConverterString.read(from: &buf), 
+                headBranch: FfiConverterString.read(from: &buf), 
+                baseRefOid: FfiConverterString.read(from: &buf), 
+                headRefOid: FfiConverterString.read(from: &buf), 
+                additions: FfiConverterUInt64.read(from: &buf), 
+                deletions: FfiConverterUInt64.read(from: &buf), 
+                createdAtMs: FfiConverterInt64.read(from: &buf), 
+                updatedAtMs: FfiConverterInt64.read(from: &buf), 
+                mergedAtMs: FfiConverterOptionInt64.read(from: &buf), 
+                closedAtMs: FfiConverterOptionInt64.read(from: &buf), 
+                review: FfiConverterTypePullRequestReview.read(from: &buf), 
+                mergeable: FfiConverterTypePullRequestMergeable.read(from: &buf), 
+                ci: FfiConverterTypePullRequestCi.read(from: &buf), 
+                status: FfiConverterString.read(from: &buf), 
+                labels: FfiConverterSequenceTypePullRequestLabel.read(from: &buf), 
+                reviewers: FfiConverterSequenceTypePullRequestPerson.read(from: &buf), 
+                files: FfiConverterSequenceTypePullRequestFileStat.read(from: &buf), 
+                checks: FfiConverterSequenceTypePullRequestCheck.read(from: &buf), 
+                timeline: FfiConverterSequenceTypePullRequestEvent.read(from: &buf), 
+                commitCount: FfiConverterUInt64.read(from: &buf), 
+                autoMerge: FfiConverterBool.read(from: &buf), 
+                actions: FfiConverterTypePullRequestActions.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PullRequestDetail, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterString.write(value.repository, into: &buf)
+        FfiConverterString.write(value.provider, into: &buf)
+        FfiConverterUInt64.write(value.number, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.body, into: &buf)
+        FfiConverterTypePullRequestPerson.write(value.author, into: &buf)
+        FfiConverterTypePullRequestState.write(value.state, into: &buf)
+        FfiConverterBool.write(value.isDraft, into: &buf)
+        FfiConverterString.write(value.baseBranch, into: &buf)
+        FfiConverterString.write(value.headBranch, into: &buf)
+        FfiConverterString.write(value.baseRefOid, into: &buf)
+        FfiConverterString.write(value.headRefOid, into: &buf)
+        FfiConverterUInt64.write(value.additions, into: &buf)
+        FfiConverterUInt64.write(value.deletions, into: &buf)
+        FfiConverterInt64.write(value.createdAtMs, into: &buf)
+        FfiConverterInt64.write(value.updatedAtMs, into: &buf)
+        FfiConverterOptionInt64.write(value.mergedAtMs, into: &buf)
+        FfiConverterOptionInt64.write(value.closedAtMs, into: &buf)
+        FfiConverterTypePullRequestReview.write(value.review, into: &buf)
+        FfiConverterTypePullRequestMergeable.write(value.mergeable, into: &buf)
+        FfiConverterTypePullRequestCi.write(value.ci, into: &buf)
+        FfiConverterString.write(value.status, into: &buf)
+        FfiConverterSequenceTypePullRequestLabel.write(value.labels, into: &buf)
+        FfiConverterSequenceTypePullRequestPerson.write(value.reviewers, into: &buf)
+        FfiConverterSequenceTypePullRequestFileStat.write(value.files, into: &buf)
+        FfiConverterSequenceTypePullRequestCheck.write(value.checks, into: &buf)
+        FfiConverterSequenceTypePullRequestEvent.write(value.timeline, into: &buf)
+        FfiConverterUInt64.write(value.commitCount, into: &buf)
+        FfiConverterBool.write(value.autoMerge, into: &buf)
+        FfiConverterTypePullRequestActions.write(value.actions, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestDetail_lift(_ buf: RustBuffer) throws -> PullRequestDetail {
+    return try FfiConverterTypePullRequestDetail.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestDetail_lower(_ value: PullRequestDetail) -> RustBuffer {
+    return FfiConverterTypePullRequestDetail.lower(value)
+}
+
+
+public struct PullRequestDiffFile: Equatable, Hashable {
+    public var path: String
+    /**
+     * The name before a rename; empty otherwise.
+     */
+    public var oldPath: String
+    public var status: PullRequestFileStatus
+    public var additions: UInt64
+    public var deletions: UInt64
+    public var binary: Bool
+    public var lines: [PullRequestDiffLine]
+    /**
+     * Lines past [`MAX_FILE_LINES`] were left out.
+     */
+    public var truncated: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(path: String, 
+        /**
+         * The name before a rename; empty otherwise.
+         */oldPath: String, status: PullRequestFileStatus, additions: UInt64, deletions: UInt64, binary: Bool, lines: [PullRequestDiffLine], 
+        /**
+         * Lines past [`MAX_FILE_LINES`] were left out.
+         */truncated: Bool) {
+        self.path = path
+        self.oldPath = oldPath
+        self.status = status
+        self.additions = additions
+        self.deletions = deletions
+        self.binary = binary
+        self.lines = lines
+        self.truncated = truncated
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PullRequestDiffFile: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestDiffFile: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestDiffFile {
+        return
+            try PullRequestDiffFile(
+                path: FfiConverterString.read(from: &buf), 
+                oldPath: FfiConverterString.read(from: &buf), 
+                status: FfiConverterTypePullRequestFileStatus.read(from: &buf), 
+                additions: FfiConverterUInt64.read(from: &buf), 
+                deletions: FfiConverterUInt64.read(from: &buf), 
+                binary: FfiConverterBool.read(from: &buf), 
+                lines: FfiConverterSequenceTypePullRequestDiffLine.read(from: &buf), 
+                truncated: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PullRequestDiffFile, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterString.write(value.oldPath, into: &buf)
+        FfiConverterTypePullRequestFileStatus.write(value.status, into: &buf)
+        FfiConverterUInt64.write(value.additions, into: &buf)
+        FfiConverterUInt64.write(value.deletions, into: &buf)
+        FfiConverterBool.write(value.binary, into: &buf)
+        FfiConverterSequenceTypePullRequestDiffLine.write(value.lines, into: &buf)
+        FfiConverterBool.write(value.truncated, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestDiffFile_lift(_ buf: RustBuffer) throws -> PullRequestDiffFile {
+    return try FfiConverterTypePullRequestDiffFile.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestDiffFile_lower(_ value: PullRequestDiffFile) -> RustBuffer {
+    return FfiConverterTypePullRequestDiffFile.lower(value)
+}
+
+
+public struct PullRequestDiffLine: Equatable, Hashable {
+    public var kind: PullRequestDiffLineKind
+    public var oldLine: UInt32?
+    public var newLine: UInt32?
+    /**
+     * Without the leading `+`/`-`/space.
+     */
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: PullRequestDiffLineKind, oldLine: UInt32?, newLine: UInt32?, 
+        /**
+         * Without the leading `+`/`-`/space.
+         */text: String) {
+        self.kind = kind
+        self.oldLine = oldLine
+        self.newLine = newLine
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PullRequestDiffLine: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestDiffLine: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestDiffLine {
+        return
+            try PullRequestDiffLine(
+                kind: FfiConverterTypePullRequestDiffLineKind.read(from: &buf), 
+                oldLine: FfiConverterOptionUInt32.read(from: &buf), 
+                newLine: FfiConverterOptionUInt32.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PullRequestDiffLine, into buf: inout [UInt8]) {
+        FfiConverterTypePullRequestDiffLineKind.write(value.kind, into: &buf)
+        FfiConverterOptionUInt32.write(value.oldLine, into: &buf)
+        FfiConverterOptionUInt32.write(value.newLine, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestDiffLine_lift(_ buf: RustBuffer) throws -> PullRequestDiffLine {
+    return try FfiConverterTypePullRequestDiffLine.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestDiffLine_lower(_ value: PullRequestDiffLine) -> RustBuffer {
+    return FfiConverterTypePullRequestDiffLine.lower(value)
+}
+
+
+public struct PullRequestEvent: Equatable, Hashable {
+    public var kind: PullRequestEventKind
+    public var author: PullRequestPerson
+    /**
+     * Markdown; a commit's headline.
+     */
+    public var body: String
+    public var atMs: Int64
+    /**
+     * The comment or commit on the web; empty when the host gave none.
+     */
+    public var url: String
+    /**
+     * A commit's short id, or a thread's `path:line`.
+     */
+    public var detail: String
+    /**
+     * A thread's state.
+     */
+    public var resolved: Bool
+    public var outdated: Bool
+    /**
+     * A thread's later comments.
+     */
+    public var replies: [PullRequestReply]
+    /**
+     * Written by the signed-in account.
+     */
+    public var mine: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: PullRequestEventKind, author: PullRequestPerson, 
+        /**
+         * Markdown; a commit's headline.
+         */body: String, atMs: Int64, 
+        /**
+         * The comment or commit on the web; empty when the host gave none.
+         */url: String, 
+        /**
+         * A commit's short id, or a thread's `path:line`.
+         */detail: String, 
+        /**
+         * A thread's state.
+         */resolved: Bool, outdated: Bool, 
+        /**
+         * A thread's later comments.
+         */replies: [PullRequestReply], 
+        /**
+         * Written by the signed-in account.
+         */mine: Bool) {
+        self.kind = kind
+        self.author = author
+        self.body = body
+        self.atMs = atMs
+        self.url = url
+        self.detail = detail
+        self.resolved = resolved
+        self.outdated = outdated
+        self.replies = replies
+        self.mine = mine
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PullRequestEvent: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestEvent: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestEvent {
+        return
+            try PullRequestEvent(
+                kind: FfiConverterTypePullRequestEventKind.read(from: &buf), 
+                author: FfiConverterTypePullRequestPerson.read(from: &buf), 
+                body: FfiConverterString.read(from: &buf), 
+                atMs: FfiConverterInt64.read(from: &buf), 
+                url: FfiConverterString.read(from: &buf), 
+                detail: FfiConverterString.read(from: &buf), 
+                resolved: FfiConverterBool.read(from: &buf), 
+                outdated: FfiConverterBool.read(from: &buf), 
+                replies: FfiConverterSequenceTypePullRequestReply.read(from: &buf), 
+                mine: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PullRequestEvent, into buf: inout [UInt8]) {
+        FfiConverterTypePullRequestEventKind.write(value.kind, into: &buf)
+        FfiConverterTypePullRequestPerson.write(value.author, into: &buf)
+        FfiConverterString.write(value.body, into: &buf)
+        FfiConverterInt64.write(value.atMs, into: &buf)
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterString.write(value.detail, into: &buf)
+        FfiConverterBool.write(value.resolved, into: &buf)
+        FfiConverterBool.write(value.outdated, into: &buf)
+        FfiConverterSequenceTypePullRequestReply.write(value.replies, into: &buf)
+        FfiConverterBool.write(value.mine, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestEvent_lift(_ buf: RustBuffer) throws -> PullRequestEvent {
+    return try FfiConverterTypePullRequestEvent.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestEvent_lower(_ value: PullRequestEvent) -> RustBuffer {
+    return FfiConverterTypePullRequestEvent.lower(value)
+}
+
+
 public struct PullRequestFailureInfo: Equatable, Hashable {
     public var repository: String
     public var message: String
@@ -9257,6 +10014,64 @@ public func FfiConverterTypePullRequestFailureInfo_lift(_ buf: RustBuffer) throw
 #endif
 public func FfiConverterTypePullRequestFailureInfo_lower(_ value: PullRequestFailureInfo) -> RustBuffer {
     return FfiConverterTypePullRequestFailureInfo.lower(value)
+}
+
+
+public struct PullRequestFileStat: Equatable, Hashable {
+    public var path: String
+    public var additions: UInt64
+    public var deletions: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(path: String, additions: UInt64, deletions: UInt64) {
+        self.path = path
+        self.additions = additions
+        self.deletions = deletions
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PullRequestFileStat: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestFileStat: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestFileStat {
+        return
+            try PullRequestFileStat(
+                path: FfiConverterString.read(from: &buf), 
+                additions: FfiConverterUInt64.read(from: &buf), 
+                deletions: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PullRequestFileStat, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterUInt64.write(value.additions, into: &buf)
+        FfiConverterUInt64.write(value.deletions, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestFileStat_lift(_ buf: RustBuffer) throws -> PullRequestFileStat {
+    return try FfiConverterTypePullRequestFileStat.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestFileStat_lower(_ value: PullRequestFileStat) -> RustBuffer {
+    return FfiConverterTypePullRequestFileStat.lower(value)
 }
 
 
@@ -9365,6 +10180,10 @@ public struct PullRequestItem: Equatable, Hashable {
      * The source branch; empty from older engines.
      */
     public var branch: String
+    /**
+     * The computer that listed it: the one to ask for its detail.
+     */
+    public var deviceId: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -9392,7 +10211,10 @@ public struct PullRequestItem: Equatable, Hashable {
          */authorAvatarUrl: String?, 
         /**
          * The source branch; empty from older engines.
-         */branch: String) {
+         */branch: String, 
+        /**
+         * The computer that listed it: the one to ask for its detail.
+         */deviceId: String) {
         self.url = url
         self.repository = repository
         self.provider = provider
@@ -9415,6 +10237,7 @@ public struct PullRequestItem: Equatable, Hashable {
         self.labels = labels
         self.authorAvatarUrl = authorAvatarUrl
         self.branch = branch
+        self.deviceId = deviceId
     }
 
     
@@ -9454,7 +10277,8 @@ public struct FfiConverterTypePullRequestItem: FfiConverterRustBuffer {
                 state: FfiConverterTypePullRequestState.read(from: &buf), 
                 labels: FfiConverterSequenceTypePullRequestLabel.read(from: &buf), 
                 authorAvatarUrl: FfiConverterOptionString.read(from: &buf), 
-                branch: FfiConverterString.read(from: &buf)
+                branch: FfiConverterString.read(from: &buf), 
+                deviceId: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -9481,6 +10305,7 @@ public struct FfiConverterTypePullRequestItem: FfiConverterRustBuffer {
         FfiConverterSequenceTypePullRequestLabel.write(value.labels, into: &buf)
         FfiConverterOptionString.write(value.authorAvatarUrl, into: &buf)
         FfiConverterString.write(value.branch, into: &buf)
+        FfiConverterString.write(value.deviceId, into: &buf)
     }
 }
 
@@ -9627,6 +10452,134 @@ public func FfiConverterTypePullRequestList_lift(_ buf: RustBuffer) throws -> Pu
 #endif
 public func FfiConverterTypePullRequestList_lower(_ value: PullRequestList) -> RustBuffer {
     return FfiConverterTypePullRequestList.lower(value)
+}
+
+
+public struct PullRequestPerson: Equatable, Hashable {
+    public var login: String
+    /**
+     * Display name, or a team's name; empty when unknown.
+     */
+    public var name: String
+    public var avatarUrl: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(login: String, 
+        /**
+         * Display name, or a team's name; empty when unknown.
+         */name: String, avatarUrl: String?) {
+        self.login = login
+        self.name = name
+        self.avatarUrl = avatarUrl
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PullRequestPerson: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestPerson: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestPerson {
+        return
+            try PullRequestPerson(
+                login: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                avatarUrl: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PullRequestPerson, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.login, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.avatarUrl, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestPerson_lift(_ buf: RustBuffer) throws -> PullRequestPerson {
+    return try FfiConverterTypePullRequestPerson.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestPerson_lower(_ value: PullRequestPerson) -> RustBuffer {
+    return FfiConverterTypePullRequestPerson.lower(value)
+}
+
+
+public struct PullRequestReply: Equatable, Hashable {
+    public var author: PullRequestPerson
+    /**
+     * Markdown.
+     */
+    public var body: String
+    public var atMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(author: PullRequestPerson, 
+        /**
+         * Markdown.
+         */body: String, atMs: Int64) {
+        self.author = author
+        self.body = body
+        self.atMs = atMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PullRequestReply: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestReply: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestReply {
+        return
+            try PullRequestReply(
+                author: FfiConverterTypePullRequestPerson.read(from: &buf), 
+                body: FfiConverterString.read(from: &buf), 
+                atMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PullRequestReply, into buf: inout [UInt8]) {
+        FfiConverterTypePullRequestPerson.write(value.author, into: &buf)
+        FfiConverterString.write(value.body, into: &buf)
+        FfiConverterInt64.write(value.atMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestReply_lift(_ buf: RustBuffer) throws -> PullRequestReply {
+    return try FfiConverterTypePullRequestReply.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestReply_lower(_ value: PullRequestReply) -> RustBuffer {
+    return FfiConverterTypePullRequestReply.lower(value)
 }
 
 
@@ -14782,6 +15735,203 @@ public func FfiConverterTypePointerPhase_lower(_ value: PointerPhase) -> RustBuf
 
 
 
+public enum PullRequestAction: Equatable, Hashable {
+    
+    case approve
+    case merge(method: PullRequestMergeMethod
+    )
+    /**
+     * Squash-merge once the checks pass.
+     */
+    case enableAutoMerge
+    case disableAutoMerge
+    case ready
+    case draft
+    case close
+    case reopen
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PullRequestAction: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestAction: FfiConverterRustBuffer {
+    typealias SwiftType = PullRequestAction
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestAction {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .approve
+        
+        case 2: return .merge(method: try FfiConverterTypePullRequestMergeMethod.read(from: &buf)
+        )
+        
+        case 3: return .enableAutoMerge
+        
+        case 4: return .disableAutoMerge
+        
+        case 5: return .ready
+        
+        case 6: return .draft
+        
+        case 7: return .close
+        
+        case 8: return .reopen
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PullRequestAction, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .approve:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .merge(method):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypePullRequestMergeMethod.write(method, into: &buf)
+            
+        
+        case .enableAutoMerge:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .disableAutoMerge:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .ready:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .draft:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .close:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .reopen:
+            writeInt(&buf, Int32(8))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestAction_lift(_ buf: RustBuffer) throws -> PullRequestAction {
+    return try FfiConverterTypePullRequestAction.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestAction_lower(_ value: PullRequestAction) -> RustBuffer {
+    return FfiConverterTypePullRequestAction.lower(value)
+}
+
+
+
+
+public enum PullRequestCheckState: Equatable, Hashable {
+    
+    case passed
+    case failed
+    case pending
+    /**
+     * Skipped or neutral.
+     */
+    case skipped
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PullRequestCheckState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestCheckState: FfiConverterRustBuffer {
+    typealias SwiftType = PullRequestCheckState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestCheckState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .passed
+        
+        case 2: return .failed
+        
+        case 3: return .pending
+        
+        case 4: return .skipped
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PullRequestCheckState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .passed:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .pending:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .skipped:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestCheckState_lift(_ buf: RustBuffer) throws -> PullRequestCheckState {
+    return try FfiConverterTypePullRequestCheckState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestCheckState_lower(_ value: PullRequestCheckState) -> RustBuffer {
+    return FfiConverterTypePullRequestCheckState.lower(value)
+}
+
+
+
+
 public enum PullRequestCi: Equatable, Hashable {
     
     case passed
@@ -14865,6 +16015,272 @@ public func FfiConverterTypePullRequestCi_lower(_ value: PullRequestCi) -> RustB
 
 
 
+public enum PullRequestDiffLineKind: Equatable, Hashable {
+    
+    /**
+     * `@@ -a,b +c,d @@ section`.
+     */
+    case hunk
+    case added
+    case removed
+    case context
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PullRequestDiffLineKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestDiffLineKind: FfiConverterRustBuffer {
+    typealias SwiftType = PullRequestDiffLineKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestDiffLineKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .hunk
+        
+        case 2: return .added
+        
+        case 3: return .removed
+        
+        case 4: return .context
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PullRequestDiffLineKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .hunk:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .added:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .removed:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .context:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestDiffLineKind_lift(_ buf: RustBuffer) throws -> PullRequestDiffLineKind {
+    return try FfiConverterTypePullRequestDiffLineKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestDiffLineKind_lower(_ value: PullRequestDiffLineKind) -> RustBuffer {
+    return FfiConverterTypePullRequestDiffLineKind.lower(value)
+}
+
+
+
+
+public enum PullRequestEventKind: Equatable, Hashable {
+    
+    /**
+     * A comment on the conversation.
+     */
+    case comment
+    case approved
+    case changesRequested
+    /**
+     * A review that only comments (its body, when it has one).
+     */
+    case reviewed
+    case commit
+    /**
+     * A review thread on a line of the changes, with its replies.
+     */
+    case thread
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PullRequestEventKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestEventKind: FfiConverterRustBuffer {
+    typealias SwiftType = PullRequestEventKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestEventKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .comment
+        
+        case 2: return .approved
+        
+        case 3: return .changesRequested
+        
+        case 4: return .reviewed
+        
+        case 5: return .commit
+        
+        case 6: return .thread
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PullRequestEventKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .comment:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .approved:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .changesRequested:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .reviewed:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .commit:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .thread:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestEventKind_lift(_ buf: RustBuffer) throws -> PullRequestEventKind {
+    return try FfiConverterTypePullRequestEventKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestEventKind_lower(_ value: PullRequestEventKind) -> RustBuffer {
+    return FfiConverterTypePullRequestEventKind.lower(value)
+}
+
+
+
+
+public enum PullRequestFileStatus: Equatable, Hashable {
+    
+    case added
+    case deleted
+    case renamed
+    case modified
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PullRequestFileStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestFileStatus: FfiConverterRustBuffer {
+    typealias SwiftType = PullRequestFileStatus
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestFileStatus {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .added
+        
+        case 2: return .deleted
+        
+        case 3: return .renamed
+        
+        case 4: return .modified
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PullRequestFileStatus, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .added:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .deleted:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .renamed:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .modified:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestFileStatus_lift(_ buf: RustBuffer) throws -> PullRequestFileStatus {
+    return try FfiConverterTypePullRequestFileStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestFileStatus_lower(_ value: PullRequestFileStatus) -> RustBuffer {
+    return FfiConverterTypePullRequestFileStatus.lower(value)
+}
+
+
+
+
 public enum PullRequestFilter: Equatable, Hashable {
     
     /**
@@ -14939,6 +16355,155 @@ public func FfiConverterTypePullRequestFilter_lift(_ buf: RustBuffer) throws -> 
 #endif
 public func FfiConverterTypePullRequestFilter_lower(_ value: PullRequestFilter) -> RustBuffer {
     return FfiConverterTypePullRequestFilter.lower(value)
+}
+
+
+
+
+public enum PullRequestMergeMethod: Equatable, Hashable {
+    
+    case merge
+    case squash
+    case rebase
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PullRequestMergeMethod: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestMergeMethod: FfiConverterRustBuffer {
+    typealias SwiftType = PullRequestMergeMethod
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestMergeMethod {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .merge
+        
+        case 2: return .squash
+        
+        case 3: return .rebase
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PullRequestMergeMethod, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .merge:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .squash:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .rebase:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestMergeMethod_lift(_ buf: RustBuffer) throws -> PullRequestMergeMethod {
+    return try FfiConverterTypePullRequestMergeMethod.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestMergeMethod_lower(_ value: PullRequestMergeMethod) -> RustBuffer {
+    return FfiConverterTypePullRequestMergeMethod.lower(value)
+}
+
+
+
+/**
+ * Whether the request can merge as it stands.
+ */
+
+public enum PullRequestMergeable: Equatable, Hashable {
+    
+    case mergeable
+    case conflicting
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PullRequestMergeable: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestMergeable: FfiConverterRustBuffer {
+    typealias SwiftType = PullRequestMergeable
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestMergeable {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .mergeable
+        
+        case 2: return .conflicting
+        
+        case 3: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PullRequestMergeable, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .mergeable:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .conflicting:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestMergeable_lift(_ buf: RustBuffer) throws -> PullRequestMergeable {
+    return try FfiConverterTypePullRequestMergeable.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestMergeable_lower(_ value: PullRequestMergeable) -> RustBuffer {
+    return FfiConverterTypePullRequestMergeable.lower(value)
 }
 
 
@@ -18717,6 +20282,106 @@ fileprivate struct FfiConverterSequenceTypeProjectView: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypePullRequestCheck: FfiConverterRustBuffer {
+    typealias SwiftType = [PullRequestCheck]
+
+    public static func write(_ value: [PullRequestCheck], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePullRequestCheck.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PullRequestCheck] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PullRequestCheck]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePullRequestCheck.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePullRequestDiffFile: FfiConverterRustBuffer {
+    typealias SwiftType = [PullRequestDiffFile]
+
+    public static func write(_ value: [PullRequestDiffFile], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePullRequestDiffFile.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PullRequestDiffFile] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PullRequestDiffFile]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePullRequestDiffFile.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePullRequestDiffLine: FfiConverterRustBuffer {
+    typealias SwiftType = [PullRequestDiffLine]
+
+    public static func write(_ value: [PullRequestDiffLine], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePullRequestDiffLine.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PullRequestDiffLine] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PullRequestDiffLine]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePullRequestDiffLine.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePullRequestEvent: FfiConverterRustBuffer {
+    typealias SwiftType = [PullRequestEvent]
+
+    public static func write(_ value: [PullRequestEvent], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePullRequestEvent.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PullRequestEvent] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PullRequestEvent]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePullRequestEvent.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypePullRequestFailureInfo: FfiConverterRustBuffer {
     typealias SwiftType = [PullRequestFailureInfo]
 
@@ -18734,6 +20399,31 @@ fileprivate struct FfiConverterSequenceTypePullRequestFailureInfo: FfiConverterR
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypePullRequestFailureInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePullRequestFileStat: FfiConverterRustBuffer {
+    typealias SwiftType = [PullRequestFileStat]
+
+    public static func write(_ value: [PullRequestFileStat], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePullRequestFileStat.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PullRequestFileStat] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PullRequestFileStat]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePullRequestFileStat.read(from: &buf))
         }
         return seq
     }
@@ -18784,6 +20474,56 @@ fileprivate struct FfiConverterSequenceTypePullRequestLabel: FfiConverterRustBuf
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypePullRequestLabel.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePullRequestPerson: FfiConverterRustBuffer {
+    typealias SwiftType = [PullRequestPerson]
+
+    public static func write(_ value: [PullRequestPerson], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePullRequestPerson.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PullRequestPerson] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PullRequestPerson]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePullRequestPerson.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePullRequestReply: FfiConverterRustBuffer {
+    typealias SwiftType = [PullRequestReply]
+
+    public static func write(_ value: [PullRequestReply], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePullRequestReply.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PullRequestReply] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PullRequestReply]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePullRequestReply.read(from: &buf))
         }
         return seq
     }
@@ -20135,6 +21875,18 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_set_harness_enabled() != 23903) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_act_on_pull_request() != 25643) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_comment_on_pull_request() != 64046) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_pull_request() != 47875) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_pull_request_diff() != 15611) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_list_pull_requests() != 55201) {

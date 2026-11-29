@@ -1,0 +1,688 @@
+//! The phone's pull request screen: one pull (GitHub) or merge (GitLab)
+//! request read by the device that listed it (`GetChangeRequest`), its patch
+//! (`GetChangeRequestDiff`) parsed into rows, and the desktop page's actions
+//! (`ActOnChangeRequest`, `PostChangeRequestComment`). Both platforms only
+//! paint what comes out of here: Overview, Timeline, Code and Checks.
+
+use commutator_proto::ChangeRequestDetail;
+use commutator_proto::change_request_assessment::{
+    ChangeRequestCi, CiState, check_failed, check_status,
+};
+
+use super::pull_requests::{PullRequestCi, PullRequestLabel, PullRequestReview};
+use super::types::{CoreResult, PullRequestState};
+use super::{CoreClient, on_runtime};
+
+/// Whether the request can merge as it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PullRequestMergeable {
+    Mergeable,
+    Conflicting,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PullRequestPerson {
+    pub login: String,
+    /// Display name, or a team's name; empty when unknown.
+    pub name: String,
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PullRequestFileStat {
+    pub path: String,
+    pub additions: u64,
+    pub deletions: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PullRequestCheckState {
+    Passed,
+    Failed,
+    Pending,
+    /// Skipped or neutral.
+    Skipped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PullRequestCheck {
+    pub name: String,
+    pub state: PullRequestCheckState,
+    /// The provider's word for it ("SUCCESS", "IN_PROGRESS", …), for a subtitle.
+    pub status: String,
+    /// Where the run's log lives; empty when the host gave none.
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PullRequestEventKind {
+    /// A comment on the conversation.
+    Comment,
+    Approved,
+    ChangesRequested,
+    /// A review that only comments (its body, when it has one).
+    Reviewed,
+    Commit,
+    /// A review thread on a line of the changes, with its replies.
+    Thread,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PullRequestReply {
+    pub author: PullRequestPerson,
+    /// Markdown.
+    pub body: String,
+    pub at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PullRequestEvent {
+    pub kind: PullRequestEventKind,
+    pub author: PullRequestPerson,
+    /// Markdown; a commit's headline.
+    pub body: String,
+    pub at_ms: i64,
+    /// The comment or commit on the web; empty when the host gave none.
+    pub url: String,
+    /// A commit's short id, or a thread's `path:line`.
+    pub detail: String,
+    /// A thread's state.
+    pub resolved: bool,
+    pub outdated: bool,
+    /// A thread's later comments.
+    pub replies: Vec<PullRequestReply>,
+    /// Written by the signed-in account.
+    pub mine: bool,
+}
+
+/// What the screen may offer, mirroring the desktop page's menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct PullRequestActions {
+    pub approve: bool,
+    pub merge: bool,
+    pub enable_auto_merge: bool,
+    pub disable_auto_merge: bool,
+    pub ready: bool,
+    pub draft: bool,
+    pub close: bool,
+    pub reopen: bool,
+    pub comment: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PullRequestDetail {
+    pub url: String,
+    /// `owner/repo`, from the url.
+    pub repository: String,
+    /// `github` · `gitlab`.
+    pub provider: String,
+    pub number: u64,
+    pub title: String,
+    /// Markdown; empty when the author wrote none.
+    pub body: String,
+    pub author: PullRequestPerson,
+    pub state: PullRequestState,
+    pub is_draft: bool,
+    pub base_branch: String,
+    pub head_branch: String,
+    /// The revisions [`CoreClient::pull_request_diff`] takes.
+    pub base_ref_oid: String,
+    pub head_ref_oid: String,
+    pub additions: u64,
+    pub deletions: u64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub merged_at_ms: Option<i64>,
+    pub closed_at_ms: Option<i64>,
+    pub review: PullRequestReview,
+    pub mergeable: PullRequestMergeable,
+    pub ci: PullRequestCi,
+    /// "Merge conflicts · CI failing"; empty when nothing blocks or asks.
+    pub status: String,
+    pub labels: Vec<PullRequestLabel>,
+    /// Asked to review and haven't yet.
+    pub reviewers: Vec<PullRequestPerson>,
+    pub files: Vec<PullRequestFileStat>,
+    pub checks: Vec<PullRequestCheck>,
+    /// Oldest first.
+    pub timeline: Vec<PullRequestEvent>,
+    pub commit_count: u64,
+    /// Merges by itself once the checks pass.
+    pub auto_merge: bool,
+    pub actions: PullRequestActions,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PullRequestMergeMethod {
+    Merge,
+    Squash,
+    Rebase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PullRequestAction {
+    Approve,
+    Merge { method: PullRequestMergeMethod },
+    /// Squash-merge once the checks pass.
+    EnableAutoMerge,
+    DisableAutoMerge,
+    Ready,
+    Draft,
+    Close,
+    Reopen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PullRequestFileStatus {
+    Added,
+    Deleted,
+    Renamed,
+    Modified,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PullRequestDiffLineKind {
+    /// `@@ -a,b +c,d @@ section`.
+    Hunk,
+    Added,
+    Removed,
+    Context,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PullRequestDiffLine {
+    pub kind: PullRequestDiffLineKind,
+    pub old_line: Option<u32>,
+    pub new_line: Option<u32>,
+    /// Without the leading `+`/`-`/space.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PullRequestDiffFile {
+    pub path: String,
+    /// The name before a rename; empty otherwise.
+    pub old_path: String,
+    pub status: PullRequestFileStatus,
+    pub additions: u64,
+    pub deletions: u64,
+    pub binary: bool,
+    pub lines: Vec<PullRequestDiffLine>,
+    /// Lines past [`MAX_FILE_LINES`] were left out.
+    pub truncated: bool,
+}
+
+/// A phone screen doesn't need more of one file; the web has the rest.
+// ponytail: fixed cap per file, paging when someone reads 2000-line files on a phone.
+const MAX_FILE_LINES: usize = 2000;
+
+#[uniffi::export]
+impl CoreClient {
+    /// One pull request, asked of `device_id` (the list item's). `refresh`
+    /// reaches GitHub; otherwise the device's stored copy may answer.
+    pub async fn pull_request(
+        &self,
+        device_id: String,
+        url: String,
+        refresh: bool,
+    ) -> CoreResult<PullRequestDetail> {
+        let client = self.client.clone();
+        on_runtime(async move { client.pull_request(&device_id, &url, refresh).await })
+            .await
+            .map(|d| detail(&d))
+    }
+
+    /// The patch between the detail's two revisions, file by file.
+    pub async fn pull_request_diff(
+        &self,
+        device_id: String,
+        url: String,
+        base_ref_oid: String,
+        head_ref_oid: String,
+        refresh: bool,
+    ) -> CoreResult<Vec<PullRequestDiffFile>> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            client
+                .pull_request_diff(&device_id, &url, &base_ref_oid, &head_ref_oid, refresh)
+                .await
+        })
+        .await
+        .map(|patch| parse_patch(&patch))
+    }
+
+    /// Approve, merge, mark ready, close or reopen. A refusal is a
+    /// `HostError` carrying GitHub's reason; read the detail again after.
+    pub async fn act_on_pull_request(
+        &self,
+        device_id: String,
+        url: String,
+        action: PullRequestAction,
+    ) -> CoreResult<()> {
+        let client = self.client.clone();
+        let params = action_params(action);
+        on_runtime(async move { client.act_on_pull_request(&device_id, &url, params).await }).await
+    }
+
+    /// A comment on the conversation.
+    pub async fn comment_on_pull_request(
+        &self,
+        device_id: String,
+        url: String,
+        body: String,
+    ) -> CoreResult<()> {
+        let client = self.client.clone();
+        on_runtime(async move { client.comment_on_pull_request(&device_id, &url, &body).await })
+            .await
+    }
+}
+
+fn action_params(action: PullRequestAction) -> serde_json::Value {
+    use serde_json::json;
+    match action {
+        PullRequestAction::Approve => json!({"action": "approve"}),
+        PullRequestAction::Merge { method } => json!({"action": "merge", "method": match method {
+            PullRequestMergeMethod::Merge => "merge",
+            PullRequestMergeMethod::Squash => "squash",
+            PullRequestMergeMethod::Rebase => "rebase",
+        }}),
+        PullRequestAction::EnableAutoMerge => {
+            json!({"action": "merge", "method": "squash", "auto": true})
+        }
+        PullRequestAction::DisableAutoMerge => json!({"action": "disableAutoMerge"}),
+        PullRequestAction::Ready => json!({"action": "ready"}),
+        PullRequestAction::Draft => json!({"action": "draft"}),
+        PullRequestAction::Close => json!({"action": "close"}),
+        PullRequestAction::Reopen => json!({"action": "reopen"}),
+    }
+}
+
+/// RFC 3339 to epoch ms; 0 when absent or unreadable.
+fn ms(at: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(at).map_or(0, |t| t.timestamp_millis())
+}
+
+fn person(actor: &commutator_proto::ChangeRequestActor, provider: &str) -> PullRequestPerson {
+    PullRequestPerson {
+        login: actor.login.clone(),
+        name: actor.name.clone(),
+        avatar_url: actor.avatar(provider),
+    }
+}
+
+/// `owner/repo` (GitLab: `group/sub/project`) from the request's url.
+fn repository(url: &str) -> String {
+    let path = url
+        .split_once("://")
+        .map_or(url, |(_, rest)| rest)
+        .split_once('/')
+        .map_or("", |(_, path)| path);
+    let end = ["/-/merge_requests/", "/pull/", "/merge_requests/"]
+        .iter()
+        .find_map(|marker| path.find(marker))
+        .unwrap_or(path.len());
+    path[..end].to_owned()
+}
+
+fn detail(d: &ChangeRequestDetail) -> PullRequestDetail {
+    let provider = if d.url.contains("/-/merge_requests/") || d.url.contains("gitlab") {
+        "gitlab"
+    } else {
+        "github"
+    };
+    let state = match d.state.to_ascii_uppercase().as_str() {
+        "MERGED" => PullRequestState::Merged,
+        "CLOSED" => PullRequestState::Closed,
+        _ => PullRequestState::Open,
+    };
+    let review = match d.review_decision.to_ascii_uppercase().as_str() {
+        "APPROVED" => PullRequestReview::Approved,
+        "CHANGES_REQUESTED" => PullRequestReview::ChangesRequested,
+        "REVIEW_REQUIRED" => PullRequestReview::ReviewRequired,
+        _ => PullRequestReview::None,
+    };
+    let mergeable = match d.mergeable.to_ascii_uppercase().as_str() {
+        "MERGEABLE" => PullRequestMergeable::Mergeable,
+        "CONFLICTING" => PullRequestMergeable::Conflicting,
+        _ => PullRequestMergeable::Unknown,
+    };
+    // The rollup, else the host's own count (older engines send no rollup).
+    let ci_state = if d.status_check_rollup.is_empty() {
+        d.ci.state
+    } else {
+        ChangeRequestCi::from_checks(&d.status_check_rollup).state
+    };
+    let assessment = commutator_proto::change_request_assessment::Facts::from_detail(d).assess();
+    let status = assessment
+        .blockers
+        .iter()
+        .map(|b| b.label())
+        .chain(assessment.attention.iter().map(|r| r.label()))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let open = state == PullRequestState::Open;
+    let authored = d.viewer_did_author == Some(true);
+    let conflicting = mergeable == PullRequestMergeable::Conflicting;
+    let auto_merge = d.auto_merge_request.is_some();
+    PullRequestDetail {
+        url: d.url.clone(),
+        repository: repository(&d.url),
+        provider: provider.into(),
+        number: d.number,
+        title: d.title.split_whitespace().collect::<Vec<_>>().join(" "),
+        body: d.body.trim().to_owned(),
+        author: person(&d.author, provider),
+        state,
+        is_draft: d.is_draft,
+        base_branch: d.base_ref_name.clone(),
+        head_branch: d.head_ref_name.clone(),
+        base_ref_oid: d.base_ref_oid.clone(),
+        head_ref_oid: d.head_ref_oid.clone(),
+        additions: d.additions,
+        deletions: d.deletions,
+        created_at_ms: ms(&d.created_at),
+        updated_at_ms: ms(&d.updated_at),
+        merged_at_ms: (!d.merged_at.is_empty()).then(|| ms(&d.merged_at)),
+        closed_at_ms: (!d.closed_at.is_empty()).then(|| ms(&d.closed_at)),
+        review,
+        mergeable,
+        ci: match ci_state {
+            CiState::Passed => PullRequestCi::Passed,
+            CiState::Pending => PullRequestCi::Pending,
+            CiState::Failed => PullRequestCi::Failed,
+            CiState::NoChecks | CiState::Skipped | CiState::Unknown => PullRequestCi::None,
+        },
+        status,
+        labels: d
+            .labels
+            .iter()
+            .map(|l| PullRequestLabel {
+                name: l.name.clone(),
+                color: l.color.clone(),
+            })
+            .collect(),
+        reviewers: d.review_requests.iter().map(|a| person(a, provider)).collect(),
+        files: d
+            .files
+            .iter()
+            .map(|f| PullRequestFileStat {
+                path: f.path.clone(),
+                additions: f.additions,
+                deletions: f.deletions,
+            })
+            .collect(),
+        checks: d
+            .status_check_rollup
+            .iter()
+            .map(|c| {
+                let status = check_status(c);
+                PullRequestCheck {
+                    name: if c.name.is_empty() { c.context.clone() } else { c.name.clone() },
+                    state: if check_failed(&status) {
+                        PullRequestCheckState::Failed
+                    } else if status == "SUCCESS" {
+                        PullRequestCheckState::Passed
+                    } else if matches!(status.as_str(), "SKIPPED" | "NEUTRAL") {
+                        PullRequestCheckState::Skipped
+                    } else {
+                        PullRequestCheckState::Pending
+                    },
+                    status,
+                    url: if c.details_url.is_empty() {
+                        c.target_url.clone()
+                    } else {
+                        c.details_url.clone()
+                    },
+                }
+            })
+            .collect(),
+        timeline: timeline(d, provider),
+        commit_count: d.commits.len() as u64,
+        auto_merge,
+        actions: PullRequestActions {
+            approve: open && !d.is_draft && !authored,
+            merge: open && !d.is_draft && !conflicting,
+            enable_auto_merge: open && !d.is_draft && !auto_merge,
+            disable_auto_merge: open && auto_merge,
+            ready: open && d.is_draft,
+            draft: open && !d.is_draft,
+            close: open,
+            reopen: state == PullRequestState::Closed,
+            comment: true,
+        },
+    }
+}
+
+/// Comments, reviews, threads and commits on one line of time, oldest first.
+fn timeline(d: &ChangeRequestDetail, provider: &str) -> Vec<PullRequestEvent> {
+    let viewer = d.viewer_login.as_deref().unwrap_or("");
+    let mine = |c: &commutator_proto::ChangeRequestComment| {
+        c.viewer_did_author || (!viewer.is_empty() && c.author.login == viewer)
+    };
+    let event = |kind, c: &commutator_proto::ChangeRequestComment| PullRequestEvent {
+        kind,
+        author: person(&c.author, provider),
+        body: c.body.trim().to_owned(),
+        at_ms: ms(if c.submitted_at.is_empty() { &c.created_at } else { &c.submitted_at }),
+        url: c.url.clone(),
+        detail: String::new(),
+        resolved: false,
+        outdated: false,
+        replies: Vec::new(),
+        mine: mine(c),
+    };
+    let mut events: Vec<PullRequestEvent> = Vec::new();
+    events.extend(d.comments.iter().map(|c| event(PullRequestEventKind::Comment, c)));
+    for review in &d.reviews {
+        let kind = match review.state.to_ascii_uppercase().as_str() {
+            "APPROVED" => PullRequestEventKind::Approved,
+            "CHANGES_REQUESTED" => PullRequestEventKind::ChangesRequested,
+            // A review that only carries its line comments shows as its threads.
+            _ if review.body.trim().is_empty() => continue,
+            _ => PullRequestEventKind::Reviewed,
+        };
+        events.push(event(kind, review));
+    }
+    for thread in d.review_threads.iter().flatten() {
+        let Some((first, rest)) = thread.comments.split_first() else {
+            continue;
+        };
+        let mut e = event(PullRequestEventKind::Thread, first);
+        let line = thread.line.or(thread.original_line);
+        e.detail = match line {
+            Some(line) => format!("{}:{line}", thread.path),
+            None => thread.path.clone(),
+        };
+        e.resolved = thread.is_resolved;
+        e.outdated = thread.is_outdated;
+        e.replies = rest
+            .iter()
+            .map(|c| PullRequestReply {
+                author: person(&c.author, provider),
+                body: c.body.trim().to_owned(),
+                at_ms: ms(if c.submitted_at.is_empty() { &c.created_at } else { &c.submitted_at }),
+            })
+            .collect();
+        events.push(e);
+    }
+    for commit in &d.commits {
+        let author = commit.authors.first().cloned().unwrap_or_default();
+        events.push(PullRequestEvent {
+            kind: PullRequestEventKind::Commit,
+            mine: !viewer.is_empty() && author.login == viewer,
+            author: person(&author, provider),
+            body: commit.message_headline.clone(),
+            at_ms: ms(&commit.committed_date),
+            url: String::new(),
+            detail: commit.oid.chars().take(7).collect(),
+            resolved: false,
+            outdated: false,
+            replies: Vec::new(),
+        });
+    }
+    // Stable: same-instant events keep comments, reviews, threads, commits order.
+    events.sort_by_key(|e| e.at_ms);
+    events
+}
+
+/// `git diff`'s unified output, file by file.
+fn parse_patch(patch: &str) -> Vec<PullRequestDiffFile> {
+    let mut files: Vec<PullRequestDiffFile> = Vec::new();
+    let (mut old_no, mut new_no) = (0u32, 0u32);
+    // Inside a hunk: `---`/`+++` are lines then, not headers.
+    let mut in_hunk = false;
+    for line in patch.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            in_hunk = false;
+            let path = rest
+                .rsplit_once(" b/")
+                .map_or(rest, |(_, b)| b)
+                .to_owned();
+            files.push(PullRequestDiffFile {
+                path,
+                old_path: String::new(),
+                status: PullRequestFileStatus::Modified,
+                additions: 0,
+                deletions: 0,
+                binary: false,
+                lines: Vec::new(),
+                truncated: false,
+            });
+            continue;
+        }
+        let Some(file) = files.last_mut() else { continue };
+        if let Some(header) = line.strip_prefix("@@") {
+            in_hunk = true;
+            // `@@ -a,b +c,d @@ …`
+            let mut parts = header.split_whitespace();
+            let start = |p: Option<&str>, sign: char| {
+                p.and_then(|p| p.strip_prefix(sign))
+                    .and_then(|p| p.split(',').next())
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(0)
+            };
+            old_no = start(parts.next(), '-');
+            new_no = start(parts.next(), '+');
+            push(file, PullRequestDiffLineKind::Hunk, None, None, line);
+            continue;
+        }
+        if !in_hunk {
+            if line.starts_with("new file mode") {
+                file.status = PullRequestFileStatus::Added;
+            } else if line.starts_with("deleted file mode") {
+                file.status = PullRequestFileStatus::Deleted;
+            } else if let Some(from) = line.strip_prefix("rename from ") {
+                file.status = PullRequestFileStatus::Renamed;
+                file.old_path = from.to_owned();
+            } else if let Some(to) = line.strip_prefix("rename to ") {
+                file.path = to.to_owned();
+            } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
+                file.binary = true;
+            } else if let Some(to) = line.strip_prefix("+++ b/") {
+                file.path = to.to_owned();
+            }
+            continue;
+        }
+        match line.as_bytes().first() {
+            Some(b'+') => {
+                file.additions += 1;
+                push(file, PullRequestDiffLineKind::Added, None, Some(new_no), &line[1..]);
+                new_no += 1;
+            }
+            Some(b'-') => {
+                file.deletions += 1;
+                push(file, PullRequestDiffLineKind::Removed, Some(old_no), None, &line[1..]);
+                old_no += 1;
+            }
+            Some(b'\\') => {} // "\ No newline at end of file"
+            _ => {
+                let text = line.strip_prefix(' ').unwrap_or(line);
+                push(file, PullRequestDiffLineKind::Context, Some(old_no), Some(new_no), text);
+                old_no += 1;
+                new_no += 1;
+            }
+        }
+    }
+    files
+}
+
+fn push(
+    file: &mut PullRequestDiffFile,
+    kind: PullRequestDiffLineKind,
+    old_line: Option<u32>,
+    new_line: Option<u32>,
+    text: &str,
+) {
+    if file.lines.len() >= MAX_FILE_LINES {
+        file.truncated = true;
+        return;
+    }
+    file.lines.push(PullRequestDiffLine {
+        kind,
+        old_line,
+        new_line,
+        text: text.to_owned(),
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_patch_parses_into_files_with_numbered_lines() {
+        let patch = "\
+diff --git a/src/a.rs b/src/a.rs
+index 1..2 100644
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -10,3 +10,3 @@ fn main() {
+ keep
+-old
++new
+--- not a header
+\\ No newline at end of file
+diff --git a/old.txt b/new.txt
+similarity index 90%
+rename from old.txt
+rename to new.txt
+diff --git a/img.png b/img.png
+new file mode 100644
+Binary files /dev/null and b/img.png differ
+";
+        let files = parse_patch(patch);
+        assert_eq!(files.len(), 3);
+        let a = &files[0];
+        assert_eq!((a.path.as_str(), a.additions, a.deletions), ("src/a.rs", 1, 2));
+        assert_eq!(a.lines[0].kind, PullRequestDiffLineKind::Hunk);
+        assert_eq!((a.lines[1].old_line, a.lines[1].new_line), (Some(10), Some(10)));
+        assert_eq!((a.lines[2].kind, a.lines[2].old_line), (PullRequestDiffLineKind::Removed, Some(11)));
+        assert_eq!((a.lines[3].kind, a.lines[3].new_line), (PullRequestDiffLineKind::Added, Some(11)));
+        assert_eq!(a.lines[4].text, "-- not a header");
+        assert_eq!(files[1].status, PullRequestFileStatus::Renamed);
+        assert_eq!((files[1].old_path.as_str(), files[1].path.as_str()), ("old.txt", "new.txt"));
+        assert!(files[2].binary);
+        assert_eq!(files[2].status, PullRequestFileStatus::Added);
+    }
+
+    #[test]
+    fn the_detail_offers_what_the_desktop_menu_does() {
+        let d: ChangeRequestDetail = serde_json::from_value(serde_json::json!({
+            "url": "https://github.com/o/r/pull/7", "number": 7, "title": "T",
+            "state": "OPEN", "isDraft": true, "mergeable": "MERGEABLE",
+            "viewerDidAuthor": true, "createdAt": "2026-01-01T00:00:00Z",
+            "comments": [{"author": {"login": "a"}, "body": "late", "createdAt": "2026-01-03T00:00:00Z"}],
+            "reviews": [
+                {"author": {"login": "b"}, "state": "APPROVED", "submittedAt": "2026-01-02T00:00:00Z"},
+                {"author": {"login": "b"}, "state": "COMMENTED", "body": " ", "submittedAt": "2026-01-02T00:00:00Z"}
+            ],
+        }))
+        .unwrap();
+        let p = detail(&d);
+        assert_eq!(p.repository, "o/r");
+        assert!(p.actions.ready && !p.actions.approve && !p.actions.merge && p.actions.close);
+        let kinds: Vec<_> = p.timeline.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, [PullRequestEventKind::Approved, PullRequestEventKind::Comment]);
+    }
+}

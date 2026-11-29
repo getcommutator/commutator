@@ -5,8 +5,7 @@ import UIKit
 /// pull-requests extension): grouped into Authored, Reviewing and Others, with a row of
 /// filters under the title that scrolls away with the list, sorts, and a search that takes
 /// `author:`, `repo:` and `is:draft|approved|mine` beside plain words. A row opens the pull
-/// request on GitHub.
-// ponytail: rows open GitHub; the in-app pull request screen comes later.
+/// request's own screen (`PullRequestViewController`), or the web when no device listed it.
 // ponytail: State (merged/closed) and Labels need the engine to read them; open only, no labels.
 final class PullRequestsViewController: UIViewController, UICollectionViewDelegate, UISearchResultsUpdating {
     private enum Section: Hashable { case filters, group(Group) }
@@ -441,6 +440,11 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: true)
         guard let id = dataSource.itemIdentifier(for: indexPath), id != Self.filtersItem, let url = URL(string: id) else { return }
+        // An older engine names no device to ask for the detail: the web, as before.
+        if let pr = items[id], !pr.deviceId.isEmpty {
+            navigationController?.pushViewController(PullRequestViewController(app: app, item: pr), animated: true)
+            return
+        }
         let safari = SFSafariViewController(url: url)
         safari.preferredControlTintColor = Palette.accent
         present(safari, animated: true)
@@ -740,7 +744,7 @@ final class PullRequestCell: UICollectionViewListCell {
     }
 
     /// A label in its own colour, t3code's (without the dot): a faint wash, the name lifted to read.
-    private static func chip(_ label: PullRequestLabel) -> UIView {
+    static func chip(_ label: PullRequestLabel) -> UIView {
         let text = UILabel()
         text.text = label.name
         text.font = chipFont
