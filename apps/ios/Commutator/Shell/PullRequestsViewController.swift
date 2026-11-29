@@ -587,7 +587,7 @@ final class PullRequestCell: UICollectionViewListCell {
         super.init(frame: frame)
         conflict.preferredSymbolConfiguration = .init(pointSize: 10, weight: .bold)
         conflict.tintColor = Palette.danger
-        title.numberOfLines = 3
+        title.numberOfLines = 2
         title.font = Fonts.ui(.sansMedium, TypeScale.size(15.5))
         title.textColor = Palette.text
         source.font = Fonts.ui(.sans, TypeScale.size(13))
@@ -617,8 +617,8 @@ final class PullRequestCell: UICollectionViewListCell {
         foot.alignment = .center
         let column = UIStackView(arrangedSubviews: [head, title, foot])
         column.axis = .vertical
-        column.spacing = 5
-        column.setCustomSpacing(8, after: title)
+        column.spacing = 3
+        column.setCustomSpacing(6, after: title)
         for v in [icon, conflict, column] as [UIView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             contentView.addSubview(v)
@@ -632,8 +632,8 @@ final class PullRequestCell: UICollectionViewListCell {
             conflict.centerYAnchor.constraint(equalTo: icon.bottomAnchor, constant: -1),
             column.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 10),
             column.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
-            column.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
-            column.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),
+            column.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 9),
+            column.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -9),
             separatorLayoutGuide.leadingAnchor.constraint(equalTo: column.leadingAnchor),
         ])
         var bg = UIBackgroundConfiguration.listPlainCell()
