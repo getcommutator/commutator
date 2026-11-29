@@ -1,6 +1,14 @@
 package dev.freethinkel.commutator.android.ui
 
 import android.content.Context
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
@@ -226,11 +234,12 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
         }
     }
 
-    // Code lines unwrapped, clipped at the edge (as t3code's).
+    // Code lines scroll sideways together, past the fixed line numbers.
     val codeStyle = TextStyle(fontFamily = IoskeleyMono, fontSize = 14.sp, lineHeight = 20.sp)
     val measurer = rememberTextMeasurer()
     val charWidth = remember(measurer) { measurer.measure("0000000000", codeStyle).size.width / 10f }
     val layout = remember(diff) { diff?.let { DiffLayout(it) } }
+    val sideways = rememberSideways(layout, charWidth)
 
     // Files marked Viewed, per pull request until its head moves; a viewed file opens folded.
     // ponytail: a new head clears every file, not just the ones it changed.
@@ -270,6 +279,7 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
                 .fillMaxSize()
                 // Below the status bar, so a file's sticky header pins under it.
                 .statusBarsPadding()
+                .sideways(sideways, enabled = tab == PrTab.CODE)
 
         ) {
             item("bar") {
@@ -369,7 +379,7 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
                     }
                 }
                 PrTab.CODE -> code(
-                    diff, layout, diffError, codeStyle, charWidth, viewed, ::toggleViewed,
+                    diff, layout, diffError, codeStyle, charWidth, sideways.shift, viewed, ::toggleViewed,
                     onRetry = { scope.launch { loadDiff(d, true) } },
                     onOpenWeb = { openUrl(context, d.url) },
                     // GitHub takes comments on a diff's lines; GitLab's aren't wired.
@@ -759,10 +769,37 @@ private fun CommentComposer(text: String, onText: (String) -> Unit, enabled: Boo
 private val CODE_GUTTER_PADDING = 4.dp
 private val CODE_MARKER = 14.dp
 
-/** What the patch's lines need laid out: the line numbers' digits. */
+/** What the patch's lines need laid out: the widest line and the line numbers' digits. */
 private class DiffLayout(files: List<PullRequestDiffFile>) {
+    val widest: Int = files.maxOfOrNull { f -> f.lines.maxOfOrNull { it.text.length } ?: 0 } ?: 0
     val digits: Int = maxOf(3, (files.maxOfOrNull { f -> f.lines.maxOfOrNull { maxOf(it.oldLine ?: 0u, it.newLine ?: 0u) } ?: 0u } ?: 0u).toString().length)
 }
+
+/** The code's sideways scroll, shared by every line: its offset and the drag that moves it. */
+private class Sideways(val state: ScrollableState, val shift: () -> Float, val onViewport: (Int) -> Unit)
+
+@Composable
+private fun rememberSideways(layout: DiffLayout?, charWidth: Float): Sideways {
+    var viewport by remember { mutableIntStateOf(0) }
+    var shift by remember { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
+    // How far it can go: the widest line past the room beside the numbers (the cards' 16dp insets).
+    val max by rememberUpdatedState(
+        with(density) {
+            val gutter = (CODE_GUTTER_PADDING + CODE_MARKER).toPx() + (layout?.digits ?: 0) * charWidth
+            (layout?.widest ?: 0) * charWidth + 12.dp.toPx() - (viewport - 32.dp.toPx() - gutter)
+        }.coerceAtLeast(0f),
+    )
+    val state = rememberScrollableState { delta ->
+        val before = shift
+        shift = (shift - delta).coerceIn(0f, max)
+        before - shift
+    }
+    return remember(state) { Sideways(state, { shift }, { viewport = it }) }
+}
+
+private fun Modifier.sideways(s: Sideways, enabled: Boolean): Modifier =
+    onSizeChanged { s.onViewport(it.width) }.then(if (enabled) Modifier.scrollable(s.state, Orientation.Horizontal) else Modifier)
 
 /** The line in the core's syntax colours (UTF-16 offsets, as a Kotlin String's). */
 private fun PullRequestDiffLine.painted(palette: TranscriptPalette): AnnotatedString = buildAnnotatedString {
@@ -779,6 +816,7 @@ private fun LazyListScope.code(
     failure: String?,
     style: TextStyle,
     charWidth: Float,
+    shift: () -> Float,
     viewed: Set<String>,
     onViewed: (String) -> Unit,
     onRetry: () -> Unit,
@@ -797,7 +835,7 @@ private fun LazyListScope.code(
             Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
         }
         diff.isEmpty() -> item("diff-empty") { EmptyTab("No changes.") }
-        else -> for (file in diff) diffFile(file, layout, style, charWidth, file.path in viewed, { onViewed(file.path) }, onOpenWeb, onLine)
+        else -> for (file in diff) diffFile(file, layout, style, charWidth, shift, file.path in viewed, { onViewed(file.path) }, onOpenWeb, onLine)
     }
 }
 
@@ -812,6 +850,7 @@ private fun LazyListScope.diffFile(
     layout: DiffLayout,
     style: TextStyle,
     charWidth: Float,
+    shift: () -> Float,
     viewed: Boolean,
     onViewed: () -> Unit,
     onOpenWeb: () -> Unit,
@@ -853,7 +892,7 @@ private fun LazyListScope.diffFile(
     if (collapsedFiles[key] == true) return
     items(file.lines.size, key = { "diff-$key-$it" }) { i -> 
         val line = file.lines[i]
-        DiffLineRow(line, layout, style, charWidth, onLine?.takeIf { line.kind != PullRequestDiffLineKind.HUNK }?.let { { it(file, line) } })
+        DiffLineRow(line, layout, style, charWidth, shift, onLine?.takeIf { line.kind != PullRequestDiffLineKind.HUNK }?.let { { it(file, line) } })
     }
     item("diff-f-$key") {
         Column(
@@ -876,7 +915,7 @@ private fun LazyListScope.diffFile(
 }
 
 @Composable
-private fun DiffLineRow(line: PullRequestDiffLine, layout: DiffLayout, style: TextStyle, charWidth: Float, onClick: (() -> Unit)?) {
+private fun DiffLineRow(line: PullRequestDiffLine, layout: DiffLayout, style: TextStyle, charWidth: Float, shift: () -> Float, onClick: (() -> Unit)?) {
     val scheme = MaterialTheme.colorScheme
     val (tint, marker, markerColor) = when (line.kind) {
         PullRequestDiffLineKind.ADDED -> Triple(successColor().copy(alpha = 0.12f), "+", successColor())
@@ -908,7 +947,9 @@ private fun DiffLineRow(line: PullRequestDiffLine, layout: DiffLayout, style: Te
                 color = if (line.kind == PullRequestDiffLineKind.HUNK) scheme.onSurfaceVariant else scheme.onSurface,
                 softWrap = false,
                 maxLines = 1,
-                modifier = Modifier.wrapContentWidth(Alignment.Start, unbounded = true),
+                modifier = Modifier
+                    .wrapContentWidth(Alignment.Start, unbounded = true)
+                    .offset { IntOffset(-shift().roundToInt(), 0) },
             )
         }
     }
@@ -979,6 +1020,7 @@ fun ChatChangesScreen(model: AppModel, chatId: String, onBack: () -> Unit) {
     val measurer = rememberTextMeasurer()
     val charWidth = remember(measurer) { measurer.measure("0000000000", codeStyle).size.width / 10f }
     val layout = remember(files) { files?.let { DiffLayout(it) } }
+    val sideways = rememberSideways(layout, charWidth)
 
     // Viewed paths, per chat and scope, kept until unchecked.
     val prefs = remember { context.getSharedPreferences("chat_viewed", Context.MODE_PRIVATE) }
@@ -1003,6 +1045,7 @@ fun ChatChangesScreen(model: AppModel, chatId: String, onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .sideways(sideways, enabled = true)
 
         ) {
             item("bar") {
@@ -1037,7 +1080,7 @@ fun ChatChangesScreen(model: AppModel, chatId: String, onBack: () -> Unit) {
                     )
                 }
             } else {
-                code(files, layout, failure, codeStyle, charWidth, viewed, ::toggleViewed, onRetry = { scope.launch { load() } }, onOpenWeb = {})
+                code(files, layout, failure, codeStyle, charWidth, sideways.shift, viewed, ::toggleViewed, onRetry = { scope.launch { load() } }, onOpenWeb = {})
             }
             if (changes?.truncated == true) item("cut") { Notice("The host cut this diff at its size limit.", MaterialTheme.colorScheme.onSurfaceVariant) }
         }

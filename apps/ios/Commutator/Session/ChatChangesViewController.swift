@@ -2,13 +2,14 @@ import UIKit
 
 /// A chat's changes, the desktop's Changes panel on a phone: Uncommitted, Branch changes
 /// (against the default branch) or Latest turn, a section per file under its sticky header with the Viewed box, the lines
-/// unwrapped in syntax colours and clipped at the edge.
+/// unwrapped in syntax colours and scrolling sideways together past their numbers.
 // ponytail: the pull request screen's Code tab runs the same table; a shared pane once a
 // third diff screen turns up.
 final class ChatChangesViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private let app: AppModel
     private let chatId: String
-    private let table = UITableView(frame: .zero, style: .plain)
+    private let table = DiffTableView(frame: .zero, style: .plain)
+    private lazy var sideways = SidewaysScroll(table: table)
     private static let scopes: [(ChatChangesScope, String)] = [(.uncommitted, "Uncommitted"), (.branch, "Branch changes"), (.latestTurn, "Latest turn")]
     private var picked = ChatChangesScope.uncommitted
     private let placeholder = UILabel()
@@ -56,6 +57,7 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
         table.frame = view.bounds
         table.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(table)
+        sideways.install(in: view)
 
         placeholder.font = Fonts.ui(.sans, 15)
         placeholder.textColor = Palette.secondary
@@ -88,6 +90,16 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
             }
         })
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: name, image: UIImage(systemName: "chevron.down"), menu: menu)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        sideways.yield(to: navigationController)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        sideways.fit(enabled: true)
     }
 
     // MARK: Loading
@@ -124,6 +136,7 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
         table.refreshControl?.endRefreshing()
         let first = changes == nil
         changes = c
+        sideways.measure(c.files)
         failure = nil
         navigationItem.subtitle = c.base.map { "vs \($0)" }
         viewed = Set(UserDefaults.standard.stringArray(forKey: viewedKey) ?? [])
@@ -151,6 +164,7 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
             placeholder.isHidden = true
         }
         sections = files.indices.map(rows)
+        sideways.fit(enabled: true)
         table.reloadData()
     }
 
@@ -226,6 +240,7 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
         case let .line(l):
             let cell = tableView.dequeueReusableCell(withIdentifier: "line", for: indexPath) as! PullRequestDiffLineCell
             cell.configure(files[indexPath.section].lines[l])
+            cell.shift = sideways.offset
             return cell
         case let .note(text):
             let cell = tableView.dequeueReusableCell(withIdentifier: "note", for: indexPath)
