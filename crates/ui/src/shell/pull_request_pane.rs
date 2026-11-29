@@ -5,6 +5,25 @@ use super::*;
 use crate::pull_request_detail::PullRequestDetailPage;
 use crate::settings::PULL_REQUEST_PANE_DEFAULT;
 
+/// Re-render the Shell when what its tab shows of `page` (number, title,
+/// loading) changes. The page is its own view and repaints itself; waking the
+/// Shell on every page notify redrew the sidebar and the chat on every frame
+/// the page scrolled.
+pub(super) fn observe_pull_request_tab(
+    page: &Entity<PullRequestDetailPage>,
+    cx: &mut Context<Shell>,
+) -> Subscription {
+    let tab = |page: &PullRequestDetailPage| (page.identity(), page.is_loading());
+    let mut shown = tab(page.read(cx));
+    cx.observe(page, move |_, page, cx| {
+        let now = tab(page.read(cx));
+        if now != shown {
+            shown = now;
+            cx.notify();
+        }
+    })
+}
+
 /// Drag marker for the pull request pane's resize handle.
 pub(super) struct PullRequestPaneResize;
 
@@ -286,7 +305,7 @@ impl Shell {
                         cx,
                     )
                 });
-                let subscription = cx.observe(&page, |_, _, cx| cx.notify());
+                let subscription = observe_pull_request_tab(&page, cx);
                 let pane = &mut self.pull_request_pane;
                 pane.tabs.push(PullRequestTab {
                     url: url.clone(),

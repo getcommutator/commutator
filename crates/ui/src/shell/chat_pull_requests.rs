@@ -74,7 +74,7 @@ impl Shell {
                         cx,
                     )
                 });
-                let subscription = cx.observe(&page, |_, _, cx| cx.notify());
+                let subscription = super::pull_request_pane::observe_pull_request_tab(&page, cx);
                 self.chat_pull_requests.insert(
                     id,
                     ChatPullRequest {
