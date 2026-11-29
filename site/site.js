@@ -85,7 +85,7 @@ function dither(canvas, cell, color, value) {
 // phase, so no two look alike.
 function drawFields() {
   document.querySelectorAll('.dither').forEach((canvas, n) => {
-    dither(canvas, 3, '#465064', (x, y) => {
+    dither(canvas, 3, css('--field'), (x, y) => {
       const edge = Math.max(Math.abs(x - 0.5), Math.abs(y - 0.5)) * 2
       const wave = 0.5 + 0.5 * Math.sin(x * 6 + n * 1.7 + Math.sin(y * 5 + n) * 2.2)
       return edge * edge * (0.25 + 0.6 * wave)
@@ -111,9 +111,12 @@ function drawMark() {
   sc.fillText('Commutator', 0, size * 0.76)
   const alpha = sc.getImageData(0, 0, cols, rows).data
   mark.style.height = rows * cell + 'px'
-  dither(mark, cell, '#88c0d0', (x, y, i, j) => i < cols && j < rows && alpha[(j * cols + i) * 4 + 3] > 127 ? 0.97 - 0.6 * x : 0)
+  dither(mark, cell, css('--frost'), (x, y, i, j) => i < cols && j < rows && alpha[(j * cols + i) * 4 + 3] > 127 ? 0.97 - 0.6 * x : 0)
 }
 
+// The canvases take their colours from the theme's tokens, and are drawn again when the system theme flips.
+function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim() }
 function draw() { drawFields(); drawMark() }
 document.fonts ? document.fonts.ready.then(draw) : draw()
 addEventListener('resize', draw)
+matchMedia('(prefers-color-scheme: light)').addEventListener('change', draw)

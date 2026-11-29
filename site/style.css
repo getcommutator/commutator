@@ -1,20 +1,60 @@
-/* Nord, the app's own theme: polar night ground, snow storm text. The page is nearly monochrome: frost is kept for
-   the name in the footer, and the agents' statuses inside the mocks carry Nord's aurora. Geist, as Zeron. Dark only. */
+/* Nord, the app's own theme: polar night ground, snow storm text; in a light system theme the two swap. The page is
+   nearly monochrome: frost is kept for the name in the footer, and the agents' statuses inside the mocks carry Nord's
+   aurora (darkened on the light ground so it still reads). Geist, as Zeron. site.js reads --field and --frost for the
+   dithered canvases and redraws them when the theme flips. */
 :root {
+  color-scheme: dark;
   --bg: #242933;
   --card: #2e3440;
   --raise: #3b4252;
+  --raise-hi: #434c5e;
   --sunk: #242933;
+  --pane: #20242d;
+  --note: #353c4a;
   --ink: #eceff4;
+  --ink-hi: #d8dee9;
+  --on-ink: #2e3440;
   --dim: #a9b3c5;
   --faint: #7b869c;
   --line: #434c5e;
   --line-soft: #363d4b;
+  --line-hi: #4c566a;
   --blocked: #ebcb8b;
   --working: #88c0d0;
   --done: #a3be8c;
+  --red: #bf616a;
+  --shadow: rgb(0 0 0 / .3);
+  --field: #465064;
+  --frost: #88c0d0;
   --sans: "Geist", system-ui, -apple-system, sans-serif;
   --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #eceff4;
+    --card: #f6f8fb;
+    --raise: #e5e9f0;
+    --raise-hi: #d8dee9;
+    --sunk: #ffffff;
+    --pane: #f2f4f8;
+    --note: #ffffff;
+    --ink: #2e3440;
+    --ink-hi: #3b4252;
+    --on-ink: #eceff4;
+    --dim: #4c566a;
+    --faint: #7b869c;
+    --line: #d3d9e3;
+    --line-soft: #e2e7ee;
+    --line-hi: #c3cbd8;
+    --blocked: #b5832a;
+    --working: #4f81a8;
+    --done: #5f8a45;
+    --red: #bf616a;
+    --shadow: rgb(46 52 64 / .12);
+    --field: #d3d9e3;
+    --frost: #5e81ac;
+  }
 }
 
 * { box-sizing: border-box; margin: 0; }
@@ -36,7 +76,7 @@ h1, h2, h3 { font-weight: 500; text-wrap: balance; }
 /* ── nav: stays on top, the page scrolls under it ── */
 nav {
   position: sticky; top: 0; z-index: 50; border-bottom: 1px solid var(--line-soft);
-  background: rgb(36 41 51 / .82); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  background: color-mix(in srgb, var(--bg) 82%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
 }
 .nav-inner { position: relative; display: flex; align-items: center; gap: 24px; height: 64px; }
 .logo { display: flex; align-items: center; gap: 10px; font-size: 19px; font-weight: 500; letter-spacing: -0.03em; }
@@ -52,12 +92,12 @@ nav .links { margin-left: auto; display: flex; align-items: center; gap: 16px; }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; padding: 0 16px;
   font-size: 14px; font-weight: 500; white-space: nowrap;
-  background: var(--ink); color: #2e3440; border: 1px solid var(--ink); border-radius: 8px; cursor: pointer;
+  background: var(--ink); color: var(--on-ink); border: 1px solid var(--ink); border-radius: 8px; cursor: pointer;
   transition: background .15s, border-color .15s;
 }
-.btn:hover { background: #d8dee9; border-color: #d8dee9; }
+.btn:hover { background: var(--ink-hi); border-color: var(--ink-hi); }
 .btn.ghost { background: var(--raise); color: var(--ink); border-color: var(--line); }
-.btn.ghost:hover { background: #434c5e; border-color: #4c566a; }
+.btn.ghost:hover { background: var(--raise-hi); border-color: var(--line-hi); }
 .btn.small { height: 34px; padding: 0 13px; font-size: 13px; }
 .btn[data-download-os]::before {
   content: ""; width: 16px; height: 16px; background: currentColor;
@@ -91,8 +131,9 @@ nav .links { margin-left: auto; display: flex; align-items: center; gap: 16px; }
 .feature .dither { -webkit-mask: linear-gradient(#000 55%, transparent 96%); mask: linear-gradient(#000 55%, transparent 96%); }
 .keys-note .dither { -webkit-mask: linear-gradient(#000 20%, transparent 62%); mask: linear-gradient(#000 20%, transparent 62%); }
 
-/* the capture carries its own rounded corners and shadow on a transparent ground, so it sits straight on the field */
+/* the hero capture stands alone on the page: it carries its own rounded corners and shadow on a transparent ground */
 .shot { padding-top: 72px; }
+.shot img { width: 100%; border-radius: 1% / 1.5%; box-shadow: 0 0 0 1px var(--line), 0 40px 100px -30px var(--shadow); }
 .frame { padding: clamp(16px, 4vw, 56px) clamp(12px, 4vw, 56px) 0; }
 .frame img { position: relative; width: 100%; }
 
@@ -107,7 +148,7 @@ nav .links { margin-left: auto; display: flex; align-items: center; gap: 16px; }
 
 .mock {
   position: relative; width: min(100%, 420px); background: var(--sunk); border: 1px solid var(--line); border-radius: 12px;
-  box-shadow: 0 24px 48px rgb(0 0 0 / .3); font-size: 13px; line-height: 18px; color: var(--ink);
+  box-shadow: 0 24px 48px var(--shadow); font-size: 13px; line-height: 18px; color: var(--ink);
 }
 .m-row { display: flex; align-items: center; gap: 10px; padding: 9px 14px; white-space: nowrap; }
 .m-row + .m-row { border-top: 1px solid var(--line-soft); }
@@ -116,7 +157,7 @@ nav .links { margin-left: auto; display: flex; align-items: center; gap: 16px; }
 .m-row em { margin-left: auto; font: normal 11px/18px var(--mono); color: var(--faint); }
 .m-row em.warn { color: var(--blocked); }
 .m-row u { text-decoration: none; color: var(--done); }
-.m-row s { text-decoration: none; color: #bf616a; }
+.m-row s { text-decoration: none; color: var(--red); }
 .m-row.sub { padding-left: 30px; }
 .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
 .dot.blocked { background: var(--blocked); }
@@ -124,7 +165,7 @@ nav .links { margin-left: auto; display: flex; align-items: center; gap: 16px; }
 .dot.done { background: var(--done); }
 .mock.agents { width: min(100%, 470px); }
 
-.mock.note { width: min(100%, 340px); padding: 14px; border-radius: 16px; background: #353c4a; }
+.mock.note { width: min(100%, 340px); padding: 14px; border-radius: 16px; background: var(--note); }
 .note-head { display: flex; align-items: center; gap: 9px; }
 .note-head img { width: 22px; height: 22px; border-radius: 6px; }
 .note-head b { font-weight: 500; }
@@ -132,17 +173,17 @@ nav .links { margin-left: auto; display: flex; align-items: center; gap: 16px; }
 .mock.note p { margin-top: 8px; color: var(--dim); }
 .mock.note code { font: 12px var(--mono); color: var(--ink); }
 .m-acts { margin-top: 14px; display: flex; justify-content: flex-end; gap: 8px; }
-.m-btn { padding: 5px 12px; border-radius: 8px; background: #434c5e; font-size: 12.5px; font-weight: 500; }
-.m-btn.hi { background: var(--ink); color: #2e3440; }
+.m-btn { padding: 5px 12px; border-radius: 8px; background: var(--raise-hi); font-size: 12.5px; font-weight: 500; }
+.m-btn.hi { background: var(--ink); color: var(--on-ink); }
 
 /* three panes of a tab; the dragged one's chip hangs over the half it would split */
 .mock.panes { width: min(100%, 480px); height: 220px; padding: 6px; display: grid; grid-template-columns: 1.2fr 1fr; grid-template-rows: 1fr 1fr; gap: 6px; }
-.pn { position: relative; border: 1px solid var(--line-soft); border-radius: 7px; background: #20242d; padding: 8px 10px; font: 11px/14px var(--mono); color: var(--faint); }
+.pn { position: relative; border: 1px solid var(--line-soft); border-radius: 7px; background: var(--pane); padding: 8px 10px; font: 11px/14px var(--mono); color: var(--faint); }
 .pn.tall { grid-row: span 2; border-color: var(--line); }
-.drop { position: absolute; inset: 3px 3px 3px 50%; border: 1px dashed var(--working); border-radius: 5px; background: rgb(136 192 208 / .1); }
+.drop { position: absolute; inset: 3px 3px 3px 50%; border: 1px dashed var(--working); border-radius: 5px; background: color-mix(in srgb, var(--working) 10%, transparent); }
 .drag {
-  position: absolute; right: 46px; top: 46px; padding: 5px 11px; border: 1px solid #4c566a; border-radius: 7px; background: var(--raise);
-  font: 11px/14px var(--mono); color: var(--ink); transform: rotate(-3deg); box-shadow: 0 10px 24px rgb(0 0 0 / .35);
+  position: absolute; right: 46px; top: 46px; padding: 5px 11px; border: 1px solid var(--line-hi); border-radius: 7px; background: var(--raise);
+  font: 11px/14px var(--mono); color: var(--ink); transform: rotate(-3deg); box-shadow: 0 10px 24px var(--shadow);
 }
 
 .mock.term { width: auto; margin: 0; padding: 14px 18px; font: 12px/19px var(--mono); color: var(--dim); overflow: hidden; }
@@ -261,7 +302,7 @@ footer { padding-top: 180px; overflow: hidden; }
   .hero .w { animation: rise-blur 1s cubic-bezier(.2, .7, .2, 1) calc(var(--i) * 70ms) backwards; }
   .hero .ans .w { animation-delay: calc(280ms + var(--i) * 70ms); }
   .hero .head-side { animation: rise-blur 1s cubic-bezier(.2, .7, .2, 1) .55s backwards; }
-  .shot .frame { animation: stage-in 1.3s cubic-bezier(.2, .7, .2, 1) .7s backwards; }
+  .shot img { animation: stage-in 1.3s cubic-bezier(.2, .7, .2, 1) .7s backwards; }
 
   .m-row em.run {
     color: transparent;
@@ -297,7 +338,7 @@ footer { padding-top: 180px; overflow: hidden; }
 .also li::before { content: "+"; margin-right: 8px; color: var(--faint); font-family: var(--mono); }
 .soon { margin-left: 8px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; font: 11px/16px var(--mono); color: var(--blocked); vertical-align: 2px; white-space: nowrap; }
 .feature code, .dl-lead code { font: 12.5px var(--mono); color: var(--ink); }
-.term s { text-decoration: none; color: #bf616a; }
+.term s { text-decoration: none; color: var(--red); }
 .term .comment { display: inline-block; margin-top: 8px; padding: 4px 10px; border-radius: 8px; background: var(--raise); color: var(--ink); font-family: var(--sans); }
 .mock.browser { width: min(100%, 420px); overflow: hidden; }
 .b-bar { display: flex; align-items: center; gap: 6px; padding: 9px 12px; border-bottom: 1px solid var(--line-soft); }
@@ -307,5 +348,5 @@ footer { padding-top: 180px; overflow: hidden; }
 .b-block { height: 44px; border-radius: 8px; background: var(--raise); }
 .b-block.short { width: 60%; height: 26px; }
 .b-ring { position: absolute; left: 10px; top: 10px; width: 62%; height: 62px; border: 2px dashed var(--blocked); border-radius: 12px; }
-.b-note { position: absolute; right: 16px; bottom: 14px; padding: 4px 10px; border-radius: 8px; background: var(--ink); color: #2e3440; font-size: 12px; }
+.b-note { position: absolute; right: 16px; bottom: 14px; padding: 4px 10px; border-radius: 8px; background: var(--ink); color: var(--on-ink); font-size: 12px; }
 @media (max-width: 980px) { .w6 { grid-column: span 12; } }
