@@ -73,6 +73,9 @@ pub struct ComposerDefaults {
     pub no_project: bool,
     /// Starred models (the picker's favorites rail), in starring order.
     pub favorites: Vec<FavoriteModel>,
+    /// Last access mode picked; `None` = never picked (full access, as
+    /// before modes). Clamped per harness by `AccessMode::honored_by`.
+    pub access: Option<commutator_proto::AccessMode>,
 }
 
 impl ComposerDefaults {

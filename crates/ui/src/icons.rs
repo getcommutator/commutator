@@ -267,6 +267,12 @@ icon_assets![
     (LUCIDE_TRIANGLE_ALERT, "lucide-triangle-alert"),
     (LUCIDE_CHEVRON_RIGHT, "lucide-chevron-right"),
     (LUCIDE_PEN_LINE, "lucide-pen-line"),
+    // Composer access modes + plan mode.
+    (LUCIDE_HAND, "lucide-hand"),
+    (LUCIDE_WAND_SPARKLES, "lucide-wand-sparkles"),
+    (LUCIDE_SHIELD_CHECK, "lucide-shield-check"),
+    (LUCIDE_LOCK_OPEN, "lucide-lock-open"),
+    (LUCIDE_SEND, "lucide-send"),
     (LUCIDE_EYE_OFF, "lucide-eye-off"),
     (LUCIDE_CALENDAR_ARROW_DOWN, "lucide-calendar-arrow-down"),
     (LUCIDE_CALENDAR_ARROW_UP, "lucide-calendar-arrow-up"),
