@@ -8,6 +8,7 @@ mod review_threads;
 #[path = "source_control_gitlab.rs"]
 pub mod gitlab;
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -369,6 +370,8 @@ pub struct GitHubCli {
     store: Option<crate::change_request_store::ChangeRequestStore>,
     /// The active `gh` account and when it was read, keying the store.
     account: Arc<tokio::sync::Mutex<Option<(Instant, Option<String>)>>>,
+    /// A fork's PRs live in its parent repository; cache parent lookups here.
+    parent_repositories: Arc<tokio::sync::Mutex<HashMap<String, Option<String>>>>,
 }
 
 impl GitHubCli {
@@ -604,6 +607,8 @@ impl GitHubCli {
         }
         let said = String::from_utf8_lossy(&output.stderr);
         let line = said.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+        // gh marks a failure with `X ` (its ✗ when stderr is not a terminal).
+        let line = line.strip_prefix("X ").or(line.strip_prefix("✗ ")).unwrap_or(line);
         match classify_github_failure(&output.stderr) {
             ChangeRequestError::CommandFailed if !line.is_empty() => {
                 Err(ActError::Refused(line.chars().take(300).collect()))
@@ -987,6 +992,7 @@ impl GitHubCli {
             pr_cache: Default::default(),
             store: None,
             account: Default::default(),
+            parent_repositories: Default::default(),
         }
     }
 
@@ -1248,21 +1254,26 @@ impl GitHubCli {
         &self,
         source: &CheckoutSourceContext,
         selector: &str,
+        repository: Option<&str>,
     ) -> Result<Vec<GhPullRequest>, ChangeRequestError> {
+        let mut args = vec![
+            "pr".into(),
+            "list".into(),
+            "--head".into(),
+            selector.into(),
+            "--state".into(),
+            "all".into(),
+            "--limit".into(),
+            GITHUB_RESULT_LIMIT.into(),
+            "--json".into(),
+            GITHUB_JSON_FIELDS.into(),
+        ];
+        if let Some(repository) = repository {
+            args.extend(["--repo".into(), repository.into()]);
+        }
         let request = ProcessRequest {
             program: "gh".into(),
-            args: vec![
-                "pr".into(),
-                "list".into(),
-                "--head".into(),
-                selector.into(),
-                "--state".into(),
-                "all".into(),
-                "--limit".into(),
-                GITHUB_RESULT_LIMIT.into(),
-                "--json".into(),
-                GITHUB_JSON_FIELDS.into(),
-            ],
+            args,
             stdin: None,
             cwd: Some(source.checkout_root.clone()),
             env: vec![("GH_PROMPT_DISABLED".into(), "1".into())],
@@ -1277,6 +1288,61 @@ impl GitHubCli {
             return Err(ChangeRequestError::Decode);
         }
         serde_json::from_slice(&output.stdout).map_err(|_| ChangeRequestError::Decode)
+    }
+
+    /// The PR for a fork branch is listed by the base repository, while
+    /// `gh pr list` in the checkout defaults to the fork itself.
+    async fn parent_repository(&self, source: &CheckoutSourceContext) -> Option<String> {
+        let (owner, name) = (
+            source.branch.owner.as_deref()?,
+            source.branch.repository.as_deref()?,
+        );
+        let repository = format!("{owner}/{name}");
+        let cache_key = format!(
+            "{}:{repository}",
+            source.branch.host.as_deref().unwrap_or_default()
+        );
+        if let Some(parent) = self
+            .parent_repositories
+            .lock()
+            .await
+            .get(&cache_key)
+            .cloned()
+        {
+            return parent;
+        }
+        let parent = self
+            .runner
+            .run(ProcessRequest {
+                program: "gh".into(),
+                args: vec![
+                    "repo".into(),
+                    "view".into(),
+                    repository.clone(),
+                    "--json".into(),
+                    "parent".into(),
+                    "--jq".into(),
+                    ".parent.nameWithOwner".into(),
+                ],
+                stdin: None,
+                cwd: Some(source.checkout_root.clone()),
+                env: vec![("GH_PROMPT_DISABLED".into(), "1".into())],
+                timeout: GITHUB_TIMEOUT,
+                output_limit: GITHUB_OUTPUT_LIMIT,
+            })
+            .await
+            .ok()
+            .filter(|output| output.success && !output.stdout_truncated)
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .map(|parent| parent.trim().to_owned())
+            .filter(|parent| {
+                valid_pr_repository(parent) && !parent.eq_ignore_ascii_case(&repository)
+            });
+        self.parent_repositories
+            .lock()
+            .await
+            .insert(cache_key, parent.clone());
+        parent
     }
 
     /// Where an open pull request's review and checks stand (`gh pr view
@@ -1388,7 +1454,14 @@ impl ChangeRequestProvider for GitHubCli {
         }
 
         for selector in &source.branch.head_selectors {
-            let candidates = self.list_for_selector(source, selector).await?;
+            let mut candidates = self.list_for_selector(source, selector, None).await?;
+            if candidates.is_empty()
+                && let Some(parent) = self.parent_repository(source).await
+            {
+                candidates = self
+                    .list_for_selector(source, selector, Some(&parent))
+                    .await?;
+            }
             if candidates.is_empty() {
                 continue;
             }
@@ -2613,7 +2686,7 @@ mod tests {
         github.act(PR, &merge).await.unwrap();
         assert_eq!(runner.requests()[0].args, ["pr", "merge", PR, "--squash", "--auto"]);
         match github.act(PR, &ChangeRequestAction::Approve).await {
-            Err(ActError::Refused(why)) => assert!(why.contains("not mergeable"), "{why}"),
+            Err(ActError::Refused(why)) => assert!(why.starts_with("Pull request"), "{why}"),
             other => panic!("{other:?}"),
         }
         assert_eq!(runner.requests()[1].args, ["pr", "review", PR, "--approve"]);
