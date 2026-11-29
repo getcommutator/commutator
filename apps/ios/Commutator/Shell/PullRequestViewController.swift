@@ -6,7 +6,7 @@ import UIKit
 /// desktop's tabs, Overview, Timeline, Code and Checks. Read from the device that listed it;
 /// the patch loads the first time Code opens: a section per file under its sticky header (with
 /// t3code's Viewed box), the lines unwrapped and clipped at the edge, as t3code's.
-// ponytail: no review comments on diff lines yet; the conversation's Comment only.
+// ponytail: a line comment posts at once; no pending review to batch them.
 final class PullRequestViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private enum Tab: Int, CaseIterable {
         case overview, timeline, code, checks
@@ -454,6 +454,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     private func selectable(_ row: Row) -> Bool {
         switch row {
         case .compose, .diffRetry: true
+        case let .diffLine(f, l): lineComments && diff?[f].lines[l].kind != .hunk
         case let .check(check): !check.url.isEmpty
         default: false
         }
@@ -468,6 +469,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         guard indexPath.section > 0 else { return }
         switch row(indexPath) {
         case .compose: compose()
+        case let .diffLine(f, l): composeLine(file: f, line: l)
         case .diffRetry:
             diffError = nil
             loadDiff(refresh: true)
@@ -621,6 +623,39 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         present(alert, animated: true)
     }
 
+    /// GitHub takes comments on a diff's lines; GitLab's aren't wired.
+    private var lineComments: Bool { detail?.actions.comment == true && item.provider != "gitlab" }
+
+    /// A review comment on one line, as t3code's: the file and the line over the text.
+    private func composeLine(file f: Int, line l: Int) {
+        guard let client = app.client, let d = detail, let file = diff?[f] else { return }
+        let line = file.lines[l]
+        guard let number = line.newLine ?? line.oldLine else { return }
+        let device = item.deviceId, url = item.url, head = d.headRefOid, path = file.path
+        let quote = NSMutableAttributedString(string: path + "\n", attributes: [.font: Fonts.ui(.mono, TypeScale.size(12.5)), .foregroundColor: Palette.secondary])
+        quote.append(NSAttributedString(string: line.text, attributes: [.font: Fonts.ui(.mono, TypeScale.size(14)), .foregroundColor: Palette.text]))
+        let composer = PullRequestCommentController(title: "Review comment", subtitle: "\(title ?? "") · Line \(number)", quote: quote) { [weak self] body in
+            do {
+                try await client.commentOnPullRequestLine(deviceId: device, url: url, headRefOid: head, path: path, line: line, body: body)
+                self?.load(refresh: true)
+                return nil
+            } catch {
+                return Self.message(error)
+            }
+        }
+        present(sheet(composer), animated: true)
+    }
+
+    private func sheet(_ root: UIViewController) -> UINavigationController {
+        let nav = UINavigationController(rootViewController: root)
+        nav.navigationBar.tintColor = Palette.text
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        }
+        return nav
+    }
+
     private func compose() {
         guard let client = app.client else { return }
         let device = item.deviceId, url = item.url
@@ -633,13 +668,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
                 return Self.message(error)
             }
         }
-        let nav = UINavigationController(rootViewController: composer)
-        nav.navigationBar.tintColor = Palette.text
-        if let sheet = nav.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
-            sheet.prefersGrabberVisible = true
-        }
-        present(nav, animated: true)
+        present(sheet(composer), animated: true)
     }
 
     // MARK: Shared bits
@@ -1069,6 +1098,8 @@ final class PullRequestFileHeaderView: UITableViewHeaderFooterView {
 /// line's old one), then the text unwrapped in the core's syntax colours and clipped at the
 /// edge; tinted by what happened to it; a hunk header across.
 final class PullRequestDiffLineCell: UITableViewCell {
+    /// t3code's gutter mark: the line's git colour, solid, at the edge.
+    private let bar = UIView()
     private let number = UILabel()
     private let clip = UIView()
     private let text = UILabel()
@@ -1088,7 +1119,7 @@ final class PullRequestDiffLineCell: UITableViewCell {
         clip.clipsToBounds = true
         text.font = Self.font
         text.lineBreakMode = .byClipping
-        for v in [number, clip] as [UIView] {
+        for v in [bar, number, clip] as [UIView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             contentView.addSubview(v)
         }
@@ -1099,6 +1130,10 @@ final class PullRequestDiffLineCell: UITableViewCell {
         text.setContentCompressionResistancePriority(.defaultHigh, for: .vertical)
         NSLayoutConstraint.activate([
             numberWidth,
+            bar.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            bar.topAnchor.constraint(equalTo: contentView.topAnchor),
+            bar.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            bar.widthAnchor.constraint(equalToConstant: 3),
             number.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 6),
             clip.leadingAnchor.constraint(equalTo: number.trailingAnchor, constant: 10),
             clip.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
@@ -1125,6 +1160,11 @@ final class PullRequestDiffLineCell: UITableViewCell {
             body.addAttribute(.foregroundColor, value: Palette.color(span.color), range: NSRange(location: Int(span.start), length: Int(span.end - span.start)))
         }
         text.attributedText = body
+        bar.backgroundColor = switch line.kind {
+        case .added: Palette.success
+        case .removed: Palette.danger
+        case .hunk, .context: .clear
+        }
         contentView.backgroundColor = switch line.kind {
         case .added: Palette.success.withAlphaComponent(0.13)
         case .removed: Palette.danger.withAlphaComponent(0.13)
@@ -1138,11 +1178,14 @@ final class PullRequestDiffLineCell: UITableViewCell {
 private final class PullRequestCommentController: UIViewController {
     private let send: (String) async -> String?
     private let input = UITextView()
+    private let quote: NSAttributedString?
 
-    init(send: @escaping (String) async -> String?) {
+    init(title: String = "Comment", subtitle: String? = nil, quote: NSAttributedString? = nil, send: @escaping (String) async -> String?) {
         self.send = send
+        self.quote = quote
         super.init(nibName: nil, bundle: nil)
-        title = "Comment"
+        self.title = title
+        navigationItem.subtitle = subtitle
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -1154,10 +1197,33 @@ private final class PullRequestCommentController: UIViewController {
         input.textColor = Palette.text
         input.backgroundColor = .clear
         input.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-        input.frame = view.bounds
-        input.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         input.keyboardDismissMode = .interactive
-        view.addSubview(input)
+        // What the comment is on: the file and its line, in a box over the text.
+        let box = UIView()
+        box.backgroundColor = Palette.codeBackground
+        box.layer.cornerRadius = 14
+        box.isHidden = quote == nil
+        let label = UILabel()
+        label.attributedText = quote
+        label.numberOfLines = 4
+        label.lineBreakMode = .byTruncatingTail
+        for (v, parent) in [(box, view!), (label, box), (input, view!)] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            parent.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            box.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
+            box.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
+            box.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: quote == nil ? 0 : 8),
+            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 14),
+            label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -14),
+            label.topAnchor.constraint(equalTo: box.topAnchor, constant: 12),
+            label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -12),
+            input.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            input.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            input.topAnchor.constraint(equalTo: quote == nil ? view.safeAreaLayoutGuide.topAnchor : box.bottomAnchor, constant: 4),
+            input.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+        ])
         navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
         setSending(false)
         input.becomeFirstResponder()

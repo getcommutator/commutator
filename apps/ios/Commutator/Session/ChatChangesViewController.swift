@@ -9,8 +9,8 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
     private let app: AppModel
     private let chatId: String
     private let table = UITableView(frame: .zero, style: .plain)
-    private let scope = UISegmentedControl(items: ["Uncommitted", "Branch changes", "Latest turn"])
-    private static let scopes: [ChatChangesScope] = [.uncommitted, .branch, .latestTurn]
+    private static let scopes: [(ChatChangesScope, String)] = [(.uncommitted, "Uncommitted"), (.branch, "Branch changes"), (.latestTurn, "Latest turn")]
+    private var picked = ChatChangesScope.uncommitted
     private let placeholder = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
 
@@ -34,26 +34,14 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
     required init?(coder: NSCoder) { fatalError() }
 
     private var files: [PullRequestDiffFile] { changes?.files ?? [] }
-    private var picked: ChatChangesScope { Self.scopes[scope.selectedSegmentIndex] }
     private var viewedKey: String { "chatViewed:\(chatId):\(picked)" }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Palette.background
         navigationItem.largeTitleDisplayMode = .never
-        scope.selectedSegmentIndex = 0
-        scope.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            self.changes = nil
-            self.load()
-        }, for: .valueChanged)
         title = "Changes"
-        // Under the bar, as the table's header: three scopes don't fit beside Back.
-        let bar = UIView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 48))
-        scope.frame = bar.bounds.insetBy(dx: 16, dy: 8)
-        scope.autoresizingMask = [.flexibleWidth]
-        bar.addSubview(scope)
-        table.tableHeaderView = bar
+        updateScopeButton()
 
         table.backgroundColor = .clear
         table.separatorStyle = .none
@@ -85,6 +73,21 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
             spinner.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
         ])
         load()
+    }
+
+    /// The scope, a pull-down in the bar (the desktop's scope menu): three segments don't fit.
+    private func updateScopeButton() {
+        let name = Self.scopes.first { $0.0 == picked }?.1 ?? ""
+        let menu = UIMenu(children: Self.scopes.map { scope, label in
+            UIAction(title: label, state: scope == picked ? .on : .off) { [weak self] _ in
+                guard let self, self.picked != scope else { return }
+                self.picked = scope
+                self.changes = nil
+                self.updateScopeButton()
+                self.load()
+            }
+        })
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: name, image: UIImage(systemName: "chevron.down"), menu: menu)
     }
 
     // MARK: Loading

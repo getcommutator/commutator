@@ -1,6 +1,9 @@
 package dev.freethinkel.commutator.android.ui
 
 import android.content.Context
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.material3.Checkbox
 import android.graphics.BitmapFactory
@@ -143,6 +146,9 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
     var acting by remember { mutableStateOf<String?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var comment by rememberSaveable { mutableStateOf("") }
+    // A review comment on one line of the patch, in a sheet (t3code's).
+    var lineComment by remember { mutableStateOf<Pair<PullRequestDiffFile, PullRequestDiffLine>?>(null) }
+    var lineText by remember(lineComment) { mutableStateOf("") }
 
     suspend fun load(refresh: Boolean) {
         val c = client ?: return
@@ -187,6 +193,29 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
     LaunchedEffect(tab, detail?.headRefOid) {
         val d = detail ?: return@LaunchedEffect
         if (tab == PrTab.CODE && diffFor != d.headRefOid) loadDiff(d, false)
+    }
+
+    lineComment?.let { (file, line) ->
+        val d = detail
+        ModalBottomSheet(onDismissRequest = { lineComment = null }) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
+                Text("Review comment", style = MaterialTheme.typography.titleLarge)
+                Text("Line ${line.newLine ?: line.oldLine}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(12.dp))
+                Surface(shape = RoundedCornerShape(16.dp), color = cardColor(), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(file.path, style = MaterialTheme.typography.labelMedium.copy(fontFamily = IoskeleyMono), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(line.text, style = TextStyle(fontFamily = IoskeleyMono, fontSize = 14.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                CommentComposer(lineText, { lineText = it }, enabled = acting == null && d != null) {
+                    val body = lineText.trim()
+                    val head = d?.headRefOid ?: return@CommentComposer
+                    lineComment = null
+                    act("Commenting…") { it.commentOnPullRequestLine(deviceId, url, head, file.path, line, body) }
+                }
+            }
+        }
     }
 
     var confirmClose by remember { mutableStateOf(false) }
@@ -339,7 +368,13 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
                         }
                     }
                 }
-                PrTab.CODE -> code(diff, layout, diffError, codeStyle, charWidth, viewed, ::toggleViewed, onRetry = { scope.launch { loadDiff(d, true) } }, onOpenWeb = { openUrl(context, d.url) })
+                PrTab.CODE -> code(
+                    diff, layout, diffError, codeStyle, charWidth, viewed, ::toggleViewed,
+                    onRetry = { scope.launch { loadDiff(d, true) } },
+                    onOpenWeb = { openUrl(context, d.url) },
+                    // GitHub takes comments on a diff's lines; GitLab's aren't wired.
+                    onLine = if (d.actions.comment && d.provider != "gitlab") ({ file, line -> lineComment = file to line }) else null,
+                )
                 PrTab.CHECKS -> checks(d.checks, onOpen = { openUrl(context, it) })
             }
         }
@@ -748,6 +783,8 @@ private fun LazyListScope.code(
     onViewed: (String) -> Unit,
     onRetry: () -> Unit,
     onOpenWeb: () -> Unit,
+    /** A tapped line, for a review comment; null where lines take none. */
+    onLine: ((PullRequestDiffFile, PullRequestDiffLine) -> Unit)? = null,
 ) {
     when {
         failure != null && diff == null -> item("diff-error") {
@@ -760,7 +797,7 @@ private fun LazyListScope.code(
             Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
         }
         diff.isEmpty() -> item("diff-empty") { EmptyTab("No changes.") }
-        else -> for (file in diff) diffFile(file, layout, style, charWidth, file.path in viewed, { onViewed(file.path) }, onOpenWeb)
+        else -> for (file in diff) diffFile(file, layout, style, charWidth, file.path in viewed, { onViewed(file.path) }, onOpenWeb, onLine)
     }
 }
 
@@ -778,6 +815,7 @@ private fun LazyListScope.diffFile(
     viewed: Boolean,
     onViewed: () -> Unit,
     onOpenWeb: () -> Unit,
+    onLine: ((PullRequestDiffFile, PullRequestDiffLine) -> Unit)?,
 ) {
     val key = file.path
     stickyHeader("diff-h-$key") {
@@ -813,7 +851,10 @@ private fun LazyListScope.diffFile(
         }
     }
     if (collapsedFiles[key] == true) return
-    items(file.lines.size, key = { "diff-$key-$it" }) { i -> DiffLineRow(file.lines[i], layout, style, charWidth) }
+    items(file.lines.size, key = { "diff-$key-$it" }) { i -> 
+        val line = file.lines[i]
+        DiffLineRow(line, layout, style, charWidth, onLine?.takeIf { line.kind != PullRequestDiffLineKind.HUNK }?.let { { it(file, line) } })
+    }
     item("diff-f-$key") {
         Column(
             Modifier
@@ -835,7 +876,7 @@ private fun LazyListScope.diffFile(
 }
 
 @Composable
-private fun DiffLineRow(line: PullRequestDiffLine, layout: DiffLayout, style: TextStyle, charWidth: Float) {
+private fun DiffLineRow(line: PullRequestDiffLine, layout: DiffLayout, style: TextStyle, charWidth: Float, onClick: (() -> Unit)?) {
     val scheme = MaterialTheme.colorScheme
     val (tint, marker, markerColor) = when (line.kind) {
         PullRequestDiffLineKind.ADDED -> Triple(successColor().copy(alpha = 0.12f), "+", successColor())
@@ -852,7 +893,10 @@ private fun DiffLineRow(line: PullRequestDiffLine, layout: DiffLayout, style: Te
             .padding(horizontal = 16.dp)
             .fillMaxWidth()
             .background(cardColor())
-            .background(tint),
+            .background(tint)
+            // t3code's gutter mark: the line's git colour, solid, at the edge.
+            .drawBehind { if (line.kind == PullRequestDiffLineKind.ADDED || line.kind == PullRequestDiffLineKind.REMOVED) drawRect(markerColor, size = Size(3.dp.toPx(), size.height)) }
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
     ) {
         // One column, as the desktop: the new side's number, a removed line's old one.
         Text((line.newLine ?: line.oldLine)?.toString() ?: "", style = style, color = muted, textAlign = TextAlign.End, maxLines = 1, modifier = Modifier.width(number))

@@ -368,6 +368,31 @@ impl CoreClient {
         on_runtime(async move { client.comment_on_pull_request(&device_id, &url, &body).await })
             .await
     }
+
+    /// A review comment on one line of `path` in the patch read at
+    /// `head_ref_oid`: a removed line on the old side, any other on the new.
+    pub async fn comment_on_pull_request_line(
+        &self,
+        device_id: String,
+        url: String,
+        head_ref_oid: String,
+        path: String,
+        line: PullRequestDiffLine,
+        body: String,
+    ) -> CoreResult<()> {
+        let (number, side) = match line.kind {
+            PullRequestDiffLineKind::Removed => (line.old_line, "LEFT"),
+            _ => (line.new_line, "RIGHT"),
+        };
+        let number = number.ok_or_else(|| CoreError::InvalidArgument { message: "That line can't take a comment.".into() })?;
+        let client = self.client.clone();
+        on_runtime(async move {
+            client
+                .comment_on_pull_request_line(&device_id, &url, &head_ref_oid, &path, number, side, &body)
+                .await
+        })
+        .await
+    }
 }
 
 fn action_params(action: PullRequestAction) -> serde_json::Value {

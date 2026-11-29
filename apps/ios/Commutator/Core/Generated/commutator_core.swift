@@ -1177,6 +1177,12 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func commentOnPullRequest(deviceId: String, url: String, body: String) async throws 
     
     /**
+     * A review comment on one line of `path` in the patch read at
+     * `head_ref_oid`: a removed line on the old side, any other on the new.
+     */
+    func commentOnPullRequestLine(deviceId: String, url: String, headRefOid: String, path: String, line: PullRequestDiffLine, body: String) async throws 
+    
+    /**
      * One pull request, asked of `device_id` (the list item's). `refresh`
      * reaches GitHub; otherwise the device's stored copy may answer.
      */
@@ -2204,6 +2210,26 @@ open func commentOnPullRequest(deviceId: String, url: String, body: String)async
             rustFutureFunc: {
                 uniffi_commutator_mobile_fn_method_coreclient_comment_on_pull_request(
                         self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(url),FfiConverterString.lower(body)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_void,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_void,
+            freeFunc: ffi_commutator_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * A review comment on one line of `path` in the patch read at
+     * `head_ref_oid`: a removed line on the old side, any other on the new.
+     */
+open func commentOnPullRequestLine(deviceId: String, url: String, headRefOid: String, path: String, line: PullRequestDiffLine, body: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_comment_on_pull_request_line(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(url),FfiConverterString.lower(headRefOid),FfiConverterString.lower(path),FfiConverterTypePullRequestDiffLine_lower(line),FfiConverterString.lower(body)
                 )
             },
             pollFunc: ffi_commutator_mobile_rust_future_poll_void,
@@ -22162,6 +22188,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_comment_on_pull_request() != 64046) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_comment_on_pull_request_line() != 54512) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_pull_request() != 47875) {

@@ -206,6 +206,27 @@ impl Client {
         .await
         .map(|_| ())
     }
+
+    /// `PostChangeRequestReviewComment`: a comment on one line of the diff
+    /// at `commit_id`, posted at once (GitHub; no pending review).
+    pub async fn comment_on_pull_request_line(
+        &self,
+        device_id: &str,
+        url: &str,
+        commit_id: &str,
+        path: &str,
+        line: u32,
+        side: &str,
+        body: &str,
+    ) -> Result<(), ClientError> {
+        self.change_request_call(
+            device_id,
+            methods::POST_CHANGE_REQUEST_REVIEW_COMMENT,
+            serde_json::json!({ "url": url, "commitId": commit_id, "path": path, "line": line, "side": side, "body": body }),
+        )
+        .await
+        .map(|_| ())
+    }
 }
 
 enum Target {
