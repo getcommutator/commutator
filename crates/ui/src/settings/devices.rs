@@ -788,8 +788,11 @@ impl Render for DevicesPage {
             block.child(engine_row)
         };
         // Add a server: pairs another machine with a one-time code — only
-        // with an account to pair it into.
-        let add_server_row = (signed_in && workspace_scope != Some(WorkspaceScope::Local)).then(
+        // with an account to pair it into. A local workspace offers it too:
+        // the server joins the account's workspace, not this one.
+        let local_scope = workspace_scope == Some(WorkspaceScope::Local);
+        let show_others = !local_scope || signed_in;
+        let add_server_row = signed_in.then(
             || {
                 let minting = self.pair_task.is_some();
                 widgets::card_row(&theme, others.is_empty())
@@ -838,7 +841,9 @@ impl Render for DevicesPage {
                 block = block.child(row);
                 first = false;
             }
-            if others.is_empty() {
+            if local_scope {
+                block
+            } else if others.is_empty() {
                 block.child(
                     widgets::card_row(&theme, first).child(
                         div()
@@ -862,8 +867,8 @@ impl Render for DevicesPage {
             .flex_col()
             .child(widgets::section_label(&theme, "This device").mt(px(28.0)))
             .child(local_block)
-            // A local-only workspace never has other devices to list.
-            .when(workspace_scope != Some(WorkspaceScope::Local), |el| {
+            // A local-only workspace lists no other devices, only Add a server.
+            .when(show_others, |el| {
                 el.child(widgets::section_label(&theme, "Other devices").mt(px(28.0)))
                     .child(others_block)
             });
