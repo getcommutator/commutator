@@ -149,8 +149,8 @@ enum Tab {
 }
 
 const TABS: [(Tab, &str); 4] = [
-    (Tab::Summary, "Summary"),
-    (Tab::Timeline, "Overview"),
+    (Tab::Summary, "Overview"),
+    (Tab::Timeline, "Timeline"),
     (Tab::Code, "Code"),
     (Tab::Checks, "Checks"),
 ];
