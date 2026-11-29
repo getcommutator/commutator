@@ -66,6 +66,8 @@ final class UsageViewController: UIViewController, UICollectionViewDelegate {
             c.secondaryText = item.subtitle
             c.secondaryTextProperties.font = Fonts.ui(.sans, 13)
             c.secondaryTextProperties.color = Palette.secondary
+            c.textProperties.numberOfLines = 1
+            c.secondaryTextProperties.numberOfLines = 1
             c.textToSecondaryTextVerticalPadding = 3
             if let fraction = item.fraction {
                 c.image = self.map { Self.gauge(harness: item.harness, fraction: fraction, pace: item.pace, traits: $0.traitCollection) }
@@ -85,11 +87,22 @@ final class UsageViewController: UIViewController, UICollectionViewDelegate {
             bg.backgroundColor = Palette.elevated
             cell.backgroundConfiguration = bg
         }
-        // Section ids are "account id\tname\tplan": the name left, the plan right.
+        // Section ids are "account id\tname\tplan\tactive": the name left (the
+        // active login's behind a check), the plan right.
         let header = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(elementKind: UICollectionView.elementKindSectionHeader) { [weak self] view, _, path in
             let parts = (self?.dataSource.snapshot().sectionIdentifiers[path.section] ?? "").components(separatedBy: "\t")
             var c = UIListContentConfiguration.groupedHeader()
             c.text = parts.count > 1 ? parts[1] : nil
+            c.textProperties.numberOfLines = 1
+            if parts.count > 3, parts[3] == "active" {
+                c.image = UIImage(systemName: "checkmark.circle.fill")
+                c.imageProperties.tintColor = Palette.accent
+                c.imageProperties.preferredSymbolConfiguration = .init(pointSize: 13, weight: .semibold)
+                c.imageToTextPadding = 6
+                view.accessibilityValue = "Active"
+            } else {
+                view.accessibilityValue = nil
+            }
             view.contentConfiguration = c
             let plan = UILabel()
             plan.text = parts.count > 2 ? parts[2] : nil
@@ -174,8 +187,7 @@ final class UsageViewController: UIViewController, UICollectionViewDelegate {
         // The active login first; with several, its header says so.
         for a in mine.filter(\.active) + mine.filter({ !$0.active }) {
             let name = a.email ?? a.displayName ?? (a.apiKey ? "API key" : HarnessNames.label(a.harness))
-            let right = [a.planLabel, mine.count > 1 && a.active ? "Active" : nil].compactMap { $0 }.joined(separator: " · ")
-            s.appendSections(["\(a.id)\t\(name)\t\(right)"])
+            s.appendSections(["\(a.id)\t\(name)\t\(a.planLabel ?? "")\t\(mine.count > 1 && a.active ? "active" : "")"])
             if let error = a.usageError, a.usage.isEmpty {
                 s.appendItems([Item(id: "\(a.id):error", harness: a.harness, title: error, subtitle: nil, fraction: nil, pace: nil)])
                 continue
