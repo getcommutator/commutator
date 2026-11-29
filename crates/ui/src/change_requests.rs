@@ -24,10 +24,20 @@ impl ChangeRequestBadgeTone {
     pub fn color(self, theme: &Theme) -> gpui::Hsla {
         match self {
             Self::Open => theme.success,
-            Self::Merged => theme.code_text,
+            Self::Merged => merged_color(theme),
             Self::Closed => theme.danger,
         }
     }
+}
+
+/// Merged requests use a stable violet identity instead of the configurable
+/// code/accent color, shared by chat badges and session details.
+pub(crate) fn merged_color(theme: &Theme) -> gpui::Hsla {
+    crate::theme::oklch(
+        if theme.appearance.is_dark() { 0.72 } else { 0.52 },
+        0.17,
+        300.0,
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,11 +46,17 @@ pub(crate) struct ChangeRequestBadgeModel {
     pub state_label: &'static str,
     pub title: SharedString,
     pub tone: ChangeRequestBadgeTone,
+    /// "PR #" or GitLab's "MR !".
+    pub prefix: &'static str,
 }
 
 impl ChangeRequestBadgeModel {
     pub fn from_summary(summary: &ChangeRequestSummary) -> Self {
-        Self::from_fields(summary.number, &summary.title, summary.state)
+        let mut model = Self::from_fields(summary.number, &summary.title, summary.state);
+        if summary.provider == "gitlab" {
+            model.prefix = "MR !";
+        }
+        model
     }
 
     fn from_fields(number: u64, title: &str, state: ChangeRequestState) -> Self {
@@ -54,6 +70,7 @@ impl ChangeRequestBadgeModel {
             state_label,
             title: title.replace(['\r', '\n'], " ").into(),
             tone,
+            prefix: "PR #",
         }
     }
 }
@@ -84,8 +101,8 @@ impl Render for ChangeRequestTooltip {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(self.model.tone.color(theme))
                     .child(SharedString::from(format!(
-                        "PR #{} · {}",
-                        self.model.number, self.model.state_label
+                        "{}{} · {}",
+                        self.model.prefix, self.model.number, self.model.state_label
                     ))),
             )
             .child(

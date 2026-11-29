@@ -217,6 +217,10 @@ pub mod methods {
     // AuthRpc mutations (feature-inventory §2 AuthRpc; IPC-only).
     pub const SIGN_IN: &str = "SignIn";
     pub const SIGN_OUT: &str = "SignOut";
+    /// Mint a one-time pair code for another of the account's machines to
+    /// sign in with, no browser (`{code, expiresIn, server}`): the desktop's
+    /// Add a server (the server's `POST /devices/pair`).
+    pub const MINT_PAIR_CODE: &str = "MintPairCode";
     // Repos / worktrees / folders (ControlRpc, relay-forwardable).
     pub const LIST_REPOS: &str = "ListRepos";
     pub const ADD_REPO: &str = "AddRepo";
@@ -473,6 +477,8 @@ pub fn local_only(method: &str) -> bool {
             | methods::REQUEST_MCP_CHANGE
             | methods::GET_MCP_REQUEST
             | methods::RESOLVE_MCP_REQUEST
+            // A pair code signs a new machine into this account.
+            | methods::MINT_PAIR_CODE
     )
 }
 

@@ -1620,6 +1620,30 @@ pub struct MenuScrollbarState {
     hide_wake_at: Option<Instant>,
 }
 
+/// Limits how often a scrolling virtual list asks its owning view to render
+/// ancillary UI such as the floating scrollbar. The list itself continues to
+/// process every scroll event; only the surrounding view render is paced.
+#[derive(Default)]
+pub struct ScrollRepaintThrottle {
+    last_repaint: Option<Instant>,
+}
+
+impl ScrollRepaintThrottle {
+    /// Repaint at most 30 times per second, immediately on the first scroll.
+    pub fn should_repaint(&mut self) -> bool {
+        let now = Instant::now();
+        if self
+            .last_repaint
+            .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(33))
+        {
+            self.last_repaint = Some(now);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 impl MenuScrollbarState {
     /// Record scroll activity from the live handle. Call once per render
     /// before [`Self::metrics`]/[`Self::render_rail`]; a changed offset marks
@@ -2105,6 +2129,111 @@ pub fn rail_for<V: 'static>(
                 move |this, event: &gpui::DragMoveEvent<MenuScrollbarDrag>, _, cx| {
                     let scroll = (access.scroll)(this);
                     if (access.bar)(this).drag_to(&scroll, event.event.position.y) {
+                        cx.notify();
+                    }
+                },
+            ))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    (access.bar)(this).end_press();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    (access.bar)(this).end_press();
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+    )
+}
+
+/// One rail over a virtualized [`gpui::ListState`] on a view that may host
+/// several: where its state lives and which list feeds it.
+pub struct ListRailAccess<V> {
+    pub bar: fn(&mut V) -> &mut MenuScrollbarState,
+    pub list: fn(&V) -> gpui::ListState,
+}
+
+impl<V> Clone for ListRailAccess<V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V> Copy for ListRailAccess<V> {}
+
+/// A list's rail geometry: the measured content from the list state's own
+/// scrollbar accessors (rows need not share a height), and the track's top.
+fn list_rail_geometry(list: &gpui::ListState) -> Option<(MenuScrollbarMetrics, Pixels)> {
+    let bounds = list.viewport_bounds();
+    let viewport = f32::from(bounds.size.height);
+    let max_scroll = f32::from(list.max_offset_for_scrollbar().y);
+    let offset = -f32::from(list.scroll_px_offset_for_scrollbar().y);
+    let metrics = MenuScrollbarMetrics::from_parts(viewport, viewport + max_scroll, offset)?;
+    Some((metrics, bounds.top()))
+}
+
+/// Move `list` to where a rail press or drag at `pointer_y` points.
+fn list_rail_seek(list: &gpui::ListState, bar: &MenuScrollbarState, pointer_y: Pixels) -> bool {
+    let Some((metrics, top)) = list_rail_geometry(list) else {
+        return false;
+    };
+    let Some(fraction) = bar.drag_target_in(&metrics, top, pointer_y) else {
+        return false;
+    };
+    list.set_offset_from_scrollbar(Point::new(px(0.0), px(-fraction * metrics.max_scroll)));
+    true
+}
+
+/// [`rail_for`] over a virtualized list (the file tree's treatment, shared):
+/// the host adds only its list-hover listener and a relative container.
+pub fn list_rail_for<V: 'static>(
+    host: &mut V,
+    access: ListRailAccess<V>,
+    id: &'static str,
+    theme: &Theme,
+    cx: &mut Context<V>,
+) -> Option<AnyElement> {
+    let list = (access.list)(host);
+    let (metrics, _) = list_rail_geometry(&list)?;
+    let bar = (access.bar)(host);
+    bar.note_scroll_offset(-f32::from(list.scroll_px_offset_for_scrollbar().y));
+    schedule_scrollbar_hide(bar, cx);
+    let strip = (access.bar)(host).render_rail(theme, metrics)?;
+    Some(
+        strip
+            .id(id)
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if (access.bar)(this).set_bar_hovered(*hovered) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    let list = (access.list)(this);
+                    let Some((metrics, top)) = list_rail_geometry(&list) else {
+                        return;
+                    };
+                    (access.bar)(this).begin_press_in(&metrics, top, event.position.y);
+                    if list_rail_seek(&list, (access.bar)(this), event.position.y) {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_drag(MenuScrollbarDrag, |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| MenuScrollbarDragGhost)
+            })
+            .on_drag_move(cx.listener(
+                move |this, event: &gpui::DragMoveEvent<MenuScrollbarDrag>, _, cx| {
+                    let list = (access.list)(this);
+                    if list_rail_seek(&list, (access.bar)(this), event.event.position.y) {
                         cx.notify();
                     }
                 },

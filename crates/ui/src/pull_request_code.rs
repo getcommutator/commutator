@@ -317,6 +317,32 @@ impl PullRequestDetailPage {
         }
     }
 
+    /// Tick or untick `file`'s Viewed; with shift, every file from the last
+    /// one ticked. Ticking folds the file, unticking opens it (t3code's).
+    fn set_viewed(&mut self, file: usize, viewed: bool, range: bool, cx: &mut Context<Self>) {
+        let Some(diff) = self.diff.clone() else {
+            return;
+        };
+        let files = match self.review.last_viewed.filter(|_| range) {
+            Some(anchor) => anchor.min(file)..=anchor.max(file),
+            None => file..=file,
+        };
+        let marks: Vec<(String, u64)> = files
+            .clone()
+            .filter_map(|f| Some((diff.files.get(f)?.0.clone(), *diff.hashes.get(f)?)))
+            .collect();
+        crate::pull_request_viewed::set(cx, &self.viewed_key(), &marks, viewed);
+        for f in files {
+            if viewed {
+                self.review.collapsed.insert(f);
+            } else {
+                self.review.collapsed.remove(&f);
+            }
+        }
+        self.review.last_viewed = Some(file);
+        self.rebuild_stream(cx);
+    }
+
     fn toggle_all_folds(&mut self, cx: &mut Context<Self>) {
         if self.review.collapsed.len() == self.review.ranges.len() {
             self.review.collapsed.clear();
@@ -354,11 +380,20 @@ impl PullRequestDetailPage {
         let text_width = self.code_text_width(&theme, window);
         let gutter = diff.gutter;
         let rows = &diff.rows;
-        let meta = |row: &CodeRow, theme: &Theme| match row.role {
-            RowRole::Hunk => Some(crate::changes::hunk_header_row(&row.text, theme)),
-            RowRole::Notice => Some(crate::changes::notice_row(row.text.to_string(), theme)),
-            RowRole::Line if row.kind == crate::changes::LineKind::Meta => Some(
-                crate::changes::readonly_diff_line(&diff_line(row), &[], theme, gutter),
+        // The last new-side line before a hunk, within its file.
+        let unchanged = |ix: usize| {
+            let previous = rows[..ix]
+                .iter()
+                .rev()
+                .take_while(|r| r.role != RowRole::File)
+                .find_map(|r| if r.role == RowRole::Line { r.new } else { None });
+            crate::changes::unchanged_before(&rows[ix].text, previous)
+        };
+        let meta = |ix: usize, theme: &Theme| match rows[ix].role {
+            RowRole::Hunk => Some(crate::changes::hunk_header_row(&rows[ix].text, unchanged(ix), theme)),
+            RowRole::Notice => Some(crate::changes::notice_row(rows[ix].text.to_string(), theme)),
+            RowRole::Line if rows[ix].kind == crate::changes::LineKind::Meta => Some(
+                crate::changes::readonly_diff_line(&diff_line(&rows[ix]), &[], theme, gutter),
             ),
             _ => None,
         };
@@ -366,10 +401,11 @@ impl PullRequestDetailPage {
             StreamRow::File(file) => self.file_header(file, false, &theme, cx),
             StreamRow::Row(ix) => {
                 let row = &rows[ix];
-                meta(row, &theme).unwrap_or_else(|| {
+                meta(ix, &theme).unwrap_or_else(|| {
                     crate::changes::readonly_scrolled_diff_line(
                         &diff_line(row),
                         &row.spans,
+                        &diff.emphasis[ix],
                         &theme,
                         gutter,
                         text_width,
@@ -380,7 +416,13 @@ impl PullRequestDetailPage {
             }
             StreamRow::Pair(file, pair) => {
                 let (left, right) = diff.pairs[file][pair];
-                let first = &rows[left.or(right).unwrap_or_default() as usize];
+                let first = left.or(right).unwrap_or_default() as usize;
+                let old_emphasis = left
+                    .map(|index| diff.emphasis[index as usize].as_slice())
+                    .unwrap_or_default();
+                let new_emphasis = right
+                    .map(|index| diff.emphasis[index as usize].as_slice())
+                    .unwrap_or_default();
                 meta(first, &theme).unwrap_or_else(|| {
                     let left_row = left.map(|i| &rows[i as usize]);
                     let right_row = right.map(|i| &rows[i as usize]);
@@ -395,6 +437,8 @@ impl PullRequestDetailPage {
                             .as_ref()
                             .zip(right_row)
                             .map(|(line, row)| (line, row.spans.as_slice())),
+                        old_emphasis,
+                        new_emphasis,
                         &theme,
                         gutter,
                         text_width,
@@ -515,6 +559,9 @@ impl PullRequestDetailPage {
                     .font_family(theme.font_mono.clone())
                     .text_size(px(12.0))
                     .whitespace_nowrap()
+                    .gap(px(6.0))
+                    // Linear's order: the name, then where it lives.
+                    .child(div().flex_none().text_color(theme.text).child(name))
                     .child(
                         div()
                             .flex_shrink(1.0)
@@ -522,16 +569,87 @@ impl PullRequestDetailPage {
                             .truncate()
                             .text_color(theme.text_muted)
                             .child(directory),
-                    )
-                    .child(div().flex_none().text_color(theme.text).child(name)),
+                    ),
             )
             .child(counts(additions, deletions, 11.0, theme))
+            .child(self.viewed_toggle(file, prefix, theme, cx))
             .child(
                 action("pr-copy-path", "Copy path", theme).on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_path.clone()));
                 }),
             )
+            .into_any_element()
+    }
+
+    /// The header's Viewed checkbox; Changed (in the warning tone) once the
+    /// file's diff moved on since it was ticked.
+    fn viewed_toggle(
+        &self,
+        file: usize,
+        prefix: &'static str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::pull_request_viewed::Viewed;
+        let diff = self.parsed_diff();
+        let state = match (diff.files.get(file), diff.hashes.get(file)) {
+            (Some((path, _)), Some(&hash)) => {
+                let (path, url) = (path.clone(), self.viewed_key());
+                crate::pull_request_viewed::state(cx, &url, &path, hash)
+            }
+            _ => Viewed::No,
+        };
+        let ticked = state != Viewed::No;
+        let tone = if state == Viewed::Changed { theme.warning } else { theme.text_muted };
+        let hover = theme.ink(0.06);
+        div()
+            .id(SharedString::from(format!("{prefix}-viewed-{file}")))
+            .debug_selector(move || format!("{prefix}-viewed-{file}"))
+            .role(gpui::Role::CheckBox)
+            .aria_label(if state == Viewed::Changed { "Changed since viewed" } else { "Viewed" })
+            .aria_toggled(if ticked { gpui::Toggled::True } else { gpui::Toggled::False })
+            .flex_none()
+            .h(px(24.0))
+            .px(px(6.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .text_size(px(11.5))
+            .text_color(tone)
+            .when(state == Viewed::Changed, |el| {
+                el.tooltip(crate::settings::widgets::text_tooltip(
+                    "This file changed since you marked it viewed",
+                ))
+            })
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |page, event: &gpui::ClickEvent, _, cx| {
+                cx.stop_propagation();
+                // A Changed file ticks again against what it is now.
+                let viewed = state != Viewed::Yes;
+                page.set_viewed(file, viewed, event.modifiers().shift, cx);
+            }))
+            .child(
+                div()
+                    .size(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .map(|el| match state {
+                        Viewed::Yes => el.bg(theme.accent).border_color(theme.accent),
+                        Viewed::Changed => el.border_color(theme.warning),
+                        Viewed::No => el.border_color(theme.border_strong),
+                    })
+                    .when(state == Viewed::Yes, |el| {
+                        el.child(icon(icons::CHECK).size(px(11.0)).text_color(theme.on_accent))
+                    }),
+            )
+            .child(if state == Viewed::Changed { "Changed" } else { "Viewed" })
             .into_any_element()
     }
 
@@ -578,12 +696,22 @@ impl PullRequestDetailPage {
     }
 
     fn file_tree(
-        &self,
+        &mut self,
         active: Option<usize>,
         wide: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let tree_rail = crate::popover::rail_for(
+            self,
+            crate::popover::RailAccess {
+                bar: |page: &mut Self| &mut page.review.tree_bar,
+                scroll: |page: &Self| page.review.tree_scroll.clone(),
+            },
+            "pr-tree-scrollbar",
+            theme,
+            cx,
+        );
         let entries = tree(&self.parsed_diff().files, &self.file_query);
         let mut list = div()
             .id("pr-file-list")
@@ -740,21 +868,46 @@ impl PullRequestDetailPage {
                     .child(div().flex_1().min_w_0().child(self.file_search.clone())),
             )
             .child(
-                div().flex_1().min_h_0().relative().child(
-                    crate::edge_fade::edge_faded(16.0, true, true, list)
-                        .fade_overflow_y(&self.review.tree_scroll),
-                ),
+                div()
+                    .id("pr-tree-frame")
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .on_hover(cx.listener(|page, hovered: &bool, _, cx| {
+                        if page.review.tree_bar.set_list_hovered(*hovered) {
+                            cx.notify();
+                        }
+                    }))
+                    .child(crate::overscroll::overscroll(
+                        "pr-tree-overscroll",
+                        crate::overscroll::OverscrollSource::Handle(
+                            self.review.tree_scroll.clone(),
+                        ),
+                        crate::edge_fade::edge_faded(16.0, true, true, list)
+                            .fade_overflow_y(&self.review.tree_scroll),
+                    ))
+                    .children(tree_rail),
             )
             .into_any_element()
     }
 
     pub(super) fn code_workspace(
-        &self,
+        &mut self,
         theme: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let _ = window;
+        let stream_rail = crate::popover::list_rail_for(
+            self,
+            crate::popover::ListRailAccess {
+                bar: |page: &mut Self| &mut page.review.stream_bar,
+                list: |page: &Self| page.review.list.clone(),
+            },
+            "pr-code-scrollbar",
+            theme,
+            cx,
+        );
         let wide = self.code_pane_width.is_some_and(|width| width >= WIDE_MIN);
         let loading = self.diff.is_none();
         let active = self.active_file();
@@ -885,15 +1038,52 @@ impl PullRequestDetailPage {
                     cx,
                 ))
             } else {
-                el.child(
+                el.child(crate::overscroll::overscroll(
+                    "pr-code-overscroll",
+                    crate::overscroll::OverscrollSource::List(self.review.list.clone()),
                     gpui::list(
                         self.review.list.clone(),
                         cx.processor(Self::render_code_row),
                     )
                     .size_full()
                     .with_sizing_behavior(gpui::ListSizingBehavior::Auto),
-                )
+                ))
                 .children(self.sticky_header(theme, cx))
+                .children(stream_rail)
+                // Code rows expose the shared horizontal plane while their
+                // text is under the pointer. Keep the same gesture working
+                // over gutters, headers, and the empty space between rows.
+                .on_scroll_wheel(cx.listener(|page, event: &gpui::ScrollWheelEvent, _, cx| {
+                    let delta = event.delta.pixel_delta(px(crate::changes::DIFF_LINE_HEIGHT));
+                    // Lock each wheel gesture to its dominant axis, at the
+                    // native speed. Neither `scroll_by` nor `set_offset`
+                    // schedules a frame, so the notify below is what paints.
+                    let (horizontal, amount) = if event.modifiers.shift && delta.x == px(0.0) {
+                        (true, delta.y)
+                    } else if delta.x.abs() > delta.y.abs() {
+                        (true, delta.x)
+                    } else {
+                        (false, delta.y)
+                    };
+                    if amount != px(0.0) {
+                        cx.notify();
+                        if horizontal {
+                            let offset = page.review.horizontal.offset();
+                            page.review.horizontal.set_offset(gpui::point(
+                                (offset.x + amount).min(px(0.0)),
+                                offset.y,
+                            ));
+                        } else {
+                            page.review.list.scroll_by(amount);
+                        }
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_hover(cx.listener(|page, hovered: &bool, _, cx| {
+                    if page.review.stream_bar.set_list_hovered(*hovered) {
+                        cx.notify();
+                    }
+                }))
             }
         });
         let editor = div()

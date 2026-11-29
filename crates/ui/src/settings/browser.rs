@@ -47,10 +47,17 @@ pub struct BrowserSettingsPage {
     remove: Option<PathBuf>,
     note: Option<SharedString>,
     task: Option<Task<()>>,
+    links_select: widgets::SelectState,
+    search_select: widgets::SelectState,
+    zoom_select: widgets::SelectState,
+    history: Entity<super::browser_history::BrowserHistory>,
 }
 
+/// The zooms Settings offers browser pages, in percent (Chrome's, from 50% to 200%).
+const ZOOMS: [u16; 11] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
+
 impl BrowserSettingsPage {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             scroll: widgets::PageScroll::default(),
             info: HashMap::new(),
@@ -59,7 +66,77 @@ impl BrowserSettingsPage {
             remove: None,
             note: None,
             task: None,
+            links_select: widgets::SelectState::default(),
+            search_select: widgets::SelectState::default(),
+            zoom_select: widgets::SelectState::default(),
+            history: cx.new(super::browser_history::BrowserHistory::new),
         }
+    }
+
+    /// The Links and search and Zoom sections, above the extensions.
+    fn general(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let current = settings::current(cx);
+        let row = |first: bool, title: &'static str, body: &'static str, control: AnyElement| {
+            widgets::card_row(theme, first)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(160.0))
+                        .child(widgets::row_title(theme, title))
+                        .child(widgets::meta_line(theme, vec![div().child(body).into_any_element()])),
+                )
+                .child(control)
+        };
+        let links = widgets::select("browser-open-links", "Open links in", theme, |p: &mut Self| &mut p.links_select)
+            .options(
+                ["Commutator", "Default browser"].map(widgets::SelectOption::new),
+                (!current.open_web_links_in_commutator) as usize,
+            )
+            .width(160.0)
+            .on_select(|_, ix, _, cx| {
+                settings::update(SavePolicy::Immediate, cx, |s| s.open_web_links_in_commutator = ix == 0);
+                cx.refresh_windows();
+            })
+            .render(&self.links_select, cx);
+        let search = widgets::select("browser-search-engine", "Search engine", theme, |p: &mut Self| &mut p.search_select)
+            .options(
+                settings::SearchEngine::ALL.map(|e| widgets::SelectOption::new(e.label())),
+                settings::SearchEngine::ALL.iter().position(|e| *e == current.browser_search_engine).unwrap_or_default(),
+            )
+            .width(160.0)
+            .on_select(|_, ix, _, cx| {
+                settings::update(SavePolicy::Immediate, cx, |s| s.browser_search_engine = settings::SearchEngine::ALL[ix]);
+                cx.refresh_windows();
+            })
+            .render(&self.search_select, cx);
+        let zoom = widgets::select("browser-page-zoom", "Page zoom", theme, |p: &mut Self| &mut p.zoom_select)
+            .options(
+                ZOOMS.map(|z| widgets::SelectOption::new(format!("{z}%"))),
+                ZOOMS.iter().position(|z| *z == current.browser_zoom).unwrap_or(5),
+            )
+            .width(160.0)
+            .on_select(|_, ix, _, cx| {
+                settings::update(SavePolicy::Immediate, cx, |s| s.browser_zoom = ZOOMS[ix]);
+                cx.refresh_windows();
+            })
+            .render(&self.zoom_select, cx);
+        div()
+            .flex()
+            .flex_col()
+            .child(widgets::section_label(theme, "Links and search").mt(px(28.0)))
+            .child(
+                widgets::section_card(theme)
+                    .mt(px(8.0))
+                    .child(row(true, "Open links in", "Where a link in a chat opens.", links.into_any_element()))
+                    .child(row(false, "Search engine", "Words typed in the address bar search here.", search.into_any_element())),
+            )
+            .child(widgets::section_label(theme, "Zoom").mt(px(28.0)))
+            .child(
+                widgets::section_card(theme)
+                    .mt(px(8.0))
+                    .child(row(true, "Page zoom", "Zoom a site with ⌘= and ⌘- to keep its own.", zoom.into_any_element())),
+            )
+            .into_any_element()
     }
 
     /// Escape that reached Settings unclaimed closes the dialog or the remove
@@ -526,6 +603,7 @@ impl Render for BrowserSettingsPage {
                 )
             });
 
+        let general = self.general(&theme, cx);
         let scrollbar = popover::rail(self, "browser-settings-page-scrollbar", &theme, cx);
         div()
             .id("browser-settings-page-host")
@@ -547,9 +625,11 @@ impl Render for BrowserSettingsPage {
                                 .child(widgets::page_header(&theme, "Browser", None))
                                 .child(widgets::page_subtitle(
                                     &theme,
-                                    "Chrome extensions in the browser tabs.",
+                                    "Chrome extensions and history of the browser tabs.",
                                 ))
-                                .child(section),
+                                .child(general)
+                                .child(section)
+                                .child(self.history.clone()),
                         ),
                 )
                 .fade_overflow_y(&self.scroll.scroll),

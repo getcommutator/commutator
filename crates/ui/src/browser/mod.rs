@@ -12,6 +12,7 @@ mod windows_webview;
 pub(crate) mod extensions;
 mod annotate;
 pub(crate) mod agent;
+pub(crate) mod history;
 #[cfg(windows)]
 use windows_webview as native;
 pub mod model;
@@ -25,7 +26,7 @@ use gpui::{
 use model::{PageState, Presentation};
 gpui::actions!(
     browser,
-    [Reload, FocusAddress, NewTab, CloseTab, Back, Forward, ToggleDevTools, HardReload]
+    [Reload, FocusAddress, NewTab, CloseTab, Back, Forward, ToggleDevTools, HardReload, ZoomIn, ZoomOut, ZoomReset]
 );
 
 pub(crate) fn bind_keys(cx: &mut App, keymap: &crate::settings::KeymapConfig) {
@@ -56,7 +57,13 @@ pub(crate) fn bind_keys(cx: &mut App, keymap: &crate::settings::KeymapConfig) {
     bind!("mod-w", CloseTab);
     bind!("mod-[", Back);
     bind!("mod-]", Forward);
-    bind!("mod-alt-i", ToggleDevTools);
+    bind!("mod-=", ZoomIn);
+    bind!("mod--", ZoomOut);
+    bind!("mod-0", ZoomReset);
+    // ⌘⌥I anywhere in the window, as in Safari: the shell hands it to the browser tab its panel shows
+    if available("mod-alt-i", None) {
+        cx.bind_keys([gpui::KeyBinding::new(&platform_combo("mod-alt-i"), ToggleDevTools, None)]);
+    }
     let reload = keymap.get(ShortcutId::BrowserReload);
     if available(reload, Some(ShortcutId::BrowserReload))
         && gpui::Keystroke::parse(&platform_combo(reload)).is_ok()
@@ -444,7 +451,7 @@ impl BrowserSurface {
     /// The address field's Enter: a search for what doesn't read as an
     /// address, and the keyboard to the page.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = model::typed_address(self.address.read(cx).text());
+        let url = model::typed_address(self.address.read(cx).text(), crate::settings::current(cx).browser_search_engine);
         self.navigate(&url, window, cx);
         if self.validation.is_none() {
             window.focus(&self.focus, cx);
@@ -461,7 +468,7 @@ impl BrowserSurface {
         let _ = keyboard;
     }
 
-    fn toggle_devtools(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_devtools(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         if let Some(native) = &self.native {
             native.handle().borrow().toggle_devtools();
@@ -481,7 +488,21 @@ impl BrowserSurface {
         cx.notify();
     }
 
+    /// The user zooms the page: its site keeps the zoom (and forgets it when back at the default).
     fn set_zoom(&mut self, zoom: f64, cx: &mut Context<Self>) {
+        if let Some(host) = site(self.page.url.as_deref()) {
+            let percent = (zoom * 100.0).round() as u16;
+            crate::settings::update(crate::settings::SavePolicy::Debounced, cx, |s| {
+                match percent == s.browser_zoom {
+                    true => s.browser_site_zoom.remove(&host),
+                    false => s.browser_site_zoom.insert(host, percent),
+                };
+            });
+        }
+        self.apply_zoom(zoom, cx);
+    }
+
+    fn apply_zoom(&mut self, zoom: f64, cx: &mut Context<Self>) {
         self.zoom = zoom;
         #[cfg(target_os = "macos")]
         if let Some(native) = &self.native {
@@ -584,6 +605,7 @@ impl BrowserSurface {
                 if page.error.is_some() {
                     page.loading = false;
                 }
+                let site_changed = site(page.url.as_deref()) != site(self.page.url.as_deref());
                 if page.url != self.page.url || (!self.page.loading && page.loading) {
                     if let Some(image) = self.favicon.take() {
                         cx.defer(move |cx| gpui::ImageSource::Image(image).evict(None, cx));
@@ -605,8 +627,20 @@ impl BrowserSurface {
                     native.discover_favicon(url.clone());
                 }
                 if page != self.page {
+                    if !page.loading
+                        && page.error.is_none()
+                        && let Some(url) = page.url.as_deref().filter(|u| model::allowed_navigation(u))
+                    {
+                        history::History::visited(url, &page.title, cx);
+                    }
                     self.page = page;
                     cx.emit(BrowserEvent::Changed);
+                }
+                if site_changed {
+                    let zoom = site_zoom(self.page.url.as_deref(), cx);
+                    if (zoom - self.zoom).abs() > 1e-3 {
+                        self.apply_zoom(zoom, cx);
+                    }
                 }
                 cx.notify();
             }
@@ -707,6 +741,7 @@ impl BrowserSurface {
                         if this.favicon_generation == generation
                             && this.page.url.as_deref() == Some(&page)
                         {
+                            history::History::keep_icon(&page, bytes.clone(), cx);
                             this.favicon = Some(std::sync::Arc::new(gpui::Image::from_bytes(
                                 gpui::ImageFormat::Png,
                                 bytes,
@@ -961,4 +996,16 @@ mod tests {
             );
         });
     }
+}
+
+/// The host a page's zoom is kept by.
+fn site(url: Option<&str>) -> Option<String> {
+    url::Url::parse(url?).ok()?.host_str().map(str::to_owned)
+}
+
+/// The zoom a page of `url` opens at: its site's own, else Settings' default.
+fn site_zoom(url: Option<&str>, cx: &App) -> f64 {
+    let settings = crate::settings::current(cx);
+    let percent = site(url).and_then(|host| settings.browser_site_zoom.get(&host).copied());
+    percent.unwrap_or(settings.browser_zoom) as f64 / 100.0
 }

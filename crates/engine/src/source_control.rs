@@ -8,6 +8,7 @@ mod review_threads;
 #[path = "source_control_gitlab.rs"]
 pub mod gitlab;
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -316,6 +317,16 @@ impl ChangeRequestResolver {
         &self,
         source: &CheckoutSourceContext,
     ) -> Result<Option<ChangeRequestSummary>, ChangeRequestError> {
+        // A GitLab remote (nested groups included, which the GitHub parse
+        // refuses) asks `glab` for the branch's merge request.
+        if let Some(project) = source.branch.remote_url.as_deref().and_then(gitlab::parse_remote)
+            && self.github.is_gitlab(&project).await
+        {
+            return self
+                .github
+                .find_gitlab_for_branch(&project, &source.branch.head_selectors)
+                .await;
+        }
         if source.branch.host.is_none()
             || source.branch.owner.is_none()
             || source.branch.repository.is_none()
@@ -359,6 +370,8 @@ pub struct GitHubCli {
     store: Option<crate::change_request_store::ChangeRequestStore>,
     /// The active `gh` account and when it was read, keying the store.
     account: Arc<tokio::sync::Mutex<Option<(Instant, Option<String>)>>>,
+    /// A fork's PRs live in its parent repository; cache parent lookups here.
+    parent_repositories: Arc<tokio::sync::Mutex<HashMap<String, Option<String>>>>,
 }
 
 impl GitHubCli {
@@ -461,6 +474,20 @@ impl GitHubCli {
         head: Option<&str>,
         base: Option<&str>,
     ) -> Result<serde_json::Value, ChangeRequestError> {
+        if let Some((project, iid)) = gitlab::merge_request_url(url) {
+            // ponytail: GitLab reads the latest revision; head/base pins are GitHub's.
+            let key = format!("{diff}:{}::", gitlab_url(&project, iid));
+            let github = self.clone();
+            return self
+                .cached_pr_request(key, refresh, async move {
+                    if diff {
+                        github.gitlab_diff(&project, iid).await
+                    } else {
+                        github.gitlab_detail(&project, iid).await
+                    }
+                })
+                .await;
+        }
         let url = validated_pull_request_url(url)?;
         for oid in [head, base].into_iter().flatten() {
             if !commutator_proto::change_request_assessment::valid_head_oid(oid) {
@@ -493,10 +520,16 @@ impl GitHubCli {
         url: &str,
         body: &str,
     ) -> Result<commutator_proto::ChangeRequestComment, ChangeRequestError> {
-        let url = validated_pull_request_url(url)?;
         if body.trim().is_empty() || body.len() > 60_000 {
             return Err(ChangeRequestError::Decode);
         }
+        if let Some((project, iid)) = gitlab::merge_request_url(url) {
+            let url = gitlab_url(&project, iid);
+            let comment = self.gitlab_comment(&project, iid, &url, body).await;
+            self.evict_detail(&url).await;
+            return comment;
+        }
+        let url = validated_pull_request_url(url)?;
         let parsed = reqwest::Url::parse(&url).map_err(|_| ChangeRequestError::Decode)?;
         let parts: Vec<_> = parsed.path().trim_matches('/').split('/').collect();
         let endpoint = format!(
@@ -542,6 +575,11 @@ impl GitHubCli {
     /// Explicit user action only; never retried. A refusal comes back as
     /// `gh`'s own first line, which says why (conflicts, a branch rule).
     pub async fn act(&self, url: &str, action: &ChangeRequestAction) -> Result<(), ActError> {
+        if let Some((project, iid)) = gitlab::merge_request_url(url) {
+            let done = self.gitlab_act(&project, iid, action).await;
+            self.evict_detail(&gitlab_url(&project, iid)).await;
+            return done;
+        }
         let url = validated_pull_request_url(url).map_err(ActError::Request)?;
         let args: Vec<String> = match action {
             ChangeRequestAction::Approve => vec!["pr".into(), "review".into(), url.clone(), "--approve".into()],
@@ -569,6 +607,8 @@ impl GitHubCli {
         }
         let said = String::from_utf8_lossy(&output.stderr);
         let line = said.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+        // gh marks a failure with `X ` (its ✗ when stderr is not a terminal).
+        let line = line.strip_prefix("X ").or(line.strip_prefix("✗ ")).unwrap_or(line);
         match classify_github_failure(&output.stderr) {
             ChangeRequestError::CommandFailed if !line.is_empty() => {
                 Err(ActError::Refused(line.chars().take(300).collect()))
@@ -594,10 +634,22 @@ impl GitHubCli {
         line: &ReviewLine,
         body: &str,
     ) -> Result<commutator_proto::ChangeRequestComment, ChangeRequestError> {
-        let url = validated_pull_request_url(url)?;
         if !line.valid() || !valid_comment_body(body) {
             return Err(ChangeRequestError::Decode);
         }
+        if let Some((project, iid)) = gitlab::merge_request_url(url) {
+            let url = gitlab_url(&project, iid);
+            // A GitLab position names the diff's base too.
+            let detail = self.detail_request(&url, false, false, None, None).await?;
+            let base = detail["baseRefOid"].as_str().unwrap_or_default().to_owned();
+            if !commutator_proto::change_request_assessment::valid_head_oid(&base) {
+                return Err(ChangeRequestError::Decode);
+            }
+            let comment = self.gitlab_line_comment(&project, iid, &url, line, body, &base).await;
+            self.evict_detail(&url).await;
+            return comment;
+        }
+        let url = validated_pull_request_url(url)?;
         let parsed = reqwest::Url::parse(&url).map_err(|_| ChangeRequestError::Decode)?;
         let parts: Vec<_> = parsed.path().trim_matches('/').split('/').collect();
         let endpoint = format!("repos/{}/{}/pulls/{}/comments", parts[0], parts[1], parts[3]);
@@ -639,10 +691,16 @@ impl GitHubCli {
         thread: &str,
         body: &str,
     ) -> Result<commutator_proto::ChangeRequestComment, ChangeRequestError> {
-        let url = validated_pull_request_url(url)?;
         if !valid_node_id(thread) || !valid_comment_body(body) {
             return Err(ChangeRequestError::Decode);
         }
+        if let Some((project, iid)) = gitlab::merge_request_url(url) {
+            let url = gitlab_url(&project, iid);
+            let comment = self.gitlab_reply(&project, iid, &url, thread, body).await;
+            self.evict_detail(&url).await;
+            return comment;
+        }
+        let url = validated_pull_request_url(url)?;
         let value = self
             .graphql_write(
                 "mutation($thread:ID!,$body:String!) { addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread,body:$body}) { comment { id url body createdAt author { login } } } }",
@@ -667,10 +725,16 @@ impl GitHubCli {
     /// `resolveReviewThread` / `unresolveReviewThread`): whether it's
     /// resolved now.
     pub async fn set_thread_resolved(&self, url: &str, thread: &str, resolved: bool) -> Result<bool, ChangeRequestError> {
-        let url = validated_pull_request_url(url)?;
         if !valid_node_id(thread) {
             return Err(ChangeRequestError::Decode);
         }
+        if let Some((project, iid)) = gitlab::merge_request_url(url) {
+            let url = gitlab_url(&project, iid);
+            let now = self.gitlab_resolve(&project, iid, thread, resolved).await;
+            self.evict_detail(&url).await;
+            return now;
+        }
+        let url = validated_pull_request_url(url)?;
         let mutation = if resolved { "resolveReviewThread" } else { "unresolveReviewThread" };
         let value = self
             .graphql_write(
@@ -928,6 +992,7 @@ impl GitHubCli {
             pr_cache: Default::default(),
             store: None,
             account: Default::default(),
+            parent_repositories: Default::default(),
         }
     }
 
@@ -1189,21 +1254,26 @@ impl GitHubCli {
         &self,
         source: &CheckoutSourceContext,
         selector: &str,
+        repository: Option<&str>,
     ) -> Result<Vec<GhPullRequest>, ChangeRequestError> {
+        let mut args = vec![
+            "pr".into(),
+            "list".into(),
+            "--head".into(),
+            selector.into(),
+            "--state".into(),
+            "all".into(),
+            "--limit".into(),
+            GITHUB_RESULT_LIMIT.into(),
+            "--json".into(),
+            GITHUB_JSON_FIELDS.into(),
+        ];
+        if let Some(repository) = repository {
+            args.extend(["--repo".into(), repository.into()]);
+        }
         let request = ProcessRequest {
             program: "gh".into(),
-            args: vec![
-                "pr".into(),
-                "list".into(),
-                "--head".into(),
-                selector.into(),
-                "--state".into(),
-                "all".into(),
-                "--limit".into(),
-                GITHUB_RESULT_LIMIT.into(),
-                "--json".into(),
-                GITHUB_JSON_FIELDS.into(),
-            ],
+            args,
             stdin: None,
             cwd: Some(source.checkout_root.clone()),
             env: vec![("GH_PROMPT_DISABLED".into(), "1".into())],
@@ -1218,6 +1288,61 @@ impl GitHubCli {
             return Err(ChangeRequestError::Decode);
         }
         serde_json::from_slice(&output.stdout).map_err(|_| ChangeRequestError::Decode)
+    }
+
+    /// The PR for a fork branch is listed by the base repository, while
+    /// `gh pr list` in the checkout defaults to the fork itself.
+    async fn parent_repository(&self, source: &CheckoutSourceContext) -> Option<String> {
+        let (owner, name) = (
+            source.branch.owner.as_deref()?,
+            source.branch.repository.as_deref()?,
+        );
+        let repository = format!("{owner}/{name}");
+        let cache_key = format!(
+            "{}:{repository}",
+            source.branch.host.as_deref().unwrap_or_default()
+        );
+        if let Some(parent) = self
+            .parent_repositories
+            .lock()
+            .await
+            .get(&cache_key)
+            .cloned()
+        {
+            return parent;
+        }
+        let parent = self
+            .runner
+            .run(ProcessRequest {
+                program: "gh".into(),
+                args: vec![
+                    "repo".into(),
+                    "view".into(),
+                    repository.clone(),
+                    "--json".into(),
+                    "parent".into(),
+                    "--jq".into(),
+                    ".parent.nameWithOwner".into(),
+                ],
+                stdin: None,
+                cwd: Some(source.checkout_root.clone()),
+                env: vec![("GH_PROMPT_DISABLED".into(), "1".into())],
+                timeout: GITHUB_TIMEOUT,
+                output_limit: GITHUB_OUTPUT_LIMIT,
+            })
+            .await
+            .ok()
+            .filter(|output| output.success && !output.stdout_truncated)
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .map(|parent| parent.trim().to_owned())
+            .filter(|parent| {
+                valid_pr_repository(parent) && !parent.eq_ignore_ascii_case(&repository)
+            });
+        self.parent_repositories
+            .lock()
+            .await
+            .insert(cache_key, parent.clone());
+        parent
     }
 
     /// Where an open pull request's review and checks stand (`gh pr view
@@ -1329,7 +1454,14 @@ impl ChangeRequestProvider for GitHubCli {
         }
 
         for selector in &source.branch.head_selectors {
-            let candidates = self.list_for_selector(source, selector).await?;
+            let mut candidates = self.list_for_selector(source, selector, None).await?;
+            if candidates.is_empty()
+                && let Some(parent) = self.parent_repository(source).await
+            {
+                candidates = self
+                    .list_for_selector(source, selector, Some(&parent))
+                    .await?;
+            }
             if candidates.is_empty() {
                 continue;
             }
@@ -1588,10 +1720,21 @@ impl GitCheckoutInspector {
                 .or_else(|| (remotes.len() == 1).then(|| remotes[0].to_owned()));
         }
 
+        // `gh pr checkout` of a fork's pull request names the fork by URL in
+        // `branch.<name>.remote`, not by a remote: that URL is the repository.
+        let direct_url = remote_name
+            .as_deref()
+            .filter(|remote| parse_git_remote(remote).is_some())
+            .map(str::to_owned);
+        if direct_url.is_some() {
+            remote_name = None;
+        }
         // A push URL that isn't a remote (a fork's
         // `DISABLED--push-to-your-fork-origin-instead`) falls back to the
         // fetch URL, which still identifies the repository.
-        let remote_url = if let Some(remote) = remote_name.as_deref() {
+        let remote_url = if direct_url.is_some() {
+            direct_url
+        } else if let Some(remote) = remote_name.as_deref() {
             self.git_optional(&checkout_root, &["remote", "get-url", "--push", remote])
                 .await
                 .filter(|url| parse_git_remote(url).is_some())
@@ -2297,6 +2440,11 @@ fn rest_comment(value: &serde_json::Value) -> Result<commutator_proto::ChangeReq
     })
 }
 
+/// A merge request's canonical page, the key its reads are cached under.
+fn gitlab_url(project: &gitlab::GitLabProject, iid: u64) -> String {
+    format!("https://{}/{}/-/merge_requests/{iid}", project.host, project.path)
+}
+
 fn validated_pull_request_url(raw: &str) -> Result<String, ChangeRequestError> {
     let url = reqwest::Url::parse(raw).map_err(|_| ChangeRequestError::UnsupportedRepository)?;
     let parts: Vec<_> = url.path().trim_matches('/').split('/').collect();
@@ -2538,7 +2686,7 @@ mod tests {
         github.act(PR, &merge).await.unwrap();
         assert_eq!(runner.requests()[0].args, ["pr", "merge", PR, "--squash", "--auto"]);
         match github.act(PR, &ChangeRequestAction::Approve).await {
-            Err(ActError::Refused(why)) => assert!(why.contains("not mergeable"), "{why}"),
+            Err(ActError::Refused(why)) => assert!(why.starts_with("Pull request"), "{why}"),
             other => panic!("{other:?}"),
         }
         assert_eq!(runner.requests()[1].args, ["pr", "review", PR, "--approve"]);
@@ -2687,6 +2835,22 @@ mod tests {
             }
             SystemProcessRunner.run(request).await
         }
+    }
+
+    #[tokio::test]
+    async fn a_fork_branch_named_by_url_resolves_to_that_fork() {
+        // What `gh pr checkout` leaves for a fork's pull request: no upstream,
+        // and the fork's URL where a remote's name would be.
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path();
+        run_git(checkout, &["init", "--quiet"]);
+        run_git(checkout, &["remote", "add", "origin", "git@github.com:acme/app.git"]);
+        run_git(checkout, &["-c", "user.name=T", "-c", "user.email=t@e", "commit", "--allow-empty", "--quiet", "-m", "x"]);
+        run_git(checkout, &["branch", "-M", "feature"]);
+        run_git(checkout, &["config", "branch.feature.remote", "https://github.com/fork/app.git"]);
+        let source = ChangeRequestResolver::new().inspect_checkout(checkout).await.unwrap();
+        assert_eq!(source.branch.remote_url.as_deref(), Some("https://github.com/fork/app.git"));
+        assert_eq!(source.branch.owner.as_deref(), Some("fork"));
     }
 
     fn run_git(cwd: &Path, args: &[&str]) {

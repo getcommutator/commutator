@@ -2515,9 +2515,9 @@ fn doc_messages_stream_from(
         Some((snapshot, baseline)) => (Some(snapshot), baseline),
         None => (None, commutator_doc::TranscriptBaseline::default()),
     };
-    let usage = prev.as_ref().map(|_| doc.context_usage());
+    let usage = prev.as_ref().map(|_| (doc.context_usage(), doc.prompt_suggestion()));
     futures::stream::unfold(
-        (rx, prev, doc, usage.flatten(), baseline),
+        (rx, prev, doc, usage.unwrap_or_default(), baseline),
         move |(mut rx, mut prev, doc, mut previous_usage, mut opening_baseline)| async move {
             loop {
                 if prev.is_some() {
@@ -2561,14 +2561,15 @@ fn doc_messages_stream_from(
                 prev = Some(current);
                 // No-op commits (a second watcher attaching, command-only
                 // changes) produce empty deltas — skip the frame entirely.
-                let usage = doc.context_usage();
+                let usage = (doc.context_usage(), doc.prompt_suggestion());
                 if frame.is_empty_delta() && usage == previous_usage && replay_baseline.is_none() {
                     continue;
                 }
-                previous_usage = usage;
+                previous_usage = usage.clone();
                 let value = serde_json::to_value(commutator_doc::TranscriptUpdate {
                     frame,
-                    context_usage: usage,
+                    context_usage: usage.0,
+                    prompt_suggestion: usage.1,
                     replay_baseline,
                 })
                 .ok()?;
@@ -2622,6 +2623,7 @@ async fn windowed_doc_messages_stream(
                 let mut value = serde_json::to_value(commutator_doc::TranscriptUpdate {
                     frame,
                     context_usage: usage,
+                    prompt_suggestion: None,
                     replay_baseline: None,
                 })
                 .ok()?;
@@ -2674,6 +2676,7 @@ async fn since_doc_messages_stream(
         let mut preview = serde_json::to_value(commutator_doc::TranscriptUpdate {
             frame: commutator_doc::TranscriptFrame::reset(&changed),
             context_usage: handle.doc().context_usage(),
+            prompt_suggestion: handle.doc().prompt_suggestion(),
             replay_baseline: Some(commutator_doc::TranscriptBaseline::capture(&changed)),
         })
         .map_err(|e| crate::EngineError::Other(e.to_string()))?;
@@ -2733,6 +2736,7 @@ fn since_stream(
         let mut first = serde_json::to_value(commutator_doc::TranscriptUpdate {
             frame,
             context_usage: handle.doc().context_usage(),
+            prompt_suggestion: handle.doc().prompt_suggestion(),
             replay_baseline: Some(sent),
         })
         .map_err(|e| crate::EngineError::Other(e.to_string()))?;
@@ -2761,6 +2765,7 @@ async fn opening_doc_messages_stream(
         let mut preview = serde_json::to_value(commutator_doc::TranscriptUpdate {
             frame: commutator_doc::TranscriptFrame::reset(&entries),
             context_usage: handle.doc().context_usage(),
+            prompt_suggestion: handle.doc().prompt_suggestion(),
             replay_baseline: Some(commutator_doc::TranscriptBaseline::capture(&entries)),
         })
         .map_err(|e| crate::EngineError::Other(e.to_string()))?;
@@ -2790,7 +2795,8 @@ async fn opening_doc_messages_stream(
 }
 
 /// The sign-in surface, answered before the profile opens: `AuthStatus`
-/// (stream), `SignIn` (`{server?}` → `{url}` to open) and `SignOut`.
+/// (stream), `SignIn` (`{server?}` → `{url}` to open), `SignOut`, and
+/// `MintPairCode` (the desktop's Add a server).
 #[derive(Clone)]
 pub struct AuthRpc {
     auth: Auth,
@@ -2802,7 +2808,10 @@ impl AuthRpc {
     }
 
     pub fn handles(method: &str) -> bool {
-        matches!(method, methods::AUTH_STATUS | methods::SIGN_IN | methods::SIGN_OUT)
+        matches!(
+            method,
+            methods::AUTH_STATUS | methods::SIGN_IN | methods::SIGN_OUT | methods::MINT_PAIR_CODE
+        )
     }
 }
 
@@ -2823,6 +2832,21 @@ impl RpcService for AuthRpc {
             methods::SIGN_OUT => {
                 self.auth.sign_out();
                 RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::MINT_PAIR_CODE => {
+                let Some(account) = self.auth.account() else {
+                    return Err(RpcError::Failed(
+                        "not signed in, so there's no account to pair a machine with".into(),
+                    ));
+                };
+                let pair = commutator_account::pair_code(&account.server_url, &account.token)
+                    .await
+                    .map_err(|err| RpcError::Failed(format!("{err:#}")))?;
+                RpcReply::value(&serde_json::json!({
+                    "code": pair.code,
+                    "expiresIn": pair.expires_in,
+                    "server": account.server_url,
+                }))
             }
             _ => Err(RpcError::UnknownMethod(method.to_string())),
         }
@@ -5668,6 +5692,66 @@ impl RpcService for EngineRpc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `MintPairCode` (the desktop's Add a server): a signed-in engine asks
+    /// its server for a one-time code with the saved account's token, and
+    /// the reply carries the code and the server for the install one-liner.
+    #[tokio::test]
+    async fn minting_a_pair_code_carries_the_saved_accounts_token() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        // A server that answers POST /devices/pair with a code.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<String>();
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else { return };
+            let mut buf = vec![0u8; 8192];
+            let _ = stream.read(&mut buf).await;
+            let _ = seen_tx.send(String::from_utf8_lossy(&buf).into_owned());
+            let body = r#"{"code":"AB12-CD34","expiresIn":600}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes()).await;
+        });
+        crate::account::Account {
+            server_url: url.clone(),
+            token: "tok".into(),
+            device_id: "d".into(),
+            email: "me@example.com".into(),
+            name: None,
+            picture: None,
+        }
+        .save(dir.path())
+        .unwrap();
+        let reply = AuthRpc::new(crate::auth::Auth::new(dir.path()))
+            .handle(methods::MINT_PAIR_CODE, serde_json::json!({}))
+            .await
+            .unwrap();
+        let RpcReply::Value(value) = reply else { panic!("a value reply, not a stream") };
+        assert_eq!(value["code"], "AB12-CD34");
+        assert_eq!(value["expiresIn"], 600);
+        assert_eq!(value["server"], url);
+        let request = seen_rx.await.unwrap();
+        assert!(request.contains("POST /devices/pair"), "{request}");
+        assert!(request.contains("Bearer tok"), "{request}");
+    }
+
+    /// Signed out, there is no account to pair a machine with.
+    #[tokio::test]
+    async fn minting_a_pair_code_refuses_when_signed_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = match AuthRpc::new(crate::auth::Auth::new(dir.path()))
+            .handle(methods::MINT_PAIR_CODE, serde_json::json!({}))
+            .await
+        {
+            Err(err) => err,
+            Ok(_) => panic!("signed out: minting must refuse"),
+        };
+        assert!(err.to_string().contains("not signed in"), "{err}");
+    }
 
     /// No warm start for an agent known to be signed out; one whose logins
     /// aren't known yet, or that signs in from the environment, still gets it.

@@ -174,13 +174,6 @@ icon_assets![
     (CHECKLIST, "checklist"),
     (WIDGET, "widget"),
     (MAGIC_STICK_3, "magic-stick-3"),
-    // The composer's access modes (Zeron's Solar picks): a raised hand
-    // (supervised), the wand above (auto-accept edits), a shield (the
-    // agent's own reviewer), an open padlock (full access); plan mode's map.
-    (HAND_SHAKE, "hand-shake"),
-    (SHIELD_CHECK, "shield-check"),
-    (LOCK_KEYHOLE_UNLOCKED, "lock-keyhole-unlocked"),
-    (MAP_ARROW_RIGHT, "map-arrow-right"),
     (WIFI_OFF, "wifi-off"),
     (CLOSE_CIRCLE, "close-circle"),
     // Hand-drawn info glyph in the Solar Linear style (like the terminal/
@@ -274,6 +267,12 @@ icon_assets![
     (LUCIDE_TRIANGLE_ALERT, "lucide-triangle-alert"),
     (LUCIDE_CHEVRON_RIGHT, "lucide-chevron-right"),
     (LUCIDE_PEN_LINE, "lucide-pen-line"),
+    // Composer access modes + plan mode.
+    (LUCIDE_HAND, "lucide-hand"),
+    (LUCIDE_WAND_SPARKLES, "lucide-wand-sparkles"),
+    (LUCIDE_SHIELD_CHECK, "lucide-shield-check"),
+    (LUCIDE_LOCK_OPEN, "lucide-lock-open"),
+    (LUCIDE_SEND, "lucide-send"),
     (LUCIDE_EYE_OFF, "lucide-eye-off"),
     (LUCIDE_CALENDAR_ARROW_DOWN, "lucide-calendar-arrow-down"),
     (LUCIDE_CALENDAR_ARROW_UP, "lucide-calendar-arrow-up"),
@@ -454,11 +453,6 @@ mod tests {
             GIT_BRANCH,
             CLOSE_CIRCLE,
             FOLDER_TREE,
-            HAND_SHAKE,
-            MAGIC_STICK_3,
-            SHIELD_CHECK,
-            LOCK_KEYHOLE_UNLOCKED,
-            MAP_ARROW_RIGHT,
         ] {
             let bytes = Assets.load(path).unwrap().unwrap();
             let image = renderer.render_single_frame(&bytes, 1.0).unwrap();

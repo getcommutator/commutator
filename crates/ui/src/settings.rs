@@ -20,6 +20,7 @@ pub mod accounts;
 pub mod appearance;
 pub mod archived;
 pub mod browser;
+pub mod browser_history;
 pub mod composer;
 pub mod devices;
 pub mod files;
@@ -533,6 +534,11 @@ impl SettingsStore {
     }
 }
 
+/// Where this profile keeps its files, once [`init`] has run.
+pub(crate) fn data_dir(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<SettingsStore>().map(|store| store.data_dir.clone())
+}
+
 pub fn init(settings: UiSettings, data_dir: impl Into<PathBuf>, cx: &mut App) {
     let data_dir = data_dir.into();
     crate::browser::extensions::set_data_dir(&data_dir);
@@ -791,6 +797,20 @@ pub fn show_turn_changes(cx: &App) -> bool {
 pub fn set_show_turn_changes(enabled: bool, cx: &mut App) {
     if update(SavePolicy::Immediate, cx, |settings| {
         settings.show_turn_changes = enabled;
+    }) {
+        cx.refresh_windows();
+    }
+}
+
+/// See [`UiSettings::prompt_suggestions`].
+pub fn prompt_suggestions(cx: &App) -> bool {
+    cx.try_global::<SettingsStore>()
+        .is_none_or(|store| store.current.prompt_suggestions)
+}
+
+pub fn set_prompt_suggestions(enabled: bool, cx: &mut App) {
+    if update(SavePolicy::Immediate, cx, |settings| {
+        settings.prompt_suggestions = enabled;
     }) {
         cx.refresh_windows();
     }
@@ -1104,6 +1124,9 @@ pub struct UiSettings {
     /// steering the live turn (t3code's "Follow-up behavior"). The send
     /// shortcut with the platform modifier does the other.
     pub queue_follow_ups: bool,
+    /// Claude's guess at the next prompt shows in the empty composer; Tab
+    /// takes it (t3code's prompt suggestions). Settings › Chat.
+    pub prompt_suggestions: bool,
     /// Legacy global opt-in; per-harness preferences take precedence.
     pub skills_in_slash_menu: bool,
     pub skill_completion_by_harness:
@@ -1314,6 +1337,42 @@ pub struct UiSettings {
     /// each one's folder and whether it loads. Device-local.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub browser_extensions: Vec<BrowserExtension>,
+    /// Where words typed in the browser's address field are searched.
+    pub browser_search_engine: SearchEngine,
+    /// A browser page's zoom, in percent, unless its site has its own.
+    pub browser_zoom: u16,
+    /// Sites zoomed with ⌘= and ⌘- (or the page's `…` menu), by host, in percent.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub browser_site_zoom: std::collections::BTreeMap<String, u16>,
+}
+
+/// Where the browser's address field searches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchEngine {
+    Google,
+    #[default]
+    DuckDuckGo,
+    Bing,
+}
+
+impl SearchEngine {
+    pub const ALL: [Self; 3] = [Self::Google, Self::DuckDuckGo, Self::Bing];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Google => "Google",
+            Self::DuckDuckGo => "DuckDuckGo",
+            Self::Bing => "Bing",
+        }
+    }
+    /// Its results page for `query`, already URL-encoded.
+    pub fn search_url(self, query: &str) -> String {
+        match self {
+            Self::Google => format!("https://www.google.com/search?q={query}"),
+            Self::DuckDuckGo => format!("https://duckduckgo.com/?q={query}"),
+            Self::Bing => format!("https://www.bing.com/search?q={query}"),
+        }
+    }
 }
 
 /// A Chrome extension added to the browser: its unpacked folder (one
@@ -1371,6 +1430,7 @@ impl Default for UiSettings {
             settings_section: crate::shell::SettingsSection::default(),
             composer_send_behavior: ComposerSendBehavior::default(),
             queue_follow_ups: false,
+            prompt_suggestions: true,
             skills_in_slash_menu: false,
             skill_completion_by_harness: Default::default(),
             compact_model_picker: true,
@@ -1419,6 +1479,9 @@ impl Default for UiSettings {
             reduce_motion: crate::motion::ReduceMotion::System,
             pause_animations_in_background: false,
             browser_extensions: Vec::new(),
+            browser_search_engine: SearchEngine::default(),
+            browser_zoom: 100,
+            browser_site_zoom: Default::default(),
         }
     }
 }
@@ -1977,6 +2040,7 @@ impl UiSettings {
             window_geometry,
             composer_send_behavior,
             queue_follow_ups,
+            prompt_suggestions,
             skills_in_slash_menu,
             skill_completion_by_harness,
             compact_model_picker,
@@ -2063,6 +2127,9 @@ impl UiSettings {
             reduce_motion,
             pause_animations_in_background,
             browser_extensions,
+            browser_search_engine,
+            browser_zoom,
+            browser_site_zoom,
             pull_request_destination,
             pull_request_picks,
         );
@@ -3097,6 +3164,7 @@ mod tests {
             settings_section: crate::shell::SettingsSection::Shortcuts,
             composer_send_behavior: ComposerSendBehavior::ModEnter,
             queue_follow_ups: true,
+            prompt_suggestions: false,
             skills_in_slash_menu: true,
             skill_completion_by_harness: Default::default(),
             compact_model_picker: true,
@@ -3181,6 +3249,9 @@ mod tests {
                 path: "/tmp/extensions/dark-reader".into(),
                 on: true,
             }],
+            browser_search_engine: SearchEngine::Google,
+            browser_zoom: 125,
+            browser_site_zoom: [("example.com".to_string(), 150)].into(),
             onboarding_completed: false,
         };
         settings.save(dir.path()).unwrap();

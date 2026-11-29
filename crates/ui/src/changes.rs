@@ -32,6 +32,7 @@
 //!   code plane: gutters, comment affordances, and sticky headers stay fixed,
 //!   while the virtual list measures each logical row's resulting height.
 
+use std::ops::Range;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -71,7 +72,7 @@ const STICKY_FILE_HEADER_BLUR: f32 = 16.0;
 const STICKY_FILE_HEADER_TINT_ALPHA_DARK: f32 = 0.40;
 const STICKY_FILE_HEADER_TINT_ALPHA_LIGHT: f32 = 0.85;
 pub const HUNK_HEADER_HEIGHT: f32 = 28.0;
-pub const DIFF_LINE_HEIGHT: f32 = 21.0;
+pub const DIFF_LINE_HEIGHT: f32 = 22.0;
 pub const NOTICE_HEIGHT: f32 = 24.0;
 pub const BODY_BOTTOM_PAD: f32 = 8.0;
 /// Gutter width per line-number column.
@@ -86,7 +87,9 @@ pub const ACCENT_BAR_WIDTH: f32 = 3.0;
 pub const SPLIT_MARKER_WIDTH: f32 = 0.0;
 /// Hairline between the two split columns.
 pub const SPLIT_DIVIDER_WIDTH: f32 = 1.0;
-const DIFF_TEXT_SIZE: f32 = 12.0;
+/// The file editor's size (`files::preview::EDITOR_TEXT_SIZE`): code reads
+/// the same in a diff, a PR's Code tab and the editor.
+const DIFF_TEXT_SIZE: f32 = 13.0;
 const DIFF_TAB_SIZE: usize = 4;
 /// One shared `code_font_size` setting drives several surfaces that never
 /// agreed on a size historically. Each scales off its own baseline so the
@@ -898,7 +901,7 @@ impl DiffScope {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::WorkingTree => "Working tree",
+            Self::WorkingTree => "Uncommitted",
             Self::Branch => "Branch changes",
             Self::LatestTurn => "Latest turn",
             Self::History => "History",
@@ -3408,8 +3411,13 @@ impl Changes {
                 .unwrap_or_else(|| gpui::Empty.into_any_element()),
             DiffRow::HunkHeader { file, hunk } => files
                 .get(file as usize)
-                .and_then(|f| f.hunks.get(hunk as usize))
-                .map(|h| hunk_header_row(&h.header, &theme))
+                .and_then(|f| {
+                    let previous = (hunk as usize).checked_sub(1).and_then(|p| f.hunks.get(p));
+                    f.hunks.get(hunk as usize).map(|h| {
+                        let unchanged = unchanged_before(&h.header, previous.and_then(hunk_end));
+                        hunk_header_row(&h.header, unchanged, &theme)
+                    })
+                })
                 .unwrap_or_else(|| gpui::Empty.into_any_element()),
             DiffRow::Line {
                 file,
@@ -3420,11 +3428,11 @@ impl Changes {
                 let Some(file_diff) = files.get(file as usize) else {
                     return gpui::Empty.into_any_element();
                 };
-                let Some(line) = file_diff
-                    .hunks
-                    .get(hunk as usize)
-                    .and_then(|h| h.lines.get(line as usize))
-                else {
+                let Some(lines) = file_diff.hunks.get(hunk as usize).map(|h| &h.lines) else {
+                    return gpui::Empty.into_any_element();
+                };
+                let emphasis = line_emphasis(lines, line as usize);
+                let Some(line) = lines.get(line as usize) else {
                     return gpui::Empty.into_any_element();
                 };
                 let spans = highlight
@@ -3435,6 +3443,7 @@ impl Changes {
                 let row = diff_line_row(
                     line,
                     spans,
+                    &emphasis,
                     &theme,
                     gutter_px,
                     code_width,
@@ -3507,11 +3516,23 @@ impl Changes {
                 let shared_runs = mirrored
                     .then(|| left.map(|line| line_runs(line, highlight.as_deref(), &theme)))
                     .flatten();
+                // A changed pair marks the words that changed between its halves.
+                let (old_words, new_words) = match (left, right) {
+                    (Some(l), Some(r)) if l.kind == LineKind::Del && r.kind == LineKind::Add => {
+                        word_emphasis(&l.text, &r.text)
+                    }
+                    _ => Default::default(),
+                };
                 let cell = |line: Option<&DiffLine>, old: bool| {
                     line.map(|line| {
-                        let runs = shared_runs
-                            .clone()
-                            .unwrap_or_else(|| line_runs(line, highlight.as_deref(), &theme));
+                        let runs = shared_runs.clone().unwrap_or_else(|| {
+                            emphasize(
+                                line_runs(line, highlight.as_deref(), &theme),
+                                if old { &old_words } else { &new_words },
+                                line.kind,
+                                &theme,
+                            )
+                        });
                         let number = if old { line.old_no } else { line.new_no };
                         split_line_cell(
                             line,
@@ -3741,16 +3762,31 @@ impl Changes {
                 .size(px(14.0))
                 .flex_none(),
             )
-            .child(
+            .child({
+                // Linear's order: the name, then where it lives.
+                let (directory, name) = match file.path.rsplit_once('/') {
+                    Some((directory, name)) => (format!("{directory}/"), name.to_owned()),
+                    None => (String::new(), file.path.clone()),
+                };
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .flex()
+                    .gap(px(6.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .font_family(theme.font_mono.clone())
                     .text_size(px(12.0))
-                    .text_color(theme.text_dim)
-                    .child(SharedString::from(file.path.clone())),
-            )
+                    .child(div().flex_none().text_color(theme.text).child(name))
+                    .child(
+                        div()
+                            .flex_shrink(1.0)
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.text_muted)
+                            .child(directory),
+                    )
+            })
             .when(file.binary, |el| {
                 el.child(
                     div()
@@ -4513,6 +4549,166 @@ impl Changes {
     }
 }
 
+/// Row washes, Linear-strong: a changed line reads at a glance, and the
+/// words that changed inside it sit on a deeper wash of the same hue.
+const ADD_WASH: f32 = 0.11;
+const DEL_WASH: f32 = 0.13;
+const ADD_WORD_WASH: f32 = 0.26;
+const DEL_WORD_WASH: f32 = 0.30;
+
+/// The line a changed line pairs with: the k-th deletion of a block with the
+/// k-th addition right after it, and back. `kind_at` is `None` past the
+/// block's edges (hunk headers, other files).
+pub(crate) fn partner(len: usize, kind_at: impl Fn(usize) -> Option<LineKind>, ix: usize) -> Option<usize> {
+    let is = |i: usize, kind: LineKind| i < len && kind_at(i) == Some(kind);
+    let run_start = |mut i: usize, kind: LineKind| {
+        while i > 0 && is(i - 1, kind) {
+            i -= 1;
+        }
+        i
+    };
+    match kind_at(ix)? {
+        LineKind::Del => {
+            let start = run_start(ix, LineKind::Del);
+            let mut end = ix;
+            while is(end, LineKind::Del) {
+                end += 1;
+            }
+            let other = end + (ix - start);
+            (other < len && (end..=other).all(|i| is(i, LineKind::Add))).then_some(other)
+        }
+        LineKind::Add => {
+            let start = run_start(ix, LineKind::Add);
+            let dels = run_start(start, LineKind::Del);
+            let other = dels + (ix - start);
+            (other < start).then_some(other)
+        }
+        _ => None,
+    }
+}
+
+/// The byte ranges that changed between a deleted line and the added line
+/// replacing it, word by word: `(old, new)`. Empty when the lines share too
+/// little for word marks to help (the whole row's wash already says it).
+pub(crate) fn word_emphasis(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    // ponytail: diffed per drawn row; cache per line if long hunks show in profiles.
+    if old.len() > 2_000 || new.len() > 2_000 {
+        return Default::default();
+    }
+    // Words, runs of space, and each other character alone: a changed comma
+    // marks the comma, not the word it hangs on.
+    fn tokens(text: &str) -> Vec<&str> {
+        let class = |c: char| if c.is_alphanumeric() || c == '_' { 0 } else if c.is_whitespace() { 1 } else { 2 };
+        let mut out = Vec::new();
+        let mut start = 0;
+        let mut chars = text.char_indices().peekable();
+        while let Some((_, c)) = chars.next() {
+            let joins = |next: char| class(c) < 2 && class(next) == class(c);
+            if chars.peek().is_some_and(|&(_, next)| joins(next)) {
+                continue;
+            }
+            let end = chars.peek().map_or(text.len(), |&(j, _)| j);
+            out.push(&text[start..end]);
+            start = end;
+        }
+        out
+    }
+    let (old_tokens, new_tokens) = (tokens(old), tokens(new));
+    let diff = similar::TextDiff::from_slices(&old_tokens, &new_tokens);
+    let (mut o, mut n) = (0, 0);
+    let (mut olds, mut news): (Vec<Range<usize>>, Vec<Range<usize>>) = (Vec::new(), Vec::new());
+    let push = |ranges: &mut Vec<Range<usize>>, range: Range<usize>| match ranges.last_mut() {
+        Some(last) if last.end == range.start => last.end = range.end,
+        _ => ranges.push(range),
+    };
+    for change in diff.iter_all_changes() {
+        let len = change.value().len();
+        match change.tag() {
+            similar::ChangeTag::Equal => {
+                o += len;
+                n += len;
+            }
+            similar::ChangeTag::Delete => {
+                push(&mut olds, o..o + len);
+                o += len;
+            }
+            similar::ChangeTag::Insert => {
+                push(&mut news, n..n + len);
+                n += len;
+            }
+        }
+    }
+    let changed = |ranges: &[Range<usize>]| ranges.iter().map(|r| r.len()).sum::<usize>();
+    let mostly = |ranges: &[Range<usize>], total: usize| total > 0 && changed(ranges) * 10 > total * 6;
+    if mostly(&olds, old.trim().len()) || mostly(&news, new.trim().len()) {
+        return Default::default();
+    }
+    (olds, news)
+}
+
+/// [`word_emphasis`] for line `ix` of `lines`, on its own side.
+pub(crate) fn line_emphasis(lines: &[DiffLine], ix: usize) -> Vec<Range<usize>> {
+    let Some(other) = partner(lines.len(), |i| lines.get(i).map(|l| l.kind), ix) else {
+        return Vec::new();
+    };
+    let (line, other) = (&lines[ix], &lines[other]);
+    match line.kind {
+        LineKind::Del => word_emphasis(&line.text, &other.text).0,
+        _ => word_emphasis(&other.text, &line.text).1,
+    }
+}
+
+/// `runs` with the changed words of a `kind` line on its deeper wash.
+pub(crate) fn emphasize(
+    runs: Vec<gpui::TextRun>,
+    ranges: &[Range<usize>],
+    kind: LineKind,
+    theme: &Theme,
+) -> Vec<gpui::TextRun> {
+    let wash = match kind {
+        LineKind::Add => add_color(theme).opacity(ADD_WORD_WASH),
+        LineKind::Del => del_color(theme).opacity(DEL_WORD_WASH),
+        _ => return runs,
+    };
+    if ranges.is_empty() {
+        return runs;
+    }
+    let mut out = Vec::with_capacity(runs.len() + ranges.len() * 2);
+    let mut start = 0;
+    for run in runs {
+        let end = start + run.len;
+        let mut cut = start;
+        for range in ranges {
+            if range.end <= cut || range.start >= end {
+                continue;
+            }
+            let (a, b) = (range.start.max(cut), range.end.min(end));
+            if a > cut {
+                out.push(gpui::TextRun { len: a - cut, ..run.clone() });
+            }
+            out.push(gpui::TextRun { len: b - a, background_color: Some(wash), ..run.clone() });
+            cut = b;
+        }
+        if cut < end {
+            out.push(gpui::TextRun { len: end - cut, ..run.clone() });
+        }
+        start = end;
+    }
+    out
+}
+
+/// How many new-side lines a hunk skips over since the last one (or the
+/// top of the file).
+pub(crate) fn unchanged_before(header: &str, previous_end: Option<u32>) -> Option<u32> {
+    let (_, new_start) = parse_hunk_header(header)?;
+    new_start.checked_sub(previous_end.unwrap_or(0) + 1).filter(|n| *n > 0)
+}
+
+/// The last new-side line a hunk reaches.
+fn hunk_end(hunk: &Hunk) -> Option<u32> {
+    hunk.lines.iter().rev().find_map(|line| line.new_no)
+}
+
 /// Green for additions — sampled from the reference diff (soft emerald).
 pub(crate) fn add_color(theme: &Theme) -> gpui::Hsla {
     theme.diff_add // emerald-400
@@ -4538,20 +4734,47 @@ pub(crate) fn notice_row(notice: String, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// One `@@ … @@` hunk-header row on the bluish-grey wash.
-pub(crate) fn hunk_header_row(header: &str, theme: &Theme) -> AnyElement {
+/// A hunk's seam, as Linear draws it: the enclosing scope the header names,
+/// and how many unchanged lines it skips, on the pane's own tone.
+pub(crate) fn hunk_header_row(header: &str, unchanged: Option<u32>, theme: &Theme) -> AnyElement {
+    // `@@ -1,2 +3,4 @@ fn scope()` → `fn scope()`.
+    let scope = header
+        .strip_prefix("@@")
+        .and_then(|rest| rest.split_once("@@"))
+        .map_or(header, |(_, scope)| scope)
+        .trim()
+        .to_owned();
     div()
         .h(px(HUNK_HEADER_HEIGHT))
         .w_full()
         .flex_none()
         .flex()
         .items_center()
+        .gap(px(Theme::SPACE_LG))
         .px(px(Theme::SPACE_LG))
-        .bg(theme.diff_hunk_bg)
-        .font_family(theme.font_mono.clone())
-        .text_size(px(11.0))
+        .bg(theme.ink(0.02))
+        .text_size(px(11.5))
         .text_color(theme.text_faint)
-        .child(SharedString::from(header.to_string()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_family(theme.font_mono.clone())
+                .child(SharedString::from(scope)),
+        )
+        .children(unchanged.map(|n| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .child(crate::icons::icon(crate::icons::ALT_ARROW_UP).size(px(12.0)))
+                .child(SharedString::from(format!(
+                    "{n} unchanged line{}",
+                    if n == 1 { "" } else { "s" }
+                )))
+        }))
         .into_any_element()
 }
 
@@ -4630,7 +4853,7 @@ pub(crate) fn readonly_diff_line(
     theme: &Theme,
     gutter_px: f32,
 ) -> AnyElement {
-    diff_line_row(line, spans, theme, gutter_px, DiffCodeWidth::Clipped, None)
+    diff_line_row(line, spans, &[], theme, gutter_px, DiffCodeWidth::Clipped, None)
 }
 
 /// Read-only unified row whose code plane scrolls with `scroll` while the
@@ -4639,6 +4862,7 @@ pub(crate) fn readonly_diff_line(
 pub(crate) fn readonly_scrolled_diff_line(
     line: &DiffLine,
     spans: &[commutator_syntax::HighlightSpan],
+    emphasis: &[Range<usize>],
     theme: &Theme,
     gutter_px: f32,
     text_width: f32,
@@ -4648,6 +4872,7 @@ pub(crate) fn readonly_scrolled_diff_line(
     diff_line_row(
         line,
         spans,
+        emphasis,
         theme,
         gutter_px,
         DiffCodeWidth::Scrollable(DiffHorizontalMetrics {
@@ -4665,6 +4890,8 @@ pub(crate) fn readonly_scrolled_diff_line(
 pub(crate) fn readonly_split_line(
     left: Option<(&DiffLine, &[commutator_syntax::HighlightSpan])>,
     right: Option<(&DiffLine, &[commutator_syntax::HighlightSpan])>,
+    old_words: &[Range<usize>],
+    new_words: &[Range<usize>],
     theme: &Theme,
     gutter_px: f32,
     text_width: f32,
@@ -4678,11 +4905,16 @@ pub(crate) fn readonly_split_line(
     let cell = |side: Option<(&DiffLine, &[commutator_syntax::HighlightSpan])>, old: bool| {
         let content = side
             .map(|(line, spans)| {
-                let runs = render::runs_for_syntax_line_with_plain(
-                    &line.text,
-                    spans,
-                    &font(theme.font_mono.clone()),
-                    theme.text.opacity(0.92),
+                let runs = emphasize(
+                    render::runs_for_syntax_line_with_plain(
+                        &line.text,
+                        spans,
+                        &font(theme.font_mono.clone()),
+                        theme.text.opacity(0.92),
+                        theme,
+                    ),
+                    if old { old_words } else { new_words },
+                    line.kind,
                     theme,
                 );
                 split_line_cell(
@@ -4712,6 +4944,7 @@ pub(crate) fn readonly_split_line(
 fn diff_line_row(
     line: &DiffLine,
     spans: &[commutator_syntax::HighlightSpan],
+    emphasis: &[Range<usize>],
     theme: &Theme,
     gutter_px: f32,
     code_width: DiffCodeWidth,
@@ -4725,11 +4958,8 @@ fn diff_line_row(
         );
     }
 
-    // Row tints sampled from the reference: ~5–6% washes over the pane tone.
-    let mut add_bg = add_color(theme);
-    add_bg.a = 0.055;
-    let mut del_bg = del_color(theme);
-    del_bg.a = 0.055;
+    let add_bg = add_color(theme).opacity(ADD_WASH);
+    let del_bg = del_color(theme).opacity(DEL_WASH);
 
     // ponytail: no +/− glyphs for now (the row colour says it); the marker
     // column stays as a narrow spacer until the marker is redesigned.
@@ -4762,11 +4992,16 @@ fn diff_line_row(
             ))
     };
     let mono = font(theme.font_mono.clone());
-    let runs = render::runs_for_syntax_line_with_plain(
-        &line.text,
-        spans,
-        &mono,
-        theme.text.opacity(0.92),
+    let runs = emphasize(
+        render::runs_for_syntax_line_with_plain(
+            &line.text,
+            spans,
+            &mono,
+            theme.text.opacity(0.92),
+            theme,
+        ),
+        emphasis,
+        line.kind,
         theme,
     );
     let content_width = match code_width {
@@ -4800,14 +5035,19 @@ fn diff_line_row(
         )
         // One number column (Zed's): the new file's line; a deleted line has
         // none there, its colour says what it is.
-        .child(gutter(
-            if line.kind == LineKind::Del { None } else { line.new_no },
-            if line.kind == LineKind::Add {
-                number_color
-            } else {
-                theme.text_faint.opacity(0.8)
-            },
-        ))
+        // A deleted line has no number on the new side: its `−` says so.
+        .child(if line.kind == LineKind::Del {
+            gutter(None, number_color).child("−")
+        } else {
+            gutter(
+                line.new_no,
+                if line.kind == LineKind::Add {
+                    number_color
+                } else {
+                    theme.text_faint.opacity(0.8)
+                },
+            )
+        })
         .child(div().w(px(MARKER_WIDTH)).flex_none())
         .child(code_text_viewport(
             line.text.clone(),
@@ -4872,10 +5112,8 @@ fn split_line_cell(
     code_width: DiffCodeWidth,
     scroll: Option<DiffCodeScroll>,
 ) -> gpui::Div {
-    let mut add_bg = add_color(theme);
-    add_bg.a = 0.055;
-    let mut del_bg = del_color(theme);
-    del_bg.a = 0.055;
+    let add_bg = add_color(theme).opacity(ADD_WASH);
+    let del_bg = del_color(theme).opacity(DEL_WASH);
     let (row_bg, accent, number_color) = match line.kind {
         LineKind::Add => (
             Some(add_bg),
@@ -5043,9 +5281,11 @@ pub(crate) fn render_file_body_with_syntax(
     for notice in file_notices(file) {
         children.push(notice_row(notice, theme));
     }
+    let mut previous_end = None;
     for hunk in &file.hunks {
-        children.push(hunk_header_row(&hunk.header, theme));
-        for line in &hunk.lines {
+        children.push(hunk_header_row(&hunk.header, unchanged_before(&hunk.header, previous_end), theme));
+        previous_end = hunk_end(hunk).or(previous_end);
+        for (ix, line) in hunk.lines.iter().enumerate() {
             let spans = highlights
                 .as_deref()
                 .map(|highlights| highlights.spans(line))
@@ -5053,6 +5293,7 @@ pub(crate) fn render_file_body_with_syntax(
             children.push(diff_line_row(
                 line,
                 spans,
+                &line_emphasis(&hunk.lines, ix),
                 theme,
                 gutter_px,
                 DiffCodeWidth::Clipped,
@@ -5102,7 +5343,9 @@ fn render_file_body_upto(
             if y >= max_px {
                 break 'build;
             }
-            children.push(hunk_header_row(&hunk.header, theme));
+            let previous = hunk_ix.checked_sub(1).and_then(|p| file.hunks.get(p));
+            let unchanged = unchanged_before(&hunk.header, previous.and_then(hunk_end));
+            children.push(hunk_header_row(&hunk.header, unchanged, theme));
             y += HUNK_HEADER_HEIGHT;
             match mode {
                 DiffMode::Unified => {
@@ -5113,6 +5356,7 @@ fn render_file_body_upto(
                         children.push(diff_line_row(
                             line,
                             spans_for(line),
+                            &line_emphasis(&hunk.lines, line_ix),
                             theme,
                             gutter_px,
                             code_width,
@@ -5453,6 +5697,30 @@ similarity index 90%
 rename from old_name.rs
 rename to new_name.rs
 ";
+
+    #[test]
+    fn changed_lines_pair_and_mark_their_changed_words() {
+        use LineKind::*;
+        let kinds = [Context, Del, Del, Add, Add, Add, Context];
+        let at = |i: usize| kinds.get(i).copied();
+        assert_eq!(partner(kinds.len(), at, 1), Some(3));
+        assert_eq!(partner(kinds.len(), at, 2), Some(4));
+        assert_eq!(partner(kinds.len(), at, 4), Some(2));
+        assert_eq!(partner(kinds.len(), at, 5), None);
+        assert_eq!(partner(kinds.len(), at, 0), None);
+        let (old, new) = word_emphasis("force stop, view delete and PAUSE", "force stop and view delete");
+        assert_eq!(&"force stop, view delete and PAUSE"[old[0].clone()], ",");
+        assert!(!new.is_empty());
+        // Nothing in common: the row's own wash says it.
+        assert_eq!(word_emphasis("alpha beta", "gamma delta"), (vec![], vec![]));
+    }
+
+    #[test]
+    fn hunks_count_the_lines_they_skip() {
+        assert_eq!(unchanged_before("@@ -191,14 +191,13 @@ SDK", None), Some(190));
+        assert_eq!(unchanged_before("@@ -447,3 +446,78 @@", Some(203)), Some(242));
+        assert_eq!(unchanged_before("@@ -1,3 +1,3 @@", None), None);
+    }
 
     #[test]
     fn parses_files_hunks_and_lines() {
@@ -6507,8 +6775,8 @@ rename to new_name.rs
         );
     }
 
-    /// The regression this guards: rendering the diff at the raw shared
-    /// setting silently enlarged it from 12.0 to 12.5 on a fresh install.
+    /// The default setting draws diffs at the file editor's 13 px, not at
+    /// the raw 12.5 setting.
     #[test]
     fn the_default_code_font_size_reproduces_the_historical_diff_size() {
         let theme = Theme::dark();

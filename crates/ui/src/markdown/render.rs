@@ -656,8 +656,9 @@ pub fn render_block(
                     .and_then(|block| match block {
                         Block::Paragraph { runs } => runs.first()?.style.task.as_ref(),
                         _ => None,
-                    })
-                    .filter(|_| opts.tasks.is_some());
+                    });
+                // Without `tasks` (PR bodies, transcripts) the box is drawn
+                // read-only rather than leaving `[x]` as text.
                 let marker: gpui::AnyElement = if let Some(task) = task {
                     let toggle = opts.tasks.as_ref().and_then(|ui| ui.toggle.clone());
                     let marker = task.clone();
@@ -682,7 +683,6 @@ pub fn render_block(
                             .disabled(toggle.is_none())
                             .when(toggle.is_some(), |checkbox| checkbox.cursor_pointer())
                             .focus_visible(|style| style.border_color(theme.text))
-                            .styles(|styles| styles.disabled(|style| style.opacity(0.5)))
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation()
                             })
@@ -693,7 +693,7 @@ pub fn render_block(
                             .border_color(if task.checked {
                                 theme.accent
                             } else {
-                                theme.border
+                                theme.text_faint
                             })
                             .bg(if task.checked {
                                 theme.accent

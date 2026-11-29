@@ -266,7 +266,7 @@ impl PullRequestDetailPage {
                     .gap(px(8.0))
                     .text_size(crate::typography::ui_rems(12.0))
                     .text_color(theme.text_muted)
-                    .child(crate::loaders::ring_spinner(
+                    .child(crate::loaders::grid_spinner(
                         "pr-comment-pending-spinner",
                         12.0,
                         theme.text_muted,
@@ -406,7 +406,7 @@ impl PullRequestDetailPage {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(crate::loaders::ring_spinner(
+                                    .child(crate::loaders::grid_spinner(
                                         "pr-send-spinner",
                                         12.0,
                                         theme.text_muted,

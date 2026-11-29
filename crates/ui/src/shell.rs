@@ -599,9 +599,9 @@ impl SettingsSection {
     pub const ALL: [SettingsSection; 12] = [
         SettingsSection::General,
         SettingsSection::Appearance,
-        SettingsSection::Chat,
         SettingsSection::Notifications,
         SettingsSection::Shortcuts,
+        SettingsSection::Chat,
         SettingsSection::Harnesses,
         SettingsSection::Mcp,
         SettingsSection::Devices,
@@ -676,10 +676,10 @@ impl SettingsSection {
         })
     }
 
-    /// Nav groups are separated by spacing alone: preferences, providers and
-    /// devices, then workspace data.
+    /// Nav groups are separated by spacing alone: preferences; chat,
+    /// providers and devices; then workspace data.
     fn starts_nav_group(self) -> bool {
-        matches!(self, Self::Harnesses | Self::Files)
+        matches!(self, Self::Chat | Self::Files)
     }
 
     /// Sidebar + header label (commutator settings-sidebar.tsx SECTIONS / __root.tsx
@@ -4595,6 +4595,7 @@ impl Shell {
                         replay_baseline: Some(commutator_doc::TranscriptBaseline::capture(&entries)),
                         frame: commutator_doc::TranscriptFrame::Reset { reset: entries },
                         context_usage: None,
+                        prompt_suggestion: None,
                     };
                     let prepared = crate::transcript::TranscriptPreparation::default()
                         .prepare(&update)
@@ -11746,7 +11747,11 @@ impl Shell {
         let muted = theme.text_muted;
         let border = theme.border;
         let border_strong = theme.border_strong;
-        let row = |id: &'static str, icon_path: &'static str, title: &'static str| {
+        let has_pull_request = self.focused_chat_pull_request(cx).is_some();
+        let row_with = move |id: &'static str,
+                             icon_path: &'static str,
+                             title: &'static str,
+                             enabled: bool| {
             div()
                 .id(id)
                 .w_full()
@@ -11760,8 +11765,11 @@ impl Shell {
                 .flex_row()
                 .items_center()
                 .gap(px(10.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(crate::theme::ink(0.05)).border_color(border_strong))
+                .when(enabled, |el| {
+                    el.cursor_pointer()
+                        .hover(move |s| s.bg(crate::theme::ink(0.05)).border_color(border_strong))
+                })
+                .when(!enabled, |el| el.opacity(0.4))
                 .child(icon(icon_path).size(px(15.0)).flex_none().text_color(muted))
                 .child(
                     div()
@@ -11771,6 +11779,7 @@ impl Shell {
                         .child(SharedString::from(title)),
                 )
         };
+        let row = |id, icon_path, title| row_with(id, icon_path, title, true);
         div()
             .size_full()
             .relative()
@@ -11812,6 +11821,20 @@ impl Shell {
                                 }),
                             ),
                         )
+                        .child({
+                            // No pull request for this branch yet: shown, not clickable.
+                            row_with(
+                                "surface-card-pull-request",
+                                icons::PULL_REQUEST,
+                                "Pull request",
+                                has_pull_request,
+                            )
+                            .when(has_pull_request, |row| {
+                                row.on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_focused_chat_pull_request(window, cx);
+                                }))
+                            })
+                        })
                     }),
             )
             .into_any_element()
@@ -11839,6 +11862,7 @@ impl Shell {
         }
         let rows = self.right_surface_rows(cx);
         let count = rows.len();
+        let has_pull_request = self.focused_chat_pull_request(cx).is_some();
         let active = self.resolved_right_active(cx);
         let drag = self
             .right_tab_drag
@@ -12242,6 +12266,38 @@ impl Shell {
                                     )
                                     .child(SharedString::from("History")),
                             )
+                            .child({
+                                let glyph = icon(icons::PULL_REQUEST)
+                                    .size(px(13.0))
+                                    .text_color(theme.text_muted);
+                                let label = SharedString::from("Pull request");
+                                if has_pull_request {
+                                    popover::menu_row(&theme, false, "right-plus-pull-request")
+                                        .id("right-plus-pull-request-row")
+                                        .child(glyph)
+                                        .child(label)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.close_right_plus(cx);
+                                            this.open_focused_chat_pull_request(window, cx);
+                                        }))
+                                        .into_any_element()
+                                } else {
+                                    // No pull request for this branch: dimmed, no hover, no click.
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .px(px(8.0))
+                                        .py(px(6.0))
+                                        .text_size(crate::typography::ui_rems(13.0))
+                                        .text_color(theme.text.opacity(0.9))
+                                        .opacity(0.4)
+                                        .child(glyph)
+                                        .child(label)
+                                        .into_any_element()
+                                }
+                            })
                         }),
                 )
                 .into_any_element();
@@ -12929,6 +12985,14 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &RandomWallpaper, _, cx| {
                 this.random_wallpaper(cx);
+            }))
+            // ⌘⌥I outside the browser (a focused browser handles it itself): the tab the panel shows
+            .on_action(cx.listener(|this, _: &crate::browser::ToggleDevTools, _, cx| {
+                if let RightSurface::Browser(id) = this.resolved_right_active(cx)
+                    && let Some(browser) = this.browsers.get(&id).cloned()
+                {
+                    browser.update(cx, |browser, cx| browser.toggle_devtools(cx));
+                }
             }))
             .on_action(cx.listener(
                 |this, action: &crate::pull_request_detail::OpenPullRequest, window, cx| {

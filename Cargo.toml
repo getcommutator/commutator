@@ -34,7 +34,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.20"
+version = "0.3.21"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -173,6 +173,11 @@ debug = true
 
 [profile.dev-debug.package."*"]
 debug = true
+
+# Every scroll frame re-renders whole pages (PR detail, diffs); at opt-level 0
+# the dev app drops frames that release builds don't.
+[profile.dev.package.commutator-ui]
+opt-level = 1
 
 # Scenes rasterize in software every frame the camera moves.
 [profile.dev.package.commutator-visual]

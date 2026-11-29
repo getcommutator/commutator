@@ -102,7 +102,7 @@ pub fn normalize_address(input: &str) -> Result<String, &'static str> {
 
 /// What's typed in the address field: an address when it reads as one, else
 /// a web search for it (a space, or a host without a dot, port or localhost).
-pub fn typed_address(input: &str) -> String {
+pub fn typed_address(input: &str, engine: crate::settings::SearchEngine) -> String {
     let text = input.trim();
     let host = text.split(['/', '?', '#']).next().unwrap_or_default();
     let address = text.contains("://")
@@ -112,7 +112,7 @@ pub fn typed_address(input: &str) -> String {
         return text.to_string();
     }
     let query: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
-    format!("https://duckduckgo.com/?q={query}")
+    engine.search_url(&query)
 }
 
 /// Chat links require an explicit web authority; never infer a scheme or
@@ -199,10 +199,10 @@ mod tests {
     }
     #[test]
     fn typed_text_that_is_no_address_searches() {
-        assert_eq!(typed_address("rust lifetimes"), "https://duckduckgo.com/?q=rust+lifetimes");
-        assert_eq!(typed_address("gpui"), "https://duckduckgo.com/?q=gpui");
+        assert_eq!(typed_address("rust lifetimes", Default::default()), "https://duckduckgo.com/?q=rust+lifetimes");
+        assert_eq!(typed_address("gpui", Default::default()), "https://duckduckgo.com/?q=gpui");
         for kept in ["localhost:3000", "localhost", "docs.rs/gpui", "https://x.dev/a b", ""] {
-            assert_eq!(typed_address(kept), kept);
+            assert_eq!(typed_address(kept, Default::default()), kept);
         }
     }
     #[test]

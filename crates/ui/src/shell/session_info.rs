@@ -111,7 +111,7 @@ fn pull_request_status(
         change_request_assessment::CiState,
     };
     match pr.state {
-        State::Merged => return ("Merged", theme.code_text),
+        State::Merged => return ("Merged", crate::change_requests::merged_color(theme)),
         State::Closed => return ("Closed", theme.danger),
         State::Open => {}
     }
@@ -426,7 +426,7 @@ impl Shell {
         });
 
         // ── The branch's pull request (t3code's card): state-tinted glyph,
-        // the title on two lines, then the number and where it stands.
+        // one-line title, then the number and where it stands.
         let pull_request = self
             .state
             .read(cx)
@@ -475,7 +475,8 @@ impl Shell {
                             .gap(px(4.0))
                             .child(
                                 div()
-                                    .line_clamp(2)
+                                    .min_w_0()
+                                    .truncate()
                                     .child(SharedString::from(pr.title.replace(['\r', '\n'], " "))),
                             )
                             .child(

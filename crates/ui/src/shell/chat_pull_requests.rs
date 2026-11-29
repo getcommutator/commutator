@@ -18,6 +18,23 @@ impl Shell {
         matches!(self.route, Route::Chat) && !self.active_chat.is_empty()
     }
 
+    /// The focused session's branch pull request — its URL and device — for
+    /// the right pane's Pull request item; `None` disables the item.
+    pub(super) fn focused_chat_pull_request(&self, cx: &App) -> Option<(String, String)> {
+        let state = self.state.read(cx);
+        let chat = state.selected_chat_row()?;
+        let pr = state.change_request_for_chat(chat)?;
+        Some((pr.url.clone(), chat.device_id.clone()))
+    }
+
+    /// The Pull request item's click: the focused session's pull request,
+    /// opened where Settings sends pull requests.
+    pub(super) fn open_focused_chat_pull_request(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some((url, device)) = self.focused_chat_pull_request(cx) {
+            crate::pull_request_detail::open_on_device(&url, Some(device), window, cx);
+        }
+    }
+
     /// Open `url` as a tab in the focused session's pane, or activate the
     /// tab that already shows it there. `device` reads it from another
     /// device's engine; `None` reads it here.
@@ -98,7 +115,7 @@ impl Shell {
         let page = self.chat_pull_requests.get(&id)?.page.read(cx);
         let (number, title) = page.identity();
         let detail = match number {
-            Some(number) => format!("#{number} {title}"),
+            Some(number) => format!("{number} {title}"),
             None => title.clone(),
         };
         Some((title.into(), detail.into()))

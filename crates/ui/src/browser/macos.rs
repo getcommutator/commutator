@@ -88,6 +88,7 @@ impl BrowserData {
         let configuration = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
         unsafe {
             configuration.setWebsiteDataStore(data.store.as_ref().unwrap());
+            configuration.setApplicationNameForUserAgent(Some(&NSString::from_str(&safari_token())));
         }
         configuration
     }
@@ -114,6 +115,26 @@ impl BrowserData {
             }
         }
     }
+}
+
+/// What Safari puts after WebKit's part of its user agent, which a WKWebView leaves out. Sites tell Safari by it:
+/// Proton's sign-in, finding neither Safari nor Chrome, asks its extension by `postMessage`, which the Chrome build
+/// never answers, and times out.
+fn safari_token() -> String {
+    let major = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion().majorVersion;
+    format!("Version/{}.0 Safari/605.1.15", safari_major(major))
+}
+
+/// Safari's major version on macOS `major`: 26 and later share it, before that Safari ran three ahead (15 → 18).
+fn safari_major(major: isize) -> isize {
+    if major >= 26 { major } else { major + 3 }
+}
+
+#[test]
+fn safari_versions() {
+    assert_eq!(safari_major(15), 18);
+    assert_eq!(safari_major(26), 26);
+    assert_eq!(safari_major(27), 27);
 }
 
 /// macOS 12/13 have only a single default persistent store. Do not silently
@@ -512,7 +533,7 @@ impl NativePage {
             let browser_key = matches!(
                 combo.as_str(),
                 "cmd-l" | "cmd-t" | "cmd-w" | "cmd-[" | "cmd-]" | "cmd-shift-r" | "cmd-k" | "cmd-,"
-                    | "cmd-alt-i"
+                    | "cmd-alt-i" | "cmd-=" | "cmd--" | "cmd-0"
             );
             let app_key = monitor_shortcuts
                 .borrow()
@@ -888,8 +909,26 @@ impl Host {
         }
     }
     /// Runs `script` in the page; `done` gets its result as JSON.
+    // Straight to WebKit: wry queues scripts (and drops their callbacks) until
+    // its own navigation delegate sees a load finish, and ours replaces it.
     pub fn eval_with_callback(&self, script: &str, done: impl Fn(String) + Send + 'static) {
-        let _ = self.web.evaluate_script_with_callback(script, done);
+        let handler = block2::RcBlock::new(move |value: *mut AnyObject, _: *mut NSError| {
+            let json = unsafe { value.as_ref() }.and_then(|value| {
+                let data = unsafe {
+                    objc2_foundation::NSJSONSerialization::dataWithJSONObject_options_error(
+                        value,
+                        objc2_foundation::NSJSONWritingOptions::FragmentsAllowed,
+                    )
+                }
+                .ok()?;
+                Some(String::from_utf8_lossy(&data.to_vec()).into_owned())
+            });
+            done(json.unwrap_or_default());
+        });
+        unsafe {
+            self.view
+                .evaluateJavaScript_completionHandler(&NSString::from_str(script), Some(&handler));
+        }
     }
     /// Removes the data of `kinds` WebKit keeps for `host`'s site in this
     /// profile's store: the records named `host` or a domain it is under.

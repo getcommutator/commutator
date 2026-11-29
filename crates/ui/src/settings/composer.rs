@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use commutator_proto::{AccessMode, HarnessId, ReasoningLevel};
+use commutator_proto::{HarnessId, ReasoningLevel};
 
 const FILE_NAME: &str = "composer-defaults.json";
 
@@ -73,15 +73,9 @@ pub struct ComposerDefaults {
     pub no_project: bool,
     /// Starred models (the picker's favorites rail), in starring order.
     pub favorites: Vec<FavoriteModel>,
-    /// Last access mode picked on the new-chat canvas (Zeron's
-    /// `chat_new_defaults.access`). A mode changed inside a chat stays that
-    /// chat's own. `None` = never picked: full access, every chat's mode
-    /// before modes existed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub access: Option<AccessMode>,
-    /// Plan mode as last switched on the new-chat canvas.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub plan: bool,
+    /// Last access mode picked; `None` = never picked (full access, as
+    /// before modes). Clamped per harness by `AccessMode::honored_by`.
+    pub access: Option<commutator_proto::AccessMode>,
 }
 
 impl ComposerDefaults {

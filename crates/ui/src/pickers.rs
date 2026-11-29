@@ -25,7 +25,8 @@ use gpui::{
 
 use commutator_engine::registry::{HarnessDescriptor, TitleSettings};
 use commutator_proto::{
-    AccessMode, ChatConfig, FolderListing, HarnessId, Model, ReasoningLevel, RepoRef, SandboxLevel, Space,
+    AccessMode, ChatConfig, FolderListing, HarnessId, Model, ReasoningLevel, RepoRef,
+    SandboxLevel, Space,
 };
 use commutator_rpc::methods;
 
@@ -98,6 +99,10 @@ pub struct DraftConfig {
     pub harness: Option<HarnessId>,
     pub model: Option<String>,
     pub reasoning: Option<ReasoningLevel>,
+    /// Access mode picked on the new-chat canvas (else the remembered one).
+    pub access: Option<AccessMode>,
+    /// Plan mode for the new chat's first run.
+    pub plan: bool,
     /// The picked ref (base branch in NewWorktree mode; a worktree's branch
     /// when reusing one). `None` = the repo's current branch.
     pub branch: Option<String>,
@@ -148,9 +153,7 @@ pub struct ResolvedRunConfig {
     pub model: Option<String>,
     pub reasoning: Option<ReasoningLevel>,
     pub model_options: serde_json::Map<String, serde_json::Value>,
-    /// The access mode the run asks for (see [`offered_access`]).
     pub access: AccessMode,
-    /// Plan mode: explore and propose before changing anything.
     pub plan: bool,
 }
 
@@ -168,42 +171,6 @@ impl ResolvedRunConfig {
         })
     }
 }
-
-// ---------------------------------------------------------------------------
-// Pure: access modes
-// ---------------------------------------------------------------------------
-
-/// The mode a run asks for when `wanted` meets an agent offering `modes`
-/// (its `HarnessDescriptor::access_modes`, least to most trusting). `None`
-/// when the agent offers none: it ignores the mode, the composer hides the
-/// chip, and the run asks for the default. Otherwise always one of `modes`:
-/// the wanted mode, else what the engine would honor it as
-/// ([`AccessMode::honored_by`]), else the least trusting mode offered — a
-/// remembered mode never silently grows into more access.
-pub fn offered_access(wanted: AccessMode, modes: &[AccessMode]) -> Option<AccessMode> {
-    let first = *modes.first()?;
-    Some(
-        wanted
-            .honored_by(modes)
-            .filter(|mode| modes.contains(mode))
-            .unwrap_or(first),
-    )
-}
-
-/// Each mode's glyph: it waits for you (a raised hand), edits go through (a
-/// wand), the agent's reviewer vets each action (a shield), nothing is held
-/// back (an open padlock).
-pub fn access_icon(mode: AccessMode) -> &'static str {
-    match mode {
-        AccessMode::Supervised => crate::icons::HAND_SHAKE,
-        AccessMode::AutoAcceptEdits => crate::icons::MAGIC_STICK_3,
-        AccessMode::Auto => crate::icons::SHIELD_CHECK,
-        AccessMode::FullAccess => crate::icons::LOCK_KEYHOLE_UNLOCKED,
-    }
-}
-
-const PLAN_LABEL: &str = "Plan mode";
-const PLAN_DESCRIPTION: &str = "Explore and propose a plan before changing anything.";
 
 // ---------------------------------------------------------------------------
 // Pure: default resolution (no "Default" placeholders — a concrete pick always)
@@ -722,8 +689,7 @@ pub enum PickerKind {
     /// New-session canvas only: the device project-less sessions run on (a
     /// project pick implies its own host and overrides this).
     Device,
-    /// The access mode (and plan mode, where the agent has one) — the
-    /// footer's leading chip, new chat and session alike.
+    /// What the agent may do without asking, plus the plan-mode switch.
     Access,
 }
 
@@ -1023,6 +989,8 @@ impl Pickers {
                 this.config.harness = None;
                 this.config.model = None;
                 this.config.reasoning = None;
+                this.config.access = None;
+                this.config.plan = false;
                 this.switch_error = None;
             }
             // A space switch invalidates the branch draft + cache — the folder
@@ -1092,7 +1060,6 @@ impl Pickers {
             Some("checkout") => Some(PickerKind::Checkout),
             Some("project") => Some(PickerKind::Space),
             Some("device") => Some(PickerKind::Device),
-            Some("access") => Some(PickerKind::Access),
             _ => None,
         };
         let mut open = popover::Popup::default();
@@ -1462,6 +1429,180 @@ impl Pickers {
             .is_some_and(|list| self.offered(list).is_empty())
     }
 
+    fn harness_descriptor(&self, cx: &App) -> Option<&HarnessDescriptor> {
+        let selected = self.effective_harness(cx)?;
+        self.harnesses.ready()?.iter().find(|h| h.id == selected)
+    }
+
+    /// The access modes the selected agent honors, least to most trusting.
+    /// Empty while the catalog loads.
+    fn access_modes(&self, cx: &App) -> Vec<AccessMode> {
+        self.harness_descriptor(cx)
+            .map(|h| h.access_modes.clone())
+            .unwrap_or_default()
+    }
+
+    fn supports_plan(&self, cx: &App) -> bool {
+        self.harness_descriptor(cx).is_some_and(|h| h.supports_plan)
+    }
+
+    /// The access mode picked, configured or remembered, resolved to what
+    /// the agent will actually run (`AccessMode::honored_by`). An Auto the
+    /// agent can't honor stays Auto: the engine refuses it rather than
+    /// silently widening it, and the chip shows what to change.
+    fn effective_access(&self, cx: &App) -> AccessMode {
+        let explicit = self
+            .config
+            .access
+            .or_else(|| match self.state.read(cx).selected_chat_row() {
+                Some(chat) => Some(chat.config.as_ref().map(|c| c.access).unwrap_or_default()),
+                None => self.defaults.access,
+            })
+            .unwrap_or_default();
+        let modes = self.access_modes(cx);
+        if modes.is_empty() {
+            return explicit;
+        }
+        explicit.honored_by(&modes).unwrap_or(explicit)
+    }
+
+    fn effective_plan(&self, cx: &App) -> bool {
+        let plan = match self.state.read(cx).selected_chat_row() {
+            Some(chat) => chat.config.as_ref().is_some_and(|c| c.plan),
+            None => self.config.plan,
+        };
+        // An agent without plan mode would ignore it; don't show it as on.
+        plan && (self.harnesses.ready().is_none() || self.supports_plan(cx))
+    }
+
+    fn pick_access(&mut self, mode: AccessMode, cx: &mut Context<Self>) {
+        self.defaults.access = Some(mode);
+        self.save_defaults();
+        if self.state.read(cx).selected_chat.is_some() {
+            self.update_chat_config(cx, move |config| config.access = mode);
+        } else {
+            self.config.access = Some(mode);
+        }
+        self.close(cx);
+        cx.notify();
+    }
+
+    /// Rows in the access menu: one per mode, plus the plan switch.
+    fn access_rows(&self, cx: &App) -> usize {
+        self.access_modes(cx).len() + usize::from(self.supports_plan(cx))
+    }
+
+    /// The access chip, with its menu attached when open. `None` until the
+    /// harness list says which modes the agent honors.
+    fn access_chip(
+        &mut self,
+        theme: &Theme,
+        end: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        self.ensure_harnesses(false, cx);
+        if self.access_modes(cx).is_empty() {
+            return None;
+        }
+        let closing = (self.open.closing_since(), self.menu_geometry().below);
+        let mut overlay = (self.mounted_kind() == Some(PickerKind::Access)).then(|| {
+            let content = self.render_access_popover(cx);
+            (PickerKind::Access, self.popover_frame(300.0, content, cx))
+        });
+        let mode = self.effective_access(cx);
+        let plan = self.effective_plan(cx);
+        let (icon_path, label) = if plan {
+            (crate::icons::LUCIDE_SEND, "Plan mode")
+        } else {
+            (access_icon(mode), mode.label())
+        };
+        let chip = self.footer_chip(
+            PickerKind::Access,
+            "picker-access",
+            icon_path,
+            SharedString::from(label),
+            theme,
+            cx,
+        );
+        Some(if end {
+            attach_overlay_end(chip, &mut overlay, PickerKind::Access, "access-popover", closing)
+        } else {
+            attach_overlay(chip, &mut overlay, PickerKind::Access, "access-popover", closing)
+        })
+    }
+
+    fn render_access_popover(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::of(cx).for_popup();
+        let modes = self.access_modes(cx);
+        let current = self.effective_access(cx);
+        let plan = self.effective_plan(cx);
+        let active = self.active;
+        let row = |ix: usize, selected: bool, icon_path: &'static str, label: &'static str, description: &'static str| {
+            popover::menu_row_nav(&theme, selected, ix == active, format!("access-row-{ix}"))
+                .id(("access-row", ix))
+                .items_start()
+                .child(
+                    crate::icons::icon(icon_path)
+                        .mt(px(2.0))
+                        .size(px(14.0))
+                        .flex_none()
+                        .text_color(theme.text_muted),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(SharedString::from(label))
+                        .child(
+                            div()
+                                .text_size(crate::typography::ui_rems(12.0))
+                                .text_color(theme.text_muted)
+                                .child(SharedString::from(description)),
+                        ),
+                )
+        };
+        let plan_ix = modes.len();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .children(modes.iter().enumerate().map(|(ix, &mode)| {
+                row(ix, mode == current, access_icon(mode), mode.label(), mode.description())
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_access(mode, cx)))
+            }))
+            .when(self.supports_plan(cx), |el| {
+                el.child(div().my(px(2.0)).h(px(1.0)).bg(theme.border))
+                    .child(
+                        row(
+                            plan_ix,
+                            false,
+                            crate::icons::LUCIDE_SEND,
+                            "Plan mode",
+                            "Explore and propose a plan before changing anything.",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_plan(cx);
+                            cx.stop_propagation();
+                        }))
+                        .child(crate::settings::widgets::toggle_switch(&theme, plan, "plan-mode")),
+                    )
+            })
+            .into_any_element()
+    }
+
+    fn toggle_plan(&mut self, cx: &mut Context<Self>) {
+        let on = !self.effective_plan(cx);
+        if self.state.read(cx).selected_chat.is_some() {
+            self.update_chat_config(cx, move |config| config.plan = on);
+        } else {
+            self.config.plan = on;
+        }
+        cx.notify();
+    }
+
     pub(crate) fn steers_mid_turn(&self, cx: &App) -> bool {
         self.harnesses
             .ready()
@@ -1503,110 +1644,6 @@ impl Pickers {
             model_options: self.explicit_options(cx),
             access: self.effective_access(cx),
             plan: self.effective_plan(cx),
-        }
-    }
-
-    // ---- access + plan mode ----
-
-    /// The loaded catalog's row for `harness`.
-    fn descriptor_for(&self, harness: HarnessId) -> Option<&HarnessDescriptor> {
-        self.harnesses
-            .ready()
-            .and_then(|list| list.iter().find(|d| d.id == harness))
-    }
-
-    fn effective_descriptor(&self, cx: &App) -> Option<&HarnessDescriptor> {
-        self.descriptor_for(self.effective_harness(cx)?)
-    }
-
-    /// The access modes the selected agent offers, least to most trusting
-    /// (empty: it ignores the mode, or the catalog hasn't loaded).
-    fn access_modes(&self, cx: &App) -> Vec<AccessMode> {
-        self.effective_descriptor(cx)
-            .map(|d| d.access_modes.clone())
-            .unwrap_or_default()
-    }
-
-    /// Whether the selected agent has a plan mode.
-    fn plan_offered(&self, cx: &App) -> bool {
-        self.effective_descriptor(cx).is_some_and(|d| d.supports_plan)
-    }
-
-    /// The chip shows only when the agent offers a choice of mode or a
-    /// plan mode (Zeron hides it for agents that ignore both).
-    pub fn access_offered(&self, cx: &App) -> bool {
-        self.title.is_none() && (!self.access_modes(cx).is_empty() || self.plan_offered(cx))
-    }
-
-    /// The (access, plan) asked for before the agent's offer narrows it: an
-    /// open chat's own config, else the new-chat canvas's remembered picks.
-    fn wanted_access(&self, cx: &App) -> (AccessMode, bool) {
-        match self.state.read(cx).selected_chat_row() {
-            Some(chat) => chat
-                .config
-                .as_ref()
-                .map_or((AccessMode::default(), false), |c| (c.access, c.plan)),
-            None => (self.defaults.access.unwrap_or_default(), self.defaults.plan),
-        }
-    }
-
-    /// The access mode a send carries: the wanted mode narrowed to what the
-    /// agent offers. Before the catalog lands the wanted mode goes as-is
-    /// (the engine resolves it against the agent the same way); an agent
-    /// that offers no modes gets the default it would run with anyway.
-    fn effective_access(&self, cx: &App) -> AccessMode {
-        let wanted = self.wanted_access(cx).0;
-        match self.effective_descriptor(cx) {
-            Some(d) => offered_access(wanted, &d.access_modes).unwrap_or_default(),
-            None => wanted,
-        }
-    }
-
-    fn effective_plan(&self, cx: &App) -> bool {
-        let wanted = self.wanted_access(cx).1;
-        match self.effective_descriptor(cx) {
-            Some(d) => wanted && d.supports_plan,
-            None => wanted,
-        }
-    }
-
-    /// The access popover's rows: each offered mode, then plan mode's switch.
-    fn access_row_count(&self, cx: &App) -> usize {
-        self.access_modes(cx).len() + usize::from(self.plan_offered(cx))
-    }
-
-    /// A mode picked: an open chat's own (its next run uses it); on the
-    /// new-chat canvas, remembered for every new chat after (Zeron's
-    /// `chat_new_defaults`).
-    fn pick_access(&mut self, mode: AccessMode, cx: &mut Context<Self>) {
-        if self.state.read(cx).selected_chat.is_some() {
-            self.update_chat_config(cx, move |config| config.access = mode);
-        } else {
-            self.defaults.access = Some(mode);
-            self.save_defaults();
-        }
-        self.animate_close(cx);
-        cx.notify();
-    }
-
-    /// Plan mode flipped; the menu stays open, as a switch's does.
-    fn toggle_plan(&mut self, cx: &mut Context<Self>) {
-        let on = !self.effective_plan(cx);
-        if self.state.read(cx).selected_chat.is_some() {
-            self.update_chat_config(cx, move |config| config.plan = on);
-        } else {
-            self.defaults.plan = on;
-            self.save_defaults();
-        }
-        cx.notify();
-    }
-
-    fn activate_access_row(&mut self, cx: &mut Context<Self>) {
-        let modes = self.access_modes(cx);
-        match modes.get(self.active) {
-            Some(mode) => self.pick_access(*mode, cx),
-            None if self.plan_offered(cx) => self.toggle_plan(cx),
-            None => {}
         }
     }
 
@@ -1760,7 +1797,7 @@ impl Pickers {
                 let current = self.effective_access(cx);
                 self.access_modes(cx)
                     .iter()
-                    .position(|mode| *mode == current)
+                    .position(|m| *m == current)
                     .unwrap_or(0)
             }
         };
@@ -1824,8 +1861,9 @@ impl Pickers {
                 self.prefetch_models(true, cx);
             }
             // Projects and devices are already synced state — nothing to load.
-            // The access modes ride on the harness catalog, already loaded.
-            PickerKind::Space | PickerKind::Device | PickerKind::Access => {}
+            PickerKind::Space | PickerKind::Device => {}
+            // The modes come with the harness list.
+            PickerKind::Access => self.ensure_harnesses(false, cx),
         }
         cx.notify();
     }
@@ -2431,14 +2469,6 @@ impl Pickers {
             config.sandbox = existing.sandbox;
         }
         change(&mut config);
-        // A harness switch keeps the chat's mode only where the new agent
-        // offers it (else what it would be honored as), and plan mode only
-        // where it has one.
-        if let Some(descriptor) = self.descriptor_for(config.harness) {
-            config.access =
-                offered_access(config.access, &descriptor.access_modes).unwrap_or_default();
-            config.plan &= descriptor.supports_plan;
-        }
         // Reasoning must stay concrete for whatever model the row now names —
         // same ladder resolution as [`Self::trait_ladder`] (model levels, else
         // the harness's advertised ladder).
@@ -3531,7 +3561,7 @@ impl Pickers {
                     }
                     Some(PickerKind::Space) => self.filtered_project_rows(cx).len() + 1,
                     Some(PickerKind::Device) => self.filtered_device_rows(cx).len(),
-                    Some(PickerKind::Access) => self.access_row_count(cx),
+                    Some(PickerKind::Access) => self.access_rows(cx),
                     None => 0,
                 };
                 let current = (self.active != NO_ACTIVE_ROW).then_some(self.active);
@@ -3559,7 +3589,10 @@ impl Pickers {
                         .map_or(CheckoutKind::Local, |(kind, _, _)| *kind);
                     self.pick_checkout(kind, cx);
                 } else if self.open_kind() == Some(PickerKind::Access) {
-                    self.activate_access_row(cx);
+                    match self.access_modes(cx).get(self.active) {
+                        Some(&mode) => self.pick_access(mode, cx),
+                        None => self.toggle_plan(cx),
+                    }
                 } else {
                     self.on_search_submit(cx);
                 }
@@ -3860,22 +3893,6 @@ impl Pickers {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        self.footer_chip_with_suffix(kind, id, icon_path, label, None, theme, cx)
-    }
-
-    /// [`Self::footer_chip`] with a tinted word after the label (the access
-    /// chip's "Plan").
-    #[allow(clippy::too_many_arguments)]
-    fn footer_chip_with_suffix(
-        &self,
-        kind: PickerKind,
-        id: &'static str,
-        icon_path: &'static str,
-        label: SharedString,
-        suffix: Option<(SharedString, gpui::Hsla)>,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
         let open = self.open_kind() == Some(kind);
         // Per-picker hover key, like the trigger chips.
         let id: SharedString = format!("{id}-{}", cx.entity_id()).into();
@@ -3919,9 +3936,6 @@ impl Pickers {
                     .text_color(theme.text_muted.opacity(0.7)),
             )
             .child(roll_text(format!("{id}-label"), label, cx.reduce_motion()))
-            .when_some(suffix, |el, (suffix, tint)| {
-                el.child(div().flex_none().text_color(tint).child(suffix))
-            })
             .child(
                 crate::icons::icon(crate::icons::ALT_ARROW_DOWN)
                     .size(px(12.0))
@@ -3973,122 +3987,6 @@ impl Pickers {
                     .flex_none()
                     .text_color(theme.text_muted.opacity(0.6)),
             )
-    }
-
-    /// The access chip: the mode's glyph and name, "Plan" after it in the
-    /// accent while plan mode is on. Leads the footer row on the new-chat
-    /// canvas and in a session; `None` when the agent offers neither a
-    /// choice of mode nor a plan mode.
-    pub fn render_access_selector(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.access_offered(cx) {
-            return None;
-        }
-        let theme = Theme::of(cx).clone();
-        let closing = (self.open.closing_since(), self.menu_geometry().below);
-        let mut overlay = (self.mounted_kind() == Some(PickerKind::Access)).then(|| {
-            let content = self.render_access_popover(cx);
-            (PickerKind::Access, self.popover_frame(296.0, content, cx))
-        });
-        let has_modes = !self.access_modes(cx).is_empty();
-        let mode = self.effective_access(cx);
-        let plan = self.effective_plan(cx);
-        let (icon_path, label): (&'static str, SharedString) = if has_modes {
-            (access_icon(mode), mode.label().into())
-        } else {
-            (crate::icons::MAP_ARROW_RIGHT, PLAN_LABEL.into())
-        };
-        let suffix = (plan && has_modes).then(|| (SharedString::from("Plan"), theme.accent));
-        let chip = self.footer_chip_with_suffix(
-            PickerKind::Access,
-            "picker-access",
-            icon_path,
-            label,
-            suffix,
-            &theme,
-            cx,
-        );
-        Some(
-            div()
-                .flex_none()
-                .child(attach_overlay(
-                    chip,
-                    &mut overlay,
-                    PickerKind::Access,
-                    "access-popover",
-                    closing,
-                ))
-                .into_any_element(),
-        )
-    }
-
-    fn render_access_popover(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = Theme::of(cx).for_popup();
-        let modes = self.access_modes(cx);
-        let current = self.effective_access(cx);
-        let plan_offered = self.plan_offered(cx);
-        let plan = self.effective_plan(cx);
-        let active = self.active;
-        let text_block = |label: &'static str, description: &'static str| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .child(SharedString::from(label))
-                .child(
-                    div()
-                        .text_size(crate::typography::ui_rems(11.5))
-                        .text_color(theme.text_muted)
-                        .child(SharedString::from(description)),
-                )
-        };
-        let glyph = |path: &'static str| {
-            div().pt(px(2.0)).self_start().child(
-                crate::icons::icon(path)
-                    .size(px(14.0))
-                    .text_color(theme.text_muted),
-            )
-        };
-        let plan_ix = modes.len();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .children(modes.into_iter().enumerate().map(|(ix, mode)| {
-                let selected = mode == current;
-                popover::menu_row_nav(&theme, selected, ix == active, format!("access-row-{ix}"))
-                    .id(("access-row", ix))
-                    .items_start()
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_access(mode, cx)))
-                    .child(glyph(access_icon(mode)))
-                    .child(text_block(mode.label(), mode.description()))
-                    .child(
-                        div().w(px(14.0)).pt(px(2.0)).flex_none().when(selected, |el| {
-                            el.child(
-                                crate::icons::icon(crate::icons::CHECK)
-                                    .size(px(14.0))
-                                    .text_color(theme.text),
-                            )
-                        }),
-                    )
-            }))
-            .when(plan_offered, |el| {
-                el.when(plan_ix > 0, |el| el.child(popover::menu_separator()))
-                    .child(
-                        popover::menu_row_nav(&theme, false, active == plan_ix, "access-row-plan")
-                            .id("access-row-plan")
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_plan(cx)))
-                            .child(glyph(crate::icons::MAP_ARROW_RIGHT))
-                            .child(text_block(PLAN_LABEL, PLAN_DESCRIPTION))
-                            .child(crate::settings::widgets::toggle_switch(
-                                &theme,
-                                plan,
-                                format!("access-plan-{}", cx.entity_id()),
-                            )),
-                    )
-            })
-            .into_any_element()
     }
 
     /// New-session destination controls: the project, then the device it
@@ -4180,11 +4078,13 @@ impl Pickers {
             .read(cx)
             .selected_space_row()
             .is_some_and(|space| space.git_detected);
+        let theme = Theme::of(cx).clone();
+        // The access mode leads the row, git or not (Zeron's layout).
+        let access_chip = self.access_chip(&theme, false, cx);
         if !git {
-            return None;
+            return access_chip.map(|chip| workspace_footer_row().child(chip).into_any_element());
         }
         self.ensure_refs(false, cx);
-        let theme = Theme::of(cx).clone();
         let closing = (self.open.closing_since(), self.menu_geometry().below);
         let mut overlay: Option<(PickerKind, AnyElement)> = match self.mounted_kind() {
             Some(PickerKind::Branch) => {
@@ -4237,6 +4137,7 @@ impl Pickers {
         );
         Some(
             workspace_footer_row()
+                .children(access_chip)
                 .child(attach_overlay_below(
                     branch_chip,
                     &mut overlay,
@@ -4283,11 +4184,14 @@ impl Pickers {
         };
 
         if let Some(chat) = &session {
+            // The access mode leads; it can change between turns.
+            let access_chip = self.access_chip(&theme, false, cx);
             // Sessions never move: read-only checkout-kind + ref labels,
             // LEFT-aligned, only when the session's project has git. The
             // target (project @ device) lives in the titlebar now.
             let Some(space) = space.as_ref().filter(|s| s.git_detected) else {
-                return None;
+                return access_chip
+                    .map(|chip| row().pr_0().child(chip).child(div().flex_1()).into_any_element());
             };
             let is_worktree = chat.cwd.as_deref().is_some_and(|cwd| cwd != space.path);
             let (icon_path, label) = if is_worktree {
@@ -4301,6 +4205,7 @@ impl Pickers {
                 .flex_row()
                 .items_center()
                 .min_w_0()
+                .children(access_chip)
                 .child(Self::footer_label(
                     icon_path,
                     SharedString::from(label),
@@ -4426,6 +4331,20 @@ impl Pickers {
                 closing,
             ));
         Some(row().child(left).child(right).into_any_element())
+    }
+
+    /// A side chat's footer: only the access chip (it starts with its
+    /// parent's mode and can change it between turns).
+    pub fn render_side_chat_footer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = Theme::of(cx).clone();
+        let chip = self.access_chip(&theme, false, cx)?;
+        Some(
+            workspace_footer_row()
+                .px(px(10.0))
+                .child(chip)
+                .child(div().flex_1())
+                .into_any_element(),
+        )
     }
 
     fn popover_frame(&self, width: f32, content: AnyElement, cx: &mut Context<Self>) -> AnyElement {
@@ -6664,6 +6583,15 @@ fn attach_overlay(
     chip
 }
 
+fn access_icon(mode: AccessMode) -> &'static str {
+    match mode {
+        AccessMode::Supervised => crate::icons::LUCIDE_HAND,
+        AccessMode::AutoAcceptEdits => crate::icons::LUCIDE_WAND_SPARKLES,
+        AccessMode::Auto => crate::icons::LUCIDE_SHIELD_CHECK,
+        AccessMode::FullAccess => crate::icons::LUCIDE_LOCK_OPEN,
+    }
+}
+
 /// Attach the (single) open popover below a selector trigger.
 fn attach_overlay_below(
     chip: gpui::Stateful<gpui::Div>,
@@ -7342,81 +7270,6 @@ mod tests {
             state.update(cx, |state, _| state.apply_sessions(Vec::new()));
             assert!(!pickers.read(cx).harness_locked(cx), "unlocks when the turn ends");
         });
-    }
-
-    #[gpui::test]
-    fn access_modes_follow_the_agent_and_new_chats_remember_the_pick(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let with_modes = |id, name, modes: &[AccessMode], plan| HarnessDescriptor {
-            access_modes: modes.to_vec(),
-            supports_plan: plan,
-            ..descriptor(id, name)
-        };
-        cx.update(|cx| {
-            cx.set_global(Theme::dark());
-            // New-chat canvas: picks become the remembered default.
-            let state = cx.new(|_| AppState::new());
-            let pickers = cx.new(|cx| Pickers::new(state.clone(), cx));
-            pickers.update(cx, |pickers, cx| {
-                pickers.harnesses = Loadable::Ready(vec![
-                    with_modes(HarnessId::ClaudeCode, "Claude Code", &AccessMode::WITH_AUTO, true),
-                    with_modes(HarnessId::Codex, "Codex", &AccessMode::ALL, false),
-                    with_modes(HarnessId::Cursor, "Cursor", &[], false),
-                ]);
-                assert_eq!(pickers.effective_harness(cx), Some(HarnessId::ClaudeCode));
-                // Never picked: full access, as every run before modes.
-                assert_eq!(pickers.resolved(cx).access, AccessMode::FullAccess);
-                assert_eq!(pickers.access_modes(cx), AccessMode::WITH_AUTO);
-                pickers.pick_access(AccessMode::Auto, cx);
-                pickers.toggle_plan(cx);
-                assert_eq!(pickers.defaults.access, Some(AccessMode::Auto));
-                let resolved = pickers.resolved(cx);
-                assert_eq!((resolved.access, resolved.plan), (AccessMode::Auto, true));
-                let config = resolved.chat_config().unwrap();
-                assert_eq!((config.access, config.plan), (AccessMode::Auto, true));
-
-                // An agent without Auto runs the next stricter mode, no plan.
-                pickers.config.harness = Some(HarnessId::Codex);
-                assert_eq!(pickers.access_modes(cx), AccessMode::ALL);
-                let resolved = pickers.resolved(cx);
-                assert_eq!((resolved.access, resolved.plan), (AccessMode::AutoAcceptEdits, false));
-
-                // An agent that offers neither: no chip, the default mode.
-                pickers.config.harness = Some(HarnessId::Cursor);
-                assert!(!pickers.access_offered(cx));
-                assert_eq!(pickers.resolved(cx).access, AccessMode::FullAccess);
-            });
-
-            // In a chat, the pick is the chat's own, not the next new chat's.
-            let (state, pickers) = side_chat_picker(false, cx);
-            pickers.update(cx, |pickers, cx| {
-                pickers.harnesses = Loadable::Ready(vec![with_modes(
-                    HarnessId::ClaudeCode,
-                    "Claude Code",
-                    &AccessMode::WITH_AUTO,
-                    true,
-                )]);
-                pickers.defaults.access = Some(AccessMode::FullAccess);
-                pickers.pick_access(AccessMode::Supervised, cx);
-                assert_eq!(pickers.defaults.access, Some(AccessMode::FullAccess));
-                assert_eq!(pickers.resolved(cx).access, AccessMode::Supervised);
-            });
-            let config = state.read(cx).selected_chat_row().unwrap().config.clone().unwrap();
-            assert_eq!(config.access, AccessMode::Supervised);
-        });
-    }
-
-    #[test]
-    fn offered_access_narrows_to_the_agent_and_never_grows() {
-        use AccessMode::*;
-        assert_eq!(offered_access(Supervised, &[]), None);
-        assert_eq!(offered_access(Auto, &AccessMode::WITH_AUTO), Some(Auto));
-        assert_eq!(offered_access(Auto, &AccessMode::ALL), Some(AutoAcceptEdits));
-        assert_eq!(offered_access(Supervised, &[Auto, FullAccess]), Some(Auto));
-        // A stricter mode the agent lacks falls to its least trusting one.
-        assert_eq!(offered_access(Supervised, &[FullAccess]), Some(FullAccess));
-        assert_eq!(offered_access(FullAccess, &[Supervised]), Some(Supervised));
     }
 
     #[gpui::test]
@@ -10571,6 +10424,11 @@ mod tests {
         assert_eq!(config.harness, HarnessId::ClaudeCode);
         assert_eq!(config.model.as_deref(), Some("opus"));
         assert_eq!(config.sandbox, SandboxLevel::WorkspaceWrite);
+        assert_eq!(config.access, AccessMode::FullAccess);
+        resolved.access = AccessMode::Supervised;
+        resolved.plan = true;
+        let config = resolved.chat_config().expect("harness set");
+        assert_eq!((config.access, config.plan), (AccessMode::Supervised, true));
     }
 
     #[test]

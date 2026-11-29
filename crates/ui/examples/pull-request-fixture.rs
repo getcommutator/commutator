@@ -135,7 +135,12 @@ fn main() -> anyhow::Result<()> {
     };
     let handle = runtime.block_on(state::EngineHandle::bootstrap(boot.clone()))?;
     let device = core.device_id.clone();
-    let url = format!("https://github.com/{repository}/pull/{number}");
+    // A full link (a GitLab merge request) is opened as given.
+    let url = if repository.starts_with("https://") {
+        repository.clone()
+    } else {
+        format!("https://github.com/{repository}/pull/{number}")
+    };
     let failure = Arc::new(std::sync::Mutex::new(None));
     let result = failure.clone();
     set_delay(3)?;

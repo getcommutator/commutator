@@ -488,6 +488,16 @@ pub struct PullRequestsPage {
     selected_url: Option<String>,
     sort_menu: popover::Popup<()>,
     filter_menu: popover::Popup<()>,
+    /// The filter pulled onto the bar whose dropdown is open.
+    quick_menu: popover::Popup<FilterKey>,
+    /// The bar's width at the last layout, which decides how many filters
+    /// sit on it.
+    bar_width: Option<f32>,
+    /// The Project submenu's artwork, as the sidebar draws it.
+    project_icons: crate::shell::project_icon::ProjectIcons,
+    /// The list's floating scrollbar.
+    list_bar: popover::MenuScrollbarState,
+    scroll_repaint: popover::ScrollRepaintThrottle,
     /// The filter whose submenu shows beside the Filters card.
     opened: Option<FilterKey>,
     /// The Author and Labels submenus' search.
@@ -536,6 +546,16 @@ impl PullRequestsPage {
             }),
         ];
         let picks = crate::settings::current(cx).pull_request_picks;
+        // The list has no scroll handle: its rail repaints on the scroll handler.
+        let rows = ListState::new(0, gpui::ListAlignment::Top, px(600.0));
+        let page = cx.weak_entity();
+        rows.set_scroll_handler(move |_, _, cx| {
+            let _ = page.update(cx, |page, cx| {
+                if page.scroll_repaint.should_repaint() {
+                    cx.notify();
+                }
+            });
+        });
         Self {
             state,
             picks,
@@ -552,10 +572,15 @@ impl PullRequestsPage {
             query: String::new(),
             shown: Vec::new(),
             lines: Vec::new(),
-            list: ListState::new(0, gpui::ListAlignment::Top, px(600.0)),
+            list: rows,
             selected_url: None,
             sort_menu: popover::Popup::default(),
             filter_menu: popover::Popup::default(),
+            quick_menu: popover::Popup::default(),
+            bar_width: None,
+            project_icons: Default::default(),
+            list_bar: Default::default(),
+            scroll_repaint: Default::default(),
             opened: None,
             sub_search,
             sub_query: String::new(),
@@ -1029,6 +1054,30 @@ pub(crate) fn provider_logo(provider: &str, theme: &Theme) -> AnyElement {
     }
 }
 
+const SEARCH_MIN: f32 = 200.0;
+
+/// The filters that fit on the bar, in its order. The rest stay in Filters:
+/// State goes first, Project last.
+fn quick_keys(picks: &PullRequestPicks, width: f32) -> Vec<FilterKey> {
+    // Search, Sort, Filters (with its count), Refresh and their gaps.
+    let fixed = SEARCH_MIN + 80.0 + 110.0 + 30.0 + 3.0 * 8.0;
+    // ponytail: estimated from the label's length, not shaped text.
+    let chip = |label: &str| 8.0 + 54.0 + label.chars().count().min(22) as f32 * 7.2;
+    let state = choice(&STATES, picks.state).1.to_owned();
+    let project = if picks.project.is_empty() { "All projects".into() } else { picks.project.clone() };
+    let author = if picks.author.is_empty() { "Anyone".into() } else { picks.author.clone() };
+    let mut room = width - fixed;
+    let mut fits = |label: &str| {
+        let w = chip(label);
+        (room >= w).then(|| room -= w).is_some()
+    };
+    let (project, author, state) = (fits(&project), fits(&author), fits(&state));
+    [(FilterKey::State, state), (FilterKey::Project, project), (FilterKey::Author, author)]
+        .into_iter()
+        .filter_map(|(key, on)| on.then_some(key))
+        .collect()
+}
+
 /// A bar button: an icon and maybe a label, as Shepherd's `secondary`.
 fn bar_button(
     id: &'static str,
@@ -1083,7 +1132,9 @@ fn menu_item(
     let hover = theme.element_hover;
     div()
         .id(gpui::ElementId::Name(id))
-        .h(px(28.0))
+        .h(px(popover::PICKER_ROW_HEIGHT))
+        // In a capped, scrolling list a row must not shrink to fit.
+        .flex_none()
         .px(px(8.0))
         .flex()
         .items_center()
@@ -1128,6 +1179,9 @@ impl PullRequestsPage {
         }
         if self.filter_menu.begin_close() {
             popover::reap_popup(cx, |page: &mut Self| &mut page.filter_menu);
+        }
+        if self.quick_menu.begin_close() {
+            popover::reap_popup(cx, |page: &mut Self| &mut page.quick_menu);
         }
         self.opened = None;
         cx.notify();
@@ -1181,6 +1235,72 @@ impl PullRequestsPage {
                 "pr-sort-menu",
                 menu.into_any_element(),
                 self.sort_menu.closing_since(),
+            ));
+        }
+        trigger.into_any_element()
+    }
+
+    /// A filter changed often enough to sit on the bar: its value, and the
+    /// Filters card's own submenu as a dropdown.
+    fn render_quick(&mut self, key: FilterKey, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.picks;
+        let (value, glyph, set) = match key {
+            FilterKey::State => {
+                let (_, label, glyph) = choice(&STATES, p.state);
+                (label.to_owned(), glyph, p.state != ChangeRequestStateFilter::Open)
+            }
+            FilterKey::Project if p.project.is_empty() => ("All projects".to_owned(), icons::LUCIDE_FOLDER_GIT_2, false),
+            FilterKey::Project => (p.project.clone(), icons::LUCIDE_FOLDER_GIT_2, true),
+            FilterKey::Author if p.author.is_empty() => ("Anyone".to_owned(), icons::LUCIDE_USER_ROUND, false),
+            FilterKey::Author => (p.author.clone(), icons::LUCIDE_USER_ROUND, true),
+            _ => return div().into_any_element(),
+        };
+        let open = self.quick_menu.get() == Some(&key) && self.quick_menu.is_open();
+        let hover = theme.element_hover;
+        let mut trigger = div()
+            .id(SharedString::from(format!("pr-quick-{key:?}")))
+            .debug_selector(move || format!("pr-quick-{key:?}"))
+            .h(px(30.0))
+            .flex_none()
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(if set { theme.accent.opacity(0.5) } else { theme.border })
+            .text_size(px(12.5))
+            .text_color(theme.text)
+            .cursor_pointer()
+            .when(open, |el| el.bg(hover))
+            .hover(move |s| s.bg(hover))
+            .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
+            .child(div().max_w(px(160.0)).truncate().child(value))
+            .child(icon(icons::ALT_ARROW_DOWN).size(px(12.0)).text_color(theme.text_muted))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |page, _, _, _| page.quick_menu.note_trigger_press_matching(|k| *k == key)),
+            )
+            .on_click(cx.listener(move |page, _, window, cx| {
+                cx.stop_propagation();
+                let was_open = page.quick_menu.take_press_was_open();
+                page.close_menus(cx);
+                if !was_open {
+                    page.quick_menu.open(key);
+                    page.open_sub(key, window, cx);
+                    // The Filters card's submenu stays shut.
+                    page.opened = None;
+                }
+                cx.notify();
+            }));
+        if self.quick_menu.get() == Some(&key) {
+            let sub = div()
+                .on_mouse_down_out(cx.listener(|page, _, _, cx| page.close_menus(cx)))
+                .child(self.render_sub(key, theme, cx));
+            trigger = trigger.child(popover::anchored_menu_below(
+                format!("pr-quick-menu-{key:?}"),
+                sub.into_any_element(),
+                self.quick_menu.closing_since(),
             ));
         }
         trigger.into_any_element()
@@ -1434,6 +1554,32 @@ impl PullRequestsPage {
                     }
                 }
                 repos.sort();
+                // The project a repository belongs to: named so on GitHub, or
+                // (GitLab) a checkout named for it on the device that listed it.
+                // ponytail: GitLab matches by folder name; key by remote if two clash.
+                let state = self.state.read(cx);
+                let spaces: HashMap<String, commutator_proto::Space> = repos
+                    .iter()
+                    .filter_map(|repo| {
+                        let device = self
+                            .rows
+                            .iter()
+                            .find(|row| row.item.repository.eq_ignore_ascii_case(repo))
+                            .map(|row| row.device.clone());
+                        let name = repo.rsplit('/').next().unwrap_or(repo);
+                        state
+                            .spaces
+                            .iter()
+                            .find(|space| space.github_repo.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(repo)))
+                            .or_else(|| {
+                                state.spaces.iter().find(|space| {
+                                    Some(&space.device_id) == device.as_ref()
+                                        && space.path.rsplit('/').next().is_some_and(|dir| dir.eq_ignore_ascii_case(name))
+                                })
+                            })
+                            .map(|space| (repo.clone(), space.clone()))
+                    })
+                    .collect();
                 std::iter::once(String::new())
                     .chain(repos)
                     .map(|repo| {
@@ -1448,9 +1594,19 @@ impl PullRequestsPage {
                             icons::LUCIDE_FOLDER_GIT_2
                         };
                         let on = self.picks.project == repo;
+                        let icon = match spaces.get(&repo) {
+                            Some(space) => Some(
+                                div()
+                                    .size(px(16.0))
+                                    .flex_none()
+                                    .child(self.project_icons.render(&self.state, Some(space), None, false, cx))
+                                    .into_any_element(),
+                            ),
+                            None => lead(glyph, theme),
+                        };
                         menu_item(
                             format!("pr-sub-project-{repo}"),
-                            lead(glyph, theme),
+                            icon,
                             label,
                             None,
                             on,
@@ -1495,6 +1651,7 @@ impl PullRequestsPage {
                 };
                 let mut items = vec![
                     div()
+                        .flex_none()
                         .px(px(6.0))
                         .pt(px(4.0))
                         .pb(px(6.0))
@@ -1546,7 +1703,7 @@ impl PullRequestsPage {
                         self.picks.labels.contains(&name)
                     };
                     let face = authors
-                        .then(|| avatar(avatars.get(&name).cloned().flatten(), &name, 18.0, theme));
+                        .then(|| avatar(avatars.get(&name).cloned().flatten(), &name, 20.0, theme));
                     let item = menu_item(
                         format!("pr-sub-{key:?}-{name}"),
                         face,
@@ -1584,6 +1741,7 @@ impl PullRequestsPage {
         card.child(
             div()
                 .id("pr-sub-scroll")
+                .min_h_0()
                 .flex()
                 .flex_col()
                 .overflow_y_scroll()
@@ -1855,7 +2013,7 @@ impl Render for PullRequestsPage {
             .tooltip(widgets::text_tooltip("Refresh"))
             .on_click(cx.listener(|page, _, _, cx| page.load(Read::Refresh, cx)))
             .child(if self.loading {
-                crate::loaders::ring_spinner("pr-refresh-spinner", 13.0, theme.text_muted)
+                crate::loaders::grid_spinner("pr-refresh-spinner", 13.0, theme.text_muted)
                     .into_any_element()
             } else {
                 icon(icons::REFRESH)
@@ -1865,6 +2023,7 @@ impl Render for PullRequestsPage {
             });
         let search = crate::surface_chrome::input()
             .h(px(30.0))
+            .min_w(px(SEARCH_MIN))
             .rounded(px(8.0))
             .px(px(10.0))
             .child(
@@ -1880,6 +2039,28 @@ impl Render for PullRequestsPage {
                     .overflow_hidden()
                     .child(self.search.clone()),
             );
+        let measure = {
+            let page = cx.weak_entity();
+            gpui::canvas(
+                move |bounds, window, cx| {
+                    let width = f32::from(bounds.size.width);
+                    window.defer(cx, move |_, cx| {
+                        let _ = page.update(cx, |page, cx| {
+                            if page.bar_width.is_none_or(|old| (old - width).abs() > 0.5) {
+                                page.bar_width = Some(width);
+                                cx.notify();
+                            }
+                        });
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        };
+        let fitting = quick_keys(&self.picks, self.bar_width.unwrap_or(0.0));
+        let quick: Vec<AnyElement> =
+            fitting.into_iter().map(|key| self.render_quick(key, &theme, cx)).collect();
         let failures = (!self.failures.is_empty()).then(|| {
             let n = self.failures.len();
             div()
@@ -1915,10 +2096,13 @@ impl Render for PullRequestsPage {
             .child(
                 div()
                     .mt(px(14.0))
+                    .relative()
                     .flex()
                     .items_center()
                     .gap(px(8.0))
+                    .child(measure)
                     .child(search)
+                    .children(quick)
                     .child(self.render_sort(&theme, cx))
                     .child(self.render_filters(&theme, cx))
                     .child(refresh),
@@ -1930,15 +2114,42 @@ impl Render for PullRequestsPage {
                 .py(px(64.0))
                 .flex()
                 .justify_center()
-                .child(crate::loaders::ring_spinner(
+                .child(crate::loaders::grid_spinner(
                     "pr-loading",
                     18.0,
                     theme.text_muted,
                 ))
                 .into_any_element(),
-            None => list(self.list.clone(), cx.processor(Self::render_line))
-                .size_full()
-                .into_any_element(),
+            None => {
+                let rail = popover::list_rail_for(
+                    self,
+                    popover::ListRailAccess {
+                        bar: |page: &mut Self| &mut page.list_bar,
+                        list: |page: &Self| page.list.clone(),
+                    },
+                    "pr-board-scrollbar",
+                    &theme,
+                    cx,
+                );
+                div()
+                    .id("pr-board-list")
+                    .relative()
+                    .size_full()
+                    .on_hover(cx.listener(|page, hovered: &bool, _, cx| {
+                        if page.list_bar.set_list_hovered(*hovered) {
+                            cx.notify();
+                        }
+                    }))
+                    .child(crate::overscroll::overscroll(
+                        "pr-board-overscroll",
+                        crate::overscroll::OverscrollSource::List(self.list.clone()),
+                        list(self.list.clone(), cx.processor(Self::render_line))
+                            .size_full()
+                            .with_sizing_behavior(gpui::ListSizingBehavior::Auto),
+                    ))
+                    .children(rail)
+                    .into_any_element()
+            }
         };
         let _ = window;
         div()
@@ -2045,6 +2256,14 @@ mod tests {
         assert_eq!(rows[0].group(), Group::Authored);
         assert_eq!(rows[1].group(), Group::Reviewing);
         assert_eq!(failures.len(), 1);
+    }
+
+    #[test]
+    fn the_bar_keeps_what_fits_project_first() {
+        let picks = PullRequestPicks::default();
+        assert!(quick_keys(&picks, 400.0).is_empty());
+        assert_eq!(quick_keys(&picks, 620.0), [FilterKey::Project]);
+        assert_eq!(quick_keys(&picks, 2000.0), [FilterKey::State, FilterKey::Project, FilterKey::Author]);
     }
 
     #[test]

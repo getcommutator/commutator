@@ -730,12 +730,12 @@ impl Shell {
         for (ix, (number, title, loading)) in rows.into_iter().enumerate() {
             let is_active = active == Some(ix);
             let label: SharedString = match number {
-                Some(number) => format!("#{number} {title}"),
+                Some(number) => format!("{number} {title}"),
                 None => title.clone(),
             }
             .into();
             let leading = if loading {
-                crate::loaders::ring_spinner(
+                crate::loaders::grid_spinner(
                     format!("pull-request-tab-{ix}"),
                     14.0,
                     theme.text_muted,
