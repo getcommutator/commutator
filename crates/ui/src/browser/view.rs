@@ -969,6 +969,12 @@ impl Render for BrowserSurface {
             .on_action(cx.listener(|_, _: &super::CloseTab, _, cx| cx.emit(BrowserEvent::Close)))
             .on_action(cx.listener(|this, _: &super::ToggleDevTools, _, cx| this.toggle_devtools(cx)))
             .on_action(cx.listener(|this, _: &super::HardReload, _, cx| this.hard_reload(cx)))
+            .on_action(cx.listener(|this, _: &super::ZoomIn, _, cx| this.set_zoom(zoom_step(this.zoom, true), cx)))
+            .on_action(cx.listener(|this, _: &super::ZoomOut, _, cx| this.set_zoom(zoom_step(this.zoom, false), cx)))
+            .on_action(cx.listener(|this, _: &super::ZoomReset, _, cx| {
+                let zoom = crate::settings::current(cx).browser_zoom as f64 / 100.0;
+                this.set_zoom(zoom, cx)
+            }))
             .on_action(cx.listener(|this, _: &super::Back, _, _| this.history(false)))
             .on_action(cx.listener(|this, _: &super::Forward, _, _| this.history(true)))
             // Mouse side buttons drive the shell's route history everywhere

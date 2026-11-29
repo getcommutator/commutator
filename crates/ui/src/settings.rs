@@ -1335,6 +1335,42 @@ pub struct UiSettings {
     /// each one's folder and whether it loads. Device-local.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub browser_extensions: Vec<BrowserExtension>,
+    /// Where words typed in the browser's address field are searched.
+    pub browser_search_engine: SearchEngine,
+    /// A browser page's zoom, in percent, unless its site has its own.
+    pub browser_zoom: u16,
+    /// Sites zoomed with ⌘= and ⌘- (or the page's `…` menu), by host, in percent.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub browser_site_zoom: std::collections::BTreeMap<String, u16>,
+}
+
+/// Where the browser's address field searches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchEngine {
+    Google,
+    #[default]
+    DuckDuckGo,
+    Bing,
+}
+
+impl SearchEngine {
+    pub const ALL: [Self; 3] = [Self::Google, Self::DuckDuckGo, Self::Bing];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Google => "Google",
+            Self::DuckDuckGo => "DuckDuckGo",
+            Self::Bing => "Bing",
+        }
+    }
+    /// Its results page for `query`, already URL-encoded.
+    pub fn search_url(self, query: &str) -> String {
+        match self {
+            Self::Google => format!("https://www.google.com/search?q={query}"),
+            Self::DuckDuckGo => format!("https://duckduckgo.com/?q={query}"),
+            Self::Bing => format!("https://www.bing.com/search?q={query}"),
+        }
+    }
 }
 
 /// A Chrome extension added to the browser: its unpacked folder (one
@@ -1441,6 +1477,9 @@ impl Default for UiSettings {
             reduce_motion: crate::motion::ReduceMotion::System,
             pause_animations_in_background: false,
             browser_extensions: Vec::new(),
+            browser_search_engine: SearchEngine::default(),
+            browser_zoom: 100,
+            browser_site_zoom: Default::default(),
         }
     }
 }
@@ -2086,6 +2125,9 @@ impl UiSettings {
             reduce_motion,
             pause_animations_in_background,
             browser_extensions,
+            browser_search_engine,
+            browser_zoom,
+            browser_site_zoom,
             pull_request_destination,
             pull_request_picks,
         );
@@ -3205,6 +3247,9 @@ mod tests {
                 path: "/tmp/extensions/dark-reader".into(),
                 on: true,
             }],
+            browser_search_engine: SearchEngine::Google,
+            browser_zoom: 125,
+            browser_site_zoom: [("example.com".to_string(), 150)].into(),
             onboarding_completed: false,
         };
         settings.save(dir.path()).unwrap();
