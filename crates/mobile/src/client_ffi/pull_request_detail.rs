@@ -10,7 +10,7 @@ use commutator_proto::change_request_assessment::{
 };
 
 use super::pull_requests::{PullRequestCi, PullRequestLabel, PullRequestReview};
-use super::types::{CoreResult, PullRequestState};
+use super::types::{CoreError, CoreResult, PullRequestState};
 use super::{CoreClient, on_runtime};
 use crate::layout::display::ColorRole;
 
@@ -223,6 +223,16 @@ pub struct PullRequestDiffFile {
     pub truncated: bool,
 }
 
+/// A chat's checkout diff, parsed as a pull request's is.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatChanges {
+    pub files: Vec<PullRequestDiffFile>,
+    pub additions: u32,
+    pub deletions: u32,
+    /// The host cut the patch at its size cap.
+    pub truncated: bool,
+}
+
 /// A phone screen doesn't need more of one file; the web has the rest.
 // ponytail: fixed cap per file, paging when someone reads 2000-line files on a phone.
 const MAX_FILE_LINES: usize = 2000;
@@ -263,6 +273,32 @@ impl CoreClient {
             let mut files = parse_patch(&patch);
             files.iter_mut().for_each(highlight);
             files
+        })
+    }
+
+    /// A chat's changes on its host, as the desktop's Changes panel reads
+    /// them: uncommitted (`latest_turn` false) or since its last turn began.
+    pub async fn chat_changes(&self, chat_id: String, latest_turn: bool) -> CoreResult<ChatChanges> {
+        let workspace = self.client.workspace();
+        let row = workspace
+            .session(&chat_id)
+            .ok_or_else(|| CoreError::NotFound { message: "This chat is gone.".into() })?;
+        let cwd = row
+            .cwd
+            .clone()
+            .filter(|c| !c.is_empty())
+            .ok_or_else(|| CoreError::InvalidArgument { message: "This chat has no folder.".into() })?;
+        let device_id = row.device_id.clone();
+        let client = self.client.clone();
+        let mode = if latest_turn { "turn" } else { "workingTree" };
+        let diff = on_runtime(async move { client.checkout_diff(&device_id, &cwd, mode, &chat_id).await }).await?;
+        let mut files = parse_patch(&diff.patch);
+        files.iter_mut().for_each(highlight);
+        Ok(ChatChanges {
+            files,
+            additions: diff.additions,
+            deletions: diff.deletions,
+            truncated: diff.truncated,
         })
     }
 

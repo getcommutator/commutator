@@ -112,9 +112,11 @@ object Routes {
     const val CHAT_SETTINGS = "chat-settings"
     const val NOTIFICATIONS = "notifications"
     const val TERMINAL = "terminal/{chat}?id={id}"
+    const val CHANGES = "changes/{chat}"
     const val SUBAGENT = "subagent/{parent}/{doc}?title={title}&running={running}"
     fun chat(id: String) = "chat/$id"
     fun pullRequest(device: String, url: String) = "pull-request/${Uri.encode(device)}?url=${Uri.encode(url)}"
+    fun changes(chat: String) = "changes/${Uri.encode(chat)}"
     fun terminal(chat: String, id: String?) = "terminal/${Uri.encode(chat)}" + (id?.let { "?id=${Uri.encode(it)}" } ?: "")
     fun subagent(parent: String, doc: String, title: String, running: Boolean) =
         "subagent/${Uri.encode(parent)}/${Uri.encode(doc)}?title=${Uri.encode(title)}&running=$running"
@@ -194,6 +196,7 @@ private fun MainNav(model: AppModel) {
             // here; beside the sidebar it takes the main column (as on iPad).
             onOpenChat = { chat -> if (beside) shell.select(chat) else nav.navigate(Routes.chat(chat)) },
             onOpenTerminal = { chat, terminal -> if (beside) shell.push(chat, InspectorPage.Terminal(terminal)) else nav.navigate(Routes.terminal(chat, terminal)) },
+            onOpenChanges = { chat -> nav.navigate(Routes.changes(chat)) },
             onOpenSubagent = { parent, doc, title, running ->
                 if (beside) shell.push(id, InspectorPage.Subagent(parent, doc, title, running)) else nav.navigate(Routes.subagent(parent, doc, title, running))
             },
@@ -315,6 +318,10 @@ private fun MainNav(model: AppModel) {
                 onBack = { nav.popBackStack() },
                 onOpenSubagent = { parent, doc, title, running -> nav.navigate(Routes.subagent(parent, doc, title, running)) },
             )
+        }
+        composable(Routes.CHANGES, arguments = listOf(navArgument("chat") { type = NavType.StringType })) { entry ->
+            val chat = entry.arguments?.getString("chat") ?: return@composable
+            ChatChangesScreen(model, chat, onBack = { nav.popBackStack() })
         }
         composable(Routes.NEW) {
             NewSessionScreen(

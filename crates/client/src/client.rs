@@ -1264,6 +1264,29 @@ impl Client {
         }
     }
 
+    /// A chat checkout's changes on its host (`GetCheckoutDiff`): `mode`
+    /// `workingTree` (uncommitted) or `turn` (since `chat_id`'s last turn began).
+    pub async fn checkout_diff(
+        &self,
+        device_id: &str,
+        cwd: &str,
+        mode: &str,
+        chat_id: &str,
+    ) -> Result<commutator_proto::CheckoutDiff> {
+        if self.inner.is_demo() {
+            return Err(ClientError::Unsupported("changes in Demo mode".into()));
+        }
+        let value = self
+            .inner
+            .host_rpc(
+                device_id,
+                commutator_rpc::methods::GET_CHECKOUT_DIFF,
+                serde_json::json!({ "cwd": cwd, "mode": mode, "chatId": chat_id, "targetDeviceId": device_id }),
+            )
+            .await?;
+        serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))
+    }
+
     /// Remove a linked worktree of `repo_path` on its host (`git worktree remove`).
     pub async fn delete_worktree(&self, device_id: &str, repo_path: &str, worktree_path: &str) -> Result<()> {
         match self.inner.backend() {

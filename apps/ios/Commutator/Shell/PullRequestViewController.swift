@@ -101,11 +101,19 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         sideways.frame = view.bounds
         sideways.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         sideways.showsHorizontalScrollIndicator = false
+        sideways.showsVerticalScrollIndicator = false
+        // Sideways only: no insets or bounce to move it up and down, never the scroll-to-top one.
+        sideways.contentInsetAdjustmentBehavior = .never
+        sideways.alwaysBounceVertical = false
+        sideways.isDirectionalLockEnabled = true
+        sideways.scrollsToTop = false
         sideways.delegate = self
         view.addSubview(sideways)
         view.addSubview(table)
         table.sideways = sideways.panGestureRecognizer
         table.addGestureRecognizer(sideways.panGestureRecognizer)
+        // The bars follow the table, not the proxy.
+        setContentScrollView(table)
 
         placeholder.font = Fonts.ui(.sans, 15)
         placeholder.textColor = Palette.secondary
@@ -404,6 +412,18 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     }
 
     func tableView(_ tableView: UITableView, estimatedHeightForHeaderInSection section: Int) -> CGFloat { section == 0 ? 0 : 46 }
+
+    /// Patch lines never wrap: their exact height, so long files scroll without the
+    /// estimate's jumps.
+    func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
+        guard indexPath.section > 0, case .diffLine = row(indexPath) else { return UITableView.automaticDimension }
+        return PullRequestDiffLineCell.height
+    }
+
+    func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
+        guard indexPath.section > 1 else { return 44 }
+        return PullRequestDiffLineCell.height
+    }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         guard let d = detail else { return UITableViewCell() }
@@ -1124,6 +1144,7 @@ final class PullRequestDiffLineCell: UITableViewCell {
     static let charWidth = ("0" as NSString).size(withAttributes: [.font: font]).width
     /// The room left of the code: the margin, the numbers and the gap after them.
     static let gutter = 6 + numberRoom + 10
+    static let height = ceil(font.lineHeight) + 3
 
     var shift: CGFloat = 0 {
         didSet { text.transform = CGAffineTransform(translationX: -shift, y: 0) }
@@ -1145,6 +1166,8 @@ final class PullRequestDiffLineCell: UITableViewCell {
         text.translatesAutoresizingMaskIntoConstraints = false
         clip.addSubview(text)
         numberWidth = number.widthAnchor.constraint(equalToConstant: Self.numberRoom)
+        // The row's height is fixed (`height`); the label's own may round past it.
+        text.setContentCompressionResistancePriority(.defaultHigh, for: .vertical)
         NSLayoutConstraint.activate([
             numberWidth,
             number.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 6),

@@ -1165,6 +1165,12 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func actOnPullRequest(deviceId: String, url: String, action: PullRequestAction) async throws 
     
     /**
+     * A chat's changes on its host, as the desktop's Changes panel reads
+     * them: uncommitted (`latest_turn` false) or since its last turn began.
+     */
+    func chatChanges(chatId: String, latestTurn: Bool) async throws  -> ChatChanges
+    
+    /**
      * A comment on the conversation.
      */
     func commentOnPullRequest(deviceId: String, url: String, body: String) async throws 
@@ -2163,6 +2169,26 @@ open func actOnPullRequest(deviceId: String, url: String, action: PullRequestAct
             completeFunc: ffi_commutator_mobile_rust_future_complete_void,
             freeFunc: ffi_commutator_mobile_rust_future_free_void,
             liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * A chat's changes on its host, as the desktop's Changes panel reads
+     * them: uncommitted (`latest_turn` false) or since its last turn began.
+     */
+open func chatChanges(chatId: String, latestTurn: Bool)async throws  -> ChatChanges  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_chat_changes(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(chatId),FfiConverterBool.lower(latestTurn)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeChatChanges_lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -6156,6 +6182,77 @@ public func FfiConverterTypeBoxPrim_lift(_ buf: RustBuffer) throws -> BoxPrim {
 #endif
 public func FfiConverterTypeBoxPrim_lower(_ value: BoxPrim) -> RustBuffer {
     return FfiConverterTypeBoxPrim.lower(value)
+}
+
+
+/**
+ * A chat's checkout diff, parsed as a pull request's is.
+ */
+public struct ChatChanges: Equatable, Hashable {
+    public var files: [PullRequestDiffFile]
+    public var additions: UInt32
+    public var deletions: UInt32
+    /**
+     * The host cut the patch at its size cap.
+     */
+    public var truncated: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(files: [PullRequestDiffFile], additions: UInt32, deletions: UInt32, 
+        /**
+         * The host cut the patch at its size cap.
+         */truncated: Bool) {
+        self.files = files
+        self.additions = additions
+        self.deletions = deletions
+        self.truncated = truncated
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ChatChanges: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChatChanges: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChatChanges {
+        return
+            try ChatChanges(
+                files: FfiConverterSequenceTypePullRequestDiffFile.read(from: &buf), 
+                additions: FfiConverterUInt32.read(from: &buf), 
+                deletions: FfiConverterUInt32.read(from: &buf), 
+                truncated: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ChatChanges, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypePullRequestDiffFile.write(value.files, into: &buf)
+        FfiConverterUInt32.write(value.additions, into: &buf)
+        FfiConverterUInt32.write(value.deletions, into: &buf)
+        FfiConverterBool.write(value.truncated, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatChanges_lift(_ buf: RustBuffer) throws -> ChatChanges {
+    return try FfiConverterTypeChatChanges.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatChanges_lower(_ value: ChatChanges) -> RustBuffer {
+    return FfiConverterTypeChatChanges.lower(value)
 }
 
 
@@ -21971,6 +22068,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_act_on_pull_request() != 25643) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_chat_changes() != 47188) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_comment_on_pull_request() != 64046) {

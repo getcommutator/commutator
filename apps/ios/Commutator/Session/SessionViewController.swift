@@ -837,6 +837,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
                 },
                 UIAction(title: "Fork Into Side Chat", image: UIImage(systemName: "arrow.triangle.branch")) { _ in self.fork() },
                 UIAction(title: "Terminal", image: UIImage(systemName: "apple.terminal")) { _ in self.openTerminal() },
+                UIAction(title: "Changes", image: UIImage(systemName: "plusminus")) { _ in
+                    self.presentCompanion(ChatChangesViewController(app: self.app, chatId: self.chatId))
+                },
             ])
             done([
                 companions,

@@ -105,6 +105,8 @@ fun SessionScreen(
     /** An agent message's sender caption: the chat that sent it. */
     onOpenChat: (String) -> Unit = {},
     onOpenTerminal: (chatId: String, terminalId: String?) -> Unit = { _, _ -> },
+    /** The chat's changes (the desktop's Changes panel). */
+    onOpenChanges: (chatId: String) -> Unit = {},
     onOpenSubagent: (parentId: String, docId: String, title: String, running: Boolean) -> Unit = { _, _, _, _ -> },
     /** Debug launch extra: open a companion once the session is up (`companions`, `terminal`, `side-chat:<id>`, `subagent:<tool id>`). */
     openCompanion: String? = null,
@@ -308,6 +310,7 @@ fun SessionScreen(
                                 MenuAction("New side chat", ZIcons.SideChats) { newSideChat() },
                                 MenuAction("Fork into side chat", ZIcons.Fork) { fork() },
                                 MenuAction("Terminal", ZIcons.Terminal) { openTerminal() },
+                                MenuAction("Changes", ZIcons.Branch) { onOpenChanges(chatId) },
                             ),
                             listOfNotNull(
                                 row?.let { r -> MenuAction(if (r.pinned) "Unpin" else "Pin", ZIcons.Pin) { model.setPinned(chatId, !r.pinned) } },
