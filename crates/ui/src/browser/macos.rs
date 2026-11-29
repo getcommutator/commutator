@@ -88,6 +88,7 @@ impl BrowserData {
         let configuration = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
         unsafe {
             configuration.setWebsiteDataStore(data.store.as_ref().unwrap());
+            configuration.setApplicationNameForUserAgent(Some(&NSString::from_str(&safari_token())));
         }
         configuration
     }
@@ -114,6 +115,26 @@ impl BrowserData {
             }
         }
     }
+}
+
+/// What Safari puts after WebKit's part of its user agent, which a WKWebView leaves out. Sites tell Safari by it:
+/// Proton's sign-in, finding neither Safari nor Chrome, asks its extension by `postMessage`, which the Chrome build
+/// never answers, and times out.
+fn safari_token() -> String {
+    let major = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion().majorVersion;
+    format!("Version/{}.0 Safari/605.1.15", safari_major(major))
+}
+
+/// Safari's major version on macOS `major`: 26 and later share it, before that Safari ran three ahead (15 → 18).
+fn safari_major(major: isize) -> isize {
+    if major >= 26 { major } else { major + 3 }
+}
+
+#[test]
+fn safari_versions() {
+    assert_eq!(safari_major(15), 18);
+    assert_eq!(safari_major(26), 26);
+    assert_eq!(safari_major(27), 27);
 }
 
 /// macOS 12/13 have only a single default persistent store. Do not silently
