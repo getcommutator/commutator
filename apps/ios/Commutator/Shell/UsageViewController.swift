@@ -19,6 +19,8 @@ final class UsageViewController: UIViewController, UICollectionViewDelegate {
         let subtitle: String?
         /// nil: a note (why usage couldn't be read), not a meter.
         let fraction: Float?
+        /// Where use would be at an even pace: a tick on the ring.
+        let pace: Float?
     }
 
     init(app: AppModel, accounts: [DeviceAccountInfo]) {
@@ -30,11 +32,11 @@ final class UsageViewController: UIViewController, UICollectionViewDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Active logins that report usage (or say why they can't).
+    /// Logins that report usage (or say why they can't), the signed-out ones too.
     static func load(_ app: AppModel, force: Bool) async -> [DeviceAccountInfo]? {
         guard let client = app.client, let host = app.host?.id else { return nil }
         guard let all = try? await client.deviceAgentAccounts(deviceId: host, forceUsage: force) else { return nil }
-        return all.filter { $0.active && (!$0.usage.isEmpty || $0.usageError != nil) }
+        return all.filter { !$0.usage.isEmpty || $0.usageError != nil }
     }
 
     static func color(_ fraction: Float) -> UIColor {
@@ -66,7 +68,7 @@ final class UsageViewController: UIViewController, UICollectionViewDelegate {
             c.secondaryTextProperties.color = Palette.secondary
             c.textToSecondaryTextVerticalPadding = 3
             if let fraction = item.fraction {
-                c.image = self.map { Self.gauge(harness: item.harness, fraction: fraction, traits: $0.traitCollection) }
+                c.image = self.map { Self.gauge(harness: item.harness, fraction: fraction, pace: item.pace, traits: $0.traitCollection) }
                 let pct = UILabel()
                 pct.text = "\(Int((fraction * 100).rounded()))% used"
                 pct.font = Fonts.ui(.sansMedium, 15)
@@ -168,15 +170,20 @@ final class UsageViewController: UIViewController, UICollectionViewDelegate {
         guard dataSource != nil else { return }
         let harness = harnesses.indices.contains(selected) ? harnesses[selected] : nil
         var s = NSDiffableDataSourceSnapshot<String, Item>()
-        for a in accounts where a.harness == harness {
+        let mine = accounts.filter { $0.harness == harness }
+        // The active login first; with several, its header says so.
+        for a in mine.filter(\.active) + mine.filter({ !$0.active }) {
             let name = a.email ?? a.displayName ?? (a.apiKey ? "API key" : HarnessNames.label(a.harness))
-            s.appendSections(["\(a.id)\t\(name)\t\(a.planLabel ?? "")"])
+            let right = [a.planLabel, mine.count > 1 && a.active ? "Active" : nil].compactMap { $0 }.joined(separator: " · ")
+            s.appendSections(["\(a.id)\t\(name)\t\(right)"])
             if let error = a.usageError, a.usage.isEmpty {
-                s.appendItems([Item(id: "\(a.id):error", harness: a.harness, title: error, subtitle: nil, fraction: nil)])
+                s.appendItems([Item(id: "\(a.id):error", harness: a.harness, title: error, subtitle: nil, fraction: nil, pace: nil)])
                 continue
             }
             s.appendItems(a.usage.enumerated().map { ix, w in
-                Item(id: "\(a.id):\(ix)", harness: a.harness, title: w.label, subtitle: w.resetsAtMs.map(Self.resets), fraction: w.usedFraction)
+                let pace = w.resetsAtMs.flatMap { Self.pace(used: w.usedFraction, label: w.label, resetsAtMs: $0) }
+                let subtitle = [w.resetsAtMs.map(Self.resets), pace?.text].compactMap { $0 }.joined(separator: " · ")
+                return Item(id: "\(a.id):\(ix)", harness: a.harness, title: w.label, subtitle: subtitle.isEmpty ? nil : subtitle, fraction: w.usedFraction, pace: pace?.expected)
             })
         }
         if reconfigure { s.reconfigureItems(s.itemIdentifiers) }
@@ -189,18 +196,53 @@ final class UsageViewController: UIViewController, UICollectionViewDelegate {
 
     private static let side: CGFloat = 36
 
-    /// "resets in 1h 56m"
-    private static func resets(_ atMs: Int64) -> String {
+    private static func duration(_ seconds: Double) -> String {
         let f = DateComponentsFormatter()
         f.unitsStyle = .abbreviated
         f.maximumUnitCount = 2
         f.allowedUnits = [.day, .hour, .minute]
-        let left = max(60, Double(atMs) / 1000 - Date().timeIntervalSince1970)
-        return "resets in " + (f.string(from: left) ?? "")
+        return f.string(from: max(60, (seconds / 60).rounded() * 60)) ?? ""
+    }
+
+    /// "resets in 1h 56m"
+    private static func resets(_ atMs: Int64) -> String {
+        "resets in " + duration(Double(atMs) / 1000 - Date().timeIntervalSince1970)
+    }
+
+    /// A window's length, read off its label.
+    // ponytail: guessed from the label ("Session", "Week", …); an engine-sent window length would cover every provider's windows
+    static func windowLength(_ label: String) -> Double? {
+        let l = label.lowercased()
+        if l.contains("5-hour") || l.contains("5h") || l.contains("session") { return 5 * 3600 }
+        if l.contains("week") { return 7 * 86400 }
+        if l.contains("month") { return 30 * 86400 }
+        if l.contains("day") { return 86400 }
+        return nil
+    }
+
+    /// Use against time: `expected` is the share of the window gone by;
+    /// the text says how far ahead or behind of it the usage runs.
+    static func pace(used: Float, label: String, resetsAtMs: Int64, now: Date = Date()) -> (expected: Float, text: String)? {
+        guard let length = windowLength(label), used < 1 else { return nil }
+        let left = Double(resetsAtMs) / 1000 - now.timeIntervalSince1970
+        let elapsed = length - left
+        guard left > 0, elapsed > 0 else { return nil }
+        let expected = Float(elapsed / length)
+        let delta = used - expected
+        let text: String
+        if abs(delta) < 0.03 {
+            text = "on pace"
+        } else if delta < 0 {
+            text = "\(Int((-delta * 100).rounded()))% in reserve"
+        } else {
+            // Ahead of pace, the same rate always runs out before the reset.
+            text = "runs out in " + duration(Double(1 - used) / (Double(used) / elapsed))
+        }
+        return (expected, text)
     }
 
     /// The provider's mark inside a ring filled clockwise from the top.
-    private static func gauge(harness: String, fraction: Float, traits: UITraitCollection) -> UIImage {
+    private static func gauge(harness: String, fraction: Float, pace: Float?, traits: UITraitCollection) -> UIImage {
         let size = CGSize(width: side, height: side)
         let image = UIGraphicsImageRenderer(size: size).image { _ in
             traits.performAsCurrent {
@@ -220,6 +262,17 @@ final class UsageViewController: UIViewController, UICollectionViewDelegate {
                     arc.lineCapStyle = .round
                     color(fraction).setStroke()
                     arc.stroke()
+                }
+                if let pace {
+                    // The even-pace tick, across the ring and a little past it.
+                    let angle = -CGFloat.pi / 2 + .pi * 2 * CGFloat(min(max(pace, 0), 1))
+                    let tick = UIBezierPath()
+                    tick.move(to: CGPoint(x: center.x + cos(angle) * (radius - 3), y: center.y + sin(angle) * (radius - 3)))
+                    tick.addLine(to: CGPoint(x: center.x + cos(angle) * (radius + 1.5), y: center.y + sin(angle) * (radius + 1.5)))
+                    tick.lineWidth = 1.5
+                    tick.lineCapStyle = .round
+                    Palette.text.setStroke()
+                    tick.stroke()
                 }
                 let markSide: CGFloat = 16
                 if var mark = BrandMarks.image(for: harness, side: markSide) {

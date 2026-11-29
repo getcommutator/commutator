@@ -58,10 +58,11 @@ final class MoreViewController: SettingsListController {
         }
     }
 
-    /// One row opening the Usage page: the three fullest providers.
+    /// One row opening the Usage page: each provider's fullest window of its
+    /// active login, in the page's switcher order, on one line.
     private var usageRow: Row {
         var worst: [(harness: String, fraction: Float)] = []
-        for a in usage {
+        for a in usage where a.active {
             guard let f = a.usage.map(\.usedFraction).max() else { continue }
             if let ix = worst.firstIndex(where: { $0.harness == a.harness }) {
                 worst[ix].fraction = max(worst[ix].fraction, f)
@@ -69,12 +70,12 @@ final class MoreViewController: SettingsListController {
                 worst.append((a.harness, f))
             }
         }
-        worst.sort { $0.fraction > $1.fraction }
-        let summary = worst.prefix(3).map { w in
+        let summary = worst.map { w in
             let name = HarnessNames.label(w.harness)
             return "\(name == "Claude Code" ? "Claude" : name) \(Int((w.fraction * 100).rounded()))%"
         }
-        return Row(id: "usage", title: "Usage", subtitle: summary.isEmpty ? nil : summary.joined(separator: " · "), symbol: "gauge.with.dots.needle.50percent", tint: worst.first.map { UsageViewController.color($0.fraction) } ?? Palette.secondary)
+        let top = worst.map(\.fraction).max()
+        return Row(id: "usage", title: "Usage", subtitle: summary.isEmpty ? nil : summary.joined(separator: " · "), symbol: "gauge.with.dots.needle.50percent", tint: top.map(UsageViewController.color) ?? Palette.secondary, singleLine: true)
     }
 
     // MARK: Notifications

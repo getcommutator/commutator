@@ -18,6 +18,8 @@ class SettingsListController: UIViewController, UICollectionViewDelegate {
         var disabled = false
         /// Colour dots shown in place of the symbol (a theme's background, text, accent, …).
         var swatches: [UInt32] = []
+        /// The subtitle truncates rather than wraps.
+        var singleLine = false
 
         enum Accessory: Hashable {
             case disclosure
@@ -56,6 +58,7 @@ class SettingsListController: UIViewController, UICollectionViewDelegate {
             c.secondaryText = row.subtitle
             c.secondaryTextProperties.font = Fonts.ui(.sans, 13)
             c.secondaryTextProperties.color = Palette.secondary
+            if row.singleLine { c.secondaryTextProperties.numberOfLines = 1 }
             if row.swatches.isEmpty {
                 c.image = UIImage(systemName: row.symbol)
                 c.imageProperties.tintColor = row.destructive ? Palette.danger : row.tint
