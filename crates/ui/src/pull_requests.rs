@@ -1127,6 +1127,8 @@ fn menu_item(
     div()
         .id(gpui::ElementId::Name(id))
         .h(px(popover::PICKER_ROW_HEIGHT))
+        // In a capped, scrolling list a row must not shrink to fit.
+        .flex_none()
         .px(px(8.0))
         .flex()
         .items_center()
@@ -1643,6 +1645,7 @@ impl PullRequestsPage {
                 };
                 let mut items = vec![
                     div()
+                        .flex_none()
                         .px(px(6.0))
                         .pt(px(4.0))
                         .pb(px(6.0))
@@ -1732,6 +1735,7 @@ impl PullRequestsPage {
         card.child(
             div()
                 .id("pr-sub-scroll")
+                .min_h_0()
                 .flex()
                 .flex_col()
                 .overflow_y_scroll()
