@@ -94,6 +94,8 @@ import androidx.compose.ui.unit.sp
 import dev.freethinkel.commutator.android.core.AppModel
 import dev.freethinkel.commutator.android.design.IoskeleyMono
 import dev.freethinkel.commutator.android.design.LocalDarkTheme
+import dev.freethinkel.commutator.android.design.TranscriptPalette
+import dev.freethinkel.commutator.android.design.rememberTranscriptPalette
 import dev.freethinkel.commutator.android.design.ZIcon
 import dev.freethinkel.commutator.android.design.ZIcons
 import kotlinx.coroutines.Dispatchers
@@ -199,13 +201,13 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
     }
 
     // Code lines scroll sideways together, past the fixed line numbers.
-    val codeStyle = TextStyle(fontFamily = IoskeleyMono, fontSize = 12.sp, lineHeight = 18.sp)
+    val codeStyle = TextStyle(fontFamily = IoskeleyMono, fontSize = 14.sp, lineHeight = 20.sp)
     val measurer = rememberTextMeasurer()
     val charWidth = remember(measurer) { measurer.measure("0000000000", codeStyle).size.width / 10f }
     val layout = remember(diff) { diff?.let { DiffLayout(it) } }
     var viewport by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val gutterPx = with(density) { (CODE_GUTTER_PADDING * 2 + CODE_MARKER).toPx() } + 2 * (layout?.digits ?: 0) * charWidth
+    val gutterPx = with(density) { (CODE_GUTTER_PADDING + CODE_MARKER).toPx() } + (layout?.digits ?: 0) * charWidth
     val cardInsetPx = with(density) { 32.dp.toPx() }
     var shift by remember { mutableFloatStateOf(0f) }
     val maxShift by rememberUpdatedState(
@@ -739,13 +741,20 @@ private fun CommentComposer(text: String, onText: (String) -> Unit, enabled: Boo
 private val CODE_GUTTER_PADDING = 4.dp
 private val CODE_MARKER = 14.dp
 
-/** What the patch's lines need laid out: the widest line (tabs as 4 spaces) and the line numbers' digits. */
+/** What the patch's lines need laid out: the widest line and the line numbers' digits. */
 private class DiffLayout(files: List<PullRequestDiffFile>) {
-    val widest: Int = files.maxOfOrNull { f -> f.lines.maxOfOrNull { it.shown().length } ?: 0 } ?: 0
+    val widest: Int = files.maxOfOrNull { f -> f.lines.maxOfOrNull { it.text.length } ?: 0 } ?: 0
     val digits: Int = maxOf(3, (files.maxOfOrNull { f -> f.lines.maxOfOrNull { maxOf(it.oldLine ?: 0u, it.newLine ?: 0u) } ?: 0u } ?: 0u).toString().length)
 }
 
-private fun PullRequestDiffLine.shown(): String = text.replace("\t", "    ")
+/** The line in the core's syntax colours (UTF-16 offsets, as a Kotlin String's). */
+private fun PullRequestDiffLine.painted(palette: TranscriptPalette): AnnotatedString = buildAnnotatedString {
+    append(text)
+    for (s in spans) {
+        val (start, end) = s.start.toInt() to s.end.toInt()
+        if (start < end && end <= text.length) addStyle(SpanStyle(color = Color(palette[s.color])), start, end)
+    }
+}
 
 private fun LazyListScope.code(
     diff: List<PullRequestDiffFile>?,
@@ -849,6 +858,7 @@ private fun DiffLineRow(line: PullRequestDiffLine, layout: DiffLayout, style: Te
     val density = LocalDensity.current
     val number = with(density) { (layout.digits * charWidth).toDp() } + CODE_GUTTER_PADDING
     val muted = scheme.outline
+    val palette = rememberTranscriptPalette()
     Row(
         Modifier
             .padding(horizontal = 16.dp)
@@ -856,12 +866,12 @@ private fun DiffLineRow(line: PullRequestDiffLine, layout: DiffLayout, style: Te
             .background(cardColor())
             .background(tint),
     ) {
-        Text(line.oldLine?.toString() ?: "", style = style, color = muted, textAlign = TextAlign.End, maxLines = 1, modifier = Modifier.width(number))
-        Text(line.newLine?.toString() ?: "", style = style, color = muted, textAlign = TextAlign.End, maxLines = 1, modifier = Modifier.width(number))
+        // One column, as the desktop: the new side's number, a removed line's old one.
+        Text((line.newLine ?: line.oldLine)?.toString() ?: "", style = style, color = muted, textAlign = TextAlign.End, maxLines = 1, modifier = Modifier.width(number))
         Text(marker, style = style, color = markerColor, textAlign = TextAlign.Center, modifier = Modifier.width(CODE_MARKER))
         Box(Modifier.weight(1f).clipToBounds()) {
             Text(
-                AnnotatedString(line.shown()),
+                remember(line, palette) { line.painted(palette) },
                 style = style,
                 color = if (line.kind == PullRequestDiffLineKind.HUNK) scheme.onSurfaceVariant else scheme.onSurface,
                 softWrap = false,

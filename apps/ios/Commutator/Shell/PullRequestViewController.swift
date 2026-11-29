@@ -954,46 +954,41 @@ final class PullRequestEventCell: UITableViewCell {
     }
 }
 
-/// One line of a patch: the old and new numbers, then the text wrapped (a phone is too narrow
-/// to scroll each line sideways), tinted by what happened to it; a hunk header across.
+/// One line of a patch: its number, then the text wrapped (a phone is too narrow
+/// to scroll each line sideways) in the core's syntax colours, tinted by what happened to it;
+/// a hunk header across.
 final class PullRequestDiffLineCell: UITableViewCell {
-    private let old = UILabel()
-    private let new = UILabel()
+    /// One column, as the desktop: the new side's number, a removed line's old one.
+    private let number = UILabel()
     private let text = UILabel()
-    private var numbers: [NSLayoutConstraint] = []
+    private var numberWidth: NSLayoutConstraint!
 
-    private static let font = Fonts.ui(.mono, TypeScale.size(12))
-    private static let numberFont = Fonts.ui(.mono, TypeScale.size(10.5))
+    private static let font = Fonts.ui(.mono, TypeScale.size(14))
+    private static let numberFont = Fonts.ui(.mono, TypeScale.size(12))
     private static let numberWidth = ceil(("00000" as NSString).size(withAttributes: [.font: numberFont]).width)
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         plainBackground(self)
-        for n in [old, new] {
-            n.font = Self.numberFont
-            n.textColor = Palette.tertiary
-            n.textAlignment = .right
-        }
+        number.font = Self.numberFont
+        number.textColor = Palette.tertiary
+        number.textAlignment = .right
         text.font = Self.font
         text.numberOfLines = 0
         text.lineBreakMode = .byCharWrapping
-        for v in [old, new, text] as [UIView] {
+        for v in [number, text] as [UIView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             contentView.addSubview(v)
         }
-        numbers = [
-            old.widthAnchor.constraint(equalToConstant: Self.numberWidth),
-            new.widthAnchor.constraint(equalToConstant: Self.numberWidth),
-        ]
-        NSLayoutConstraint.activate(numbers + [
-            old.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 6),
-            new.leadingAnchor.constraint(equalTo: old.trailingAnchor, constant: 4),
-            text.leadingAnchor.constraint(equalTo: new.trailingAnchor, constant: 8),
+        numberWidth = number.widthAnchor.constraint(equalToConstant: Self.numberWidth)
+        NSLayoutConstraint.activate([
+            numberWidth,
+            number.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 6),
+            text.leadingAnchor.constraint(equalTo: number.trailingAnchor, constant: 10),
             text.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
             text.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 1.5),
             text.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -1.5),
-            old.firstBaselineAnchor.constraint(equalTo: text.firstBaselineAnchor),
-            new.firstBaselineAnchor.constraint(equalTo: text.firstBaselineAnchor),
+            number.firstBaselineAnchor.constraint(equalTo: text.firstBaselineAnchor),
         ])
     }
 
@@ -1001,12 +996,16 @@ final class PullRequestDiffLineCell: UITableViewCell {
 
     func configure(_ line: PullRequestDiffLine) {
         let hunk = line.kind == .hunk
-        for c in numbers { c.constant = hunk ? 0 : Self.numberWidth }
-        old.text = line.oldLine.map(String.init)
-        new.text = line.newLine.map(String.init)
-        let body = line.text.replacingOccurrences(of: "\t", with: "    ")
-        text.text = body.isEmpty ? " " : body
-        text.textColor = hunk ? Palette.secondary : Palette.text
+        numberWidth.constant = hunk ? 0 : Self.numberWidth
+        number.text = (line.newLine ?? line.oldLine).map(String.init)
+        let body = NSMutableAttributedString(string: line.text.isEmpty ? " " : line.text, attributes: [
+            .font: Self.font, .foregroundColor: hunk ? Palette.secondary : Palette.text,
+        ])
+        let length = body.length
+        for span in line.spans where span.end <= length && span.start < span.end {
+            body.addAttribute(.foregroundColor, value: Palette.color(span.color), range: NSRange(location: Int(span.start), length: Int(span.end - span.start)))
+        }
+        text.attributedText = body
         contentView.backgroundColor = switch line.kind {
         case .added: Palette.success.withAlphaComponent(0.13)
         case .removed: Palette.danger.withAlphaComponent(0.13)

@@ -9778,20 +9778,28 @@ public struct PullRequestDiffLine: Equatable, Hashable {
     public var oldLine: UInt32?
     public var newLine: UInt32?
     /**
-     * Without the leading `+`/`-`/space.
+     * Without the leading `+`/`-`/space; tabs as 4 spaces.
      */
     public var text: String
+    /**
+     * Syntax colours over `text`, in UTF-16 offsets; the rest is plain text.
+     */
+    public var spans: [PullRequestDiffSpan]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(kind: PullRequestDiffLineKind, oldLine: UInt32?, newLine: UInt32?, 
         /**
-         * Without the leading `+`/`-`/space.
-         */text: String) {
+         * Without the leading `+`/`-`/space; tabs as 4 spaces.
+         */text: String, 
+        /**
+         * Syntax colours over `text`, in UTF-16 offsets; the rest is plain text.
+         */spans: [PullRequestDiffSpan]) {
         self.kind = kind
         self.oldLine = oldLine
         self.newLine = newLine
         self.text = text
+        self.spans = spans
     }
 
     
@@ -9813,7 +9821,8 @@ public struct FfiConverterTypePullRequestDiffLine: FfiConverterRustBuffer {
                 kind: FfiConverterTypePullRequestDiffLineKind.read(from: &buf), 
                 oldLine: FfiConverterOptionUInt32.read(from: &buf), 
                 newLine: FfiConverterOptionUInt32.read(from: &buf), 
-                text: FfiConverterString.read(from: &buf)
+                text: FfiConverterString.read(from: &buf), 
+                spans: FfiConverterSequenceTypePullRequestDiffSpan.read(from: &buf)
         )
     }
 
@@ -9822,6 +9831,7 @@ public struct FfiConverterTypePullRequestDiffLine: FfiConverterRustBuffer {
         FfiConverterOptionUInt32.write(value.oldLine, into: &buf)
         FfiConverterOptionUInt32.write(value.newLine, into: &buf)
         FfiConverterString.write(value.text, into: &buf)
+        FfiConverterSequenceTypePullRequestDiffSpan.write(value.spans, into: &buf)
     }
 }
 
@@ -9838,6 +9848,64 @@ public func FfiConverterTypePullRequestDiffLine_lift(_ buf: RustBuffer) throws -
 #endif
 public func FfiConverterTypePullRequestDiffLine_lower(_ value: PullRequestDiffLine) -> RustBuffer {
     return FfiConverterTypePullRequestDiffLine.lower(value)
+}
+
+
+public struct PullRequestDiffSpan: Equatable, Hashable {
+    public var start: UInt32
+    public var end: UInt32
+    public var color: ColorRole
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(start: UInt32, end: UInt32, color: ColorRole) {
+        self.start = start
+        self.end = end
+        self.color = color
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PullRequestDiffSpan: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestDiffSpan: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestDiffSpan {
+        return
+            try PullRequestDiffSpan(
+                start: FfiConverterUInt32.read(from: &buf), 
+                end: FfiConverterUInt32.read(from: &buf), 
+                color: FfiConverterTypeColorRole.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PullRequestDiffSpan, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.start, into: &buf)
+        FfiConverterUInt32.write(value.end, into: &buf)
+        FfiConverterTypeColorRole.write(value.color, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestDiffSpan_lift(_ buf: RustBuffer) throws -> PullRequestDiffSpan {
+    return try FfiConverterTypePullRequestDiffSpan.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestDiffSpan_lower(_ value: PullRequestDiffSpan) -> RustBuffer {
+    return FfiConverterTypePullRequestDiffSpan.lower(value)
 }
 
 
@@ -20349,6 +20417,31 @@ fileprivate struct FfiConverterSequenceTypePullRequestDiffLine: FfiConverterRust
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypePullRequestDiffLine.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePullRequestDiffSpan: FfiConverterRustBuffer {
+    typealias SwiftType = [PullRequestDiffSpan]
+
+    public static func write(_ value: [PullRequestDiffSpan], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePullRequestDiffSpan.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PullRequestDiffSpan] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PullRequestDiffSpan]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePullRequestDiffSpan.read(from: &buf))
         }
         return seq
     }

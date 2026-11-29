@@ -12,6 +12,7 @@ use commutator_proto::change_request_assessment::{
 use super::pull_requests::{PullRequestCi, PullRequestLabel, PullRequestReview};
 use super::types::{CoreResult, PullRequestState};
 use super::{CoreClient, on_runtime};
+use crate::layout::display::ColorRole;
 
 /// Whether the request can merge as it stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -195,8 +196,17 @@ pub struct PullRequestDiffLine {
     pub kind: PullRequestDiffLineKind,
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
-    /// Without the leading `+`/`-`/space.
+    /// Without the leading `+`/`-`/space; tabs as 4 spaces.
     pub text: String,
+    /// Syntax colours over `text`, in UTF-16 offsets; the rest is plain text.
+    pub spans: Vec<PullRequestDiffSpan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PullRequestDiffSpan {
+    pub start: u32,
+    pub end: u32,
+    pub color: ColorRole,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -249,7 +259,11 @@ impl CoreClient {
                 .await
         })
         .await
-        .map(|patch| parse_patch(&patch))
+        .map(|patch| {
+            let mut files = parse_patch(&patch);
+            files.iter_mut().for_each(highlight);
+            files
+        })
     }
 
     /// Approve, merge, mark ready, close or reopen. A refusal is a
@@ -622,8 +636,56 @@ fn push(
         kind,
         old_line,
         new_line,
-        text: text.to_owned(),
+        text: text.replace('\t', "    "),
+        spans: Vec::new(),
     });
+}
+
+/// Colours a file's lines by its path's language: the new side (context and
+/// added lines) as one source, the old side (context and removed) as another,
+/// so each reads as code tree-sitter can parse.
+// ponytail: hunks are glued together, so a gap between them can confuse a
+// multi-line construct; reading the whole file is the upgrade.
+fn highlight(file: &mut PullRequestDiffFile) {
+    use PullRequestDiffLineKind as K;
+    if commutator_syntax::language_for_path(&file.path).is_none() {
+        return;
+    }
+    for side in [K::Added, K::Removed] {
+        let rows: Vec<usize> = (0..file.lines.len())
+            .filter(|&i| matches!(file.lines[i].kind, K::Context) || file.lines[i].kind == side)
+            .collect();
+        if side == K::Removed && rows.iter().all(|&i| file.lines[i].kind == K::Context) {
+            continue; // Nothing removed: the new side coloured the context.
+        }
+        let source = rows.iter().map(|&i| file.lines[i].text.as_str()).collect::<Vec<_>>().join("\n");
+        let Ok(doc) = commutator_syntax::highlight(commutator_syntax::HighlightRequest {
+            source: &source,
+            path: Some(&file.path),
+            fence_tag: None,
+        }) else {
+            return;
+        };
+        for (&i, spans) in rows.iter().zip(&doc.lines) {
+            let line = &mut file.lines[i];
+            // Context lines take the new side's colours only.
+            if side == K::Removed && line.kind == K::Context {
+                continue;
+            }
+            let text = &line.text;
+            let utf16 = |b: usize| text.get(..b).map(|t| t.encode_utf16().count() as u32);
+            let mut cursor = 0usize;
+            for span in spans {
+                // Nested captures: the parent already covers them.
+                if span.range.start < cursor {
+                    continue;
+                }
+                let (Some(start), Some(end)) = (utf16(span.range.start), utf16(span.range.end)) else { continue };
+                cursor = span.range.end;
+                line.spans.push(PullRequestDiffSpan { start, end, color: crate::layout::syntax_color(span.kind) });
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -664,6 +726,18 @@ Binary files /dev/null and b/img.png differ
         assert_eq!((files[1].old_path.as_str(), files[1].path.as_str()), ("old.txt", "new.txt"));
         assert!(files[2].binary);
         assert_eq!(files[2].status, PullRequestFileStatus::Added);
+    }
+
+    #[test]
+    fn diff_lines_carry_syntax_colours_in_utf16() {
+        let patch = "diff --git a/a.ts b/a.ts\n@@ -1,1 +1,1 @@\n-let a = 1;\n+const é = \"x\";\n";
+        let mut files = parse_patch(patch);
+        highlight(&mut files[0]);
+        let added = &files[0].lines[2];
+        assert!(added.spans.iter().any(|s| (s.start, s.end, s.color) == (0, 5, ColorRole::SyntaxKeyword)));
+        // "é" is one UTF-16 unit, two UTF-8 bytes: the string starts at 10.
+        assert!(added.spans.iter().any(|s| (s.start, s.end, s.color) == (10, 13, ColorRole::SyntaxString)));
+        assert!(files[0].lines[1].spans.iter().any(|s| s.color == ColorRole::SyntaxKeyword));
     }
 
     #[test]
