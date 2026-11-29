@@ -39,6 +39,15 @@ impl Default for Saved {
 pub struct History {
     path: Option<PathBuf>,
     saved: Saved,
+    /// Sites' icons as read from `browser-icons/`, by host (`None`: it has none).
+    icons: std::collections::HashMap<String, Option<std::sync::Arc<gpui::Image>>>,
+}
+
+/// A host as a file name: only what a host is made of.
+fn icon_file(dir: &std::path::Path, host: &str) -> Option<PathBuf> {
+    let host = host.to_ascii_lowercase();
+    (!host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+        .then(|| dir.join("browser-icons").join(format!("{host}.png")))
 }
 
 impl Global for History {}
@@ -53,7 +62,7 @@ impl History {
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or_default();
-            cx.set_global(History { path, saved });
+            cx.set_global(History { path, saved, icons: Default::default() });
         }
         cx.global_mut::<History>()
     }
@@ -91,6 +100,35 @@ impl History {
     pub fn visited(url: &str, title: &str, cx: &mut App) {
         let now = chrono::Utc::now().timestamp();
         Self::update(cx, |s| s.keep && s.record(url, title, now));
+    }
+
+    /// A tab's icon (a 32px PNG) for the site of `url`, kept for its visits.
+    pub fn keep_icon(url: &str, png: Vec<u8>, cx: &mut App) {
+        let host = host(url).to_ascii_lowercase();
+        let Some(file) = crate::settings::data_dir(cx).and_then(|dir| icon_file(&dir, &host)) else {
+            return;
+        };
+        let image = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png.clone()));
+        Self::get(cx).icons.insert(host, Some(image));
+        cx.background_spawn(async move {
+            let _ = file.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(file, png);
+        })
+        .detach();
+    }
+
+    /// The icon kept for the site of `url`, if any.
+    pub fn icon(url: &str, cx: &mut App) -> Option<std::sync::Arc<gpui::Image>> {
+        let host = host(url).to_ascii_lowercase();
+        let dir = crate::settings::data_dir(cx);
+        Self::get(cx)
+            .icons
+            .entry(host.clone())
+            .or_insert_with(|| {
+                let png = std::fs::read(icon_file(&dir?, &host)?).ok()?;
+                Some(std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)))
+            })
+            .clone()
     }
 
     pub fn forget(url: &str, cx: &mut App) {

@@ -132,23 +132,27 @@ impl BrowserHistory {
             .map(|at| at.format("%H:%M").to_string())
             .unwrap_or_default();
         let url = visit.url.clone();
-        widgets::card_row(theme, first)
-            .group(group.clone())
-            .hover(|s| s.bg(theme.wash(0.04)))
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(20.0))
-                    .rounded(px(5.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(theme.wash(0.08))
-                    .text_size(crate::typography::ui_rems(11.0))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.text_muted)
-                    .child(SharedString::from(initial)),
-            )
+        let tile = div()
+            .flex_none()
+            .size(px(20.0))
+            .rounded(px(5.0))
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center();
+        let tile = match History::icon(&visit.url, cx) {
+            Some(icon) => tile.child(gpui::img(icon).size(px(16.0))),
+            None => tile
+                .bg(theme.wash(0.08))
+                .text_size(crate::typography::ui_rems(11.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_muted)
+                .child(SharedString::from(initial)),
+        };
+        // Washed edge to edge under the pointer (the card's corners clip it),
+        // the divider still inset to the text.
+        let row = widgets::card_row(theme, first)
+            .child(tile)
             .child(
                 div()
                     .flex_1()
@@ -191,7 +195,7 @@ impl BrowserHistory {
                             .size(px(24.0))
                             .justify_center()
                             .opacity(0.0)
-                            .group_hover(group, |s| s.opacity(1.0))
+                            .group_hover(group.clone(), |s| s.opacity(1.0))
                             .focus_visible(|s| s.opacity(1.0))
                             .tab_index(0)
                             .role(gpui::Role::Button)
@@ -206,7 +210,11 @@ impl BrowserHistory {
                                 cx.notify();
                             })),
                     ),
-            )
+            );
+        div()
+            .group(group)
+            .hover(|s| s.bg(theme.wash(0.04)))
+            .child(row)
             .into_any_element()
     }
 }

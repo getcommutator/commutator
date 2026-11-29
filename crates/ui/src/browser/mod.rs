@@ -741,6 +741,7 @@ impl BrowserSurface {
                         if this.favicon_generation == generation
                             && this.page.url.as_deref() == Some(&page)
                         {
+                            history::History::keep_icon(&page, bytes.clone(), cx);
                             this.favicon = Some(std::sync::Arc::new(gpui::Image::from_bytes(
                                 gpui::ImageFormat::Png,
                                 bytes,
