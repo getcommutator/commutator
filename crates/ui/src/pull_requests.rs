@@ -2013,7 +2013,7 @@ impl Render for PullRequestsPage {
             .tooltip(widgets::text_tooltip("Refresh"))
             .on_click(cx.listener(|page, _, _, cx| page.load(Read::Refresh, cx)))
             .child(if self.loading {
-                crate::loaders::ring_spinner("pr-refresh-spinner", 13.0, theme.text_muted)
+                crate::loaders::grid_spinner("pr-refresh-spinner", 13.0, theme.text_muted)
                     .into_any_element()
             } else {
                 icon(icons::REFRESH)
@@ -2114,7 +2114,7 @@ impl Render for PullRequestsPage {
                 .py(px(64.0))
                 .flex()
                 .justify_center()
-                .child(crate::loaders::ring_spinner(
+                .child(crate::loaders::grid_spinner(
                     "pr-loading",
                     18.0,
                     theme.text_muted,

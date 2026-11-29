@@ -2901,7 +2901,7 @@ impl Render for PullRequestDetailPage {
                 });
         } else if self.loading {
             body = body.child(div().py(px(48.0)).flex().justify_center().child(
-                crate::loaders::ring_spinner("pr-detail-loading", 18.0, theme.text_muted),
+                crate::loaders::grid_spinner("pr-detail-loading", 18.0, theme.text_muted),
             ));
         }
         let content = if code {

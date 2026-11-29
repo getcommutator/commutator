@@ -174,6 +174,20 @@ pub fn mini_mono_spinner(
     mini_spinner_tinted(key, cell_px, [tint; 3], view, cx)
 }
 
+/// [`mini_mono_spinner`] sized like a [`ring_spinner`] of `height` px, for
+/// loading states that should read as the app's own grid, not a ring.
+pub fn grid_spinner(
+    key: impl Into<SharedString>,
+    height: f32,
+    tint: gpui::Hsla,
+) -> impl IntoElement {
+    MiniSpinner {
+        key: key.into(),
+        cell_px: height / 4.0,
+        row_tints: [tint; 3],
+    }
+}
+
 fn mini_spinner_tinted(
     key: impl Into<SharedString>,
     cell_px: f32,
