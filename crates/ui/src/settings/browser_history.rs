@@ -187,13 +187,18 @@ impl BrowserHistory {
                             .child(SharedString::from(clock)),
                     )
                     .child(
-                        widgets::ghost_action(theme)
+                        div()
                             .id(("browser-history-forget", ix))
                             .absolute()
                             .right_0()
-                            .top_0()
-                            .size(px(24.0))
+                            .top(px(1.0))
+                            .size(px(22.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
                             .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.glass_hover()))
                             .opacity(0.0)
                             .group_hover(group.clone(), |s| s.opacity(1.0))
                             .focus_visible(|s| s.opacity(1.0))
@@ -202,7 +207,7 @@ impl BrowserHistory {
                             .aria_label("Remove from history")
                             .child(
                                 crate::icons::icon(crate::icons::CLOSE)
-                                    .size(px(14.0))
+                                    .size(px(12.0))
                                     .text_color(theme.text_muted),
                             )
                             .on_click(cx.listener(move |_, _, _, cx| {
