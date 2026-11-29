@@ -50,14 +50,14 @@ pub struct BrowserSettingsPage {
     links_select: widgets::SelectState,
     search_select: widgets::SelectState,
     zoom_select: widgets::SelectState,
+    history: Entity<super::browser_history::BrowserHistory>,
 }
 
 /// The zooms Settings offers browser pages, in percent (Chrome's, from 50% to 200%).
 const ZOOMS: [u16; 11] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
 
-
 impl BrowserSettingsPage {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             scroll: widgets::PageScroll::default(),
             info: HashMap::new(),
@@ -69,6 +69,7 @@ impl BrowserSettingsPage {
             links_select: widgets::SelectState::default(),
             search_select: widgets::SelectState::default(),
             zoom_select: widgets::SelectState::default(),
+            history: cx.new(super::browser_history::BrowserHistory::new),
         }
     }
 
@@ -624,10 +625,11 @@ impl Render for BrowserSettingsPage {
                                 .child(widgets::page_header(&theme, "Browser", None))
                                 .child(widgets::page_subtitle(
                                     &theme,
-                                    "Chrome extensions in the browser tabs.",
+                                    "Chrome extensions and history of the browser tabs.",
                                 ))
                                 .child(general)
-                                .child(section),
+                                .child(section)
+                                .child(self.history.clone()),
                         ),
                 )
                 .fade_overflow_y(&self.scroll.scroll),

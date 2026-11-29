@@ -20,6 +20,7 @@ pub mod accounts;
 pub mod appearance;
 pub mod archived;
 pub mod browser;
+pub mod browser_history;
 pub mod composer;
 pub mod devices;
 pub mod files;

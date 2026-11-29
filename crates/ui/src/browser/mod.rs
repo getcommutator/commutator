@@ -12,6 +12,7 @@ mod windows_webview;
 pub(crate) mod extensions;
 mod annotate;
 pub(crate) mod agent;
+pub(crate) mod history;
 #[cfg(windows)]
 use windows_webview as native;
 pub mod model;
@@ -626,6 +627,12 @@ impl BrowserSurface {
                     native.discover_favicon(url.clone());
                 }
                 if page != self.page {
+                    if !page.loading
+                        && page.error.is_none()
+                        && let Some(url) = page.url.as_deref().filter(|u| model::allowed_navigation(u))
+                    {
+                        history::History::visited(url, &page.title, cx);
+                    }
                     self.page = page;
                     cx.emit(BrowserEvent::Changed);
                 }
