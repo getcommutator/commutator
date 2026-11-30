@@ -502,6 +502,13 @@ mod webkit {
                 .controller
                 .get_or_insert_with(|| unsafe {
                     let config = WKWebExtensionControllerConfiguration::defaultConfiguration(mtm);
+                    // extensions' pages (the background, popups) in the tabs' store, as in Chrome: their requests
+                    // carry the logins made in a tab (Proton Pass forks its session from account.proton.me's), and
+                    // tracking prevention goes off for them with the tabs' (see `sync`). WebKit's default store
+                    // otherwise, which the tabs here don't use.
+                    // ponytail: the first page's store, one controller for all; a second profile's tabs get
+                    // extensions signed in as the first's — a controller per store if profiles are used side by side
+                    config.setDefaultWebsiteDataStore(Some(&store));
                     WKWebExtensionController::initWithConfiguration(WKWebExtensionController::alloc(mtm), &config)
                 })
                 .clone();
