@@ -57,7 +57,8 @@ final class TerminalKeyBar: UIView {
     }
 
     static let height: CGFloat = 56
-    private static let keySize: CGFloat = 42
+    /// Every key but the modifier is a circle this wide.
+    private static let keySize: CGFloat = 44
 
     /// Holds the fade: a scroll view's own layer moves with its content, so a
     /// mask on it scrolls away and blanks the keys it leaves behind.
@@ -129,7 +130,6 @@ final class TerminalKeyBar: UIView {
             scroller.topAnchor.constraint(equalTo: edge.topAnchor),
             scroller.bottomAnchor.constraint(equalTo: edge.bottomAnchor),
             keyboardButton.trailingAnchor.constraint(equalTo: joystick.leadingAnchor, constant: -8),
-            keyboardButton.widthAnchor.constraint(equalToConstant: Self.keySize),
             keyboardButton.centerYAnchor.constraint(equalTo: centerYAnchor),
             joystick.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -8),
             joystick.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -217,7 +217,7 @@ final class TerminalKeyBar: UIView {
         var c = UIButton.Configuration.glass()
         c.baseForegroundColor = Palette.text
         c.cornerStyle = .capsule
-        c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
+        c.contentInsets = .zero
         if let title {
             c.title = title
             c.titleTextAttributesTransformer = Self.titleFont
@@ -228,7 +228,7 @@ final class TerminalKeyBar: UIView {
         b.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             b.heightAnchor.constraint(equalToConstant: Self.keySize),
-            b.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.keySize),
+            b.widthAnchor.constraint(equalToConstant: Self.keySize),
         ])
         return b
     }
