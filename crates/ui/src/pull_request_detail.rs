@@ -2209,10 +2209,18 @@ impl PullRequestDetailPage {
                     .child(div().flex_1().child("Checks"))
                     .child(summary.join(" · ")),
             )
-            .children(
-                checks
-                    .iter()
-                    .zip(states)
+            .children({
+                // What still needs eyes leads: failed, then running, then the
+                // rest, each group in the provider's order.
+                let rank = |s: &CiState| match s {
+                    CiState::Failed => 0,
+                    CiState::Pending => 1,
+                    CiState::Passed => 3,
+                    _ => 2,
+                };
+                let mut rows: Vec<_> = checks.iter().zip(states).collect();
+                rows.sort_by_key(|(_, s)| rank(s));
+                rows.into_iter()
                     .enumerate()
                     .map(|(i, (check, state))| {
                         let name = if check.name.is_empty() {
@@ -2236,6 +2244,33 @@ impl PullRequestDetailPage {
                             .map(|v| v.replace('_', " ").to_lowercase())
                             .unwrap_or_else(|| "pending".into());
                         let (glyph, color) = ci_glyph(state, theme);
+                        // A running check turns, and says so in its color; a
+                        // settled one steps back so the live ones stand out.
+                        let (lead, status, name_color, status_color) = match state {
+                            CiState::Pending => (
+                                crate::loaders::ring_spinner(
+                                    SharedString::from(format!("pr-check-spin-{i}")),
+                                    14.0,
+                                    color,
+                                )
+                                .into_any_element(),
+                                "running".to_string(),
+                                theme.text,
+                                color,
+                            ),
+                            CiState::Failed => (
+                                icon(glyph).size(px(14.0)).text_color(color).into_any_element(),
+                                status,
+                                theme.text,
+                                color,
+                            ),
+                            _ => (
+                                icon(glyph).size(px(14.0)).text_color(color).into_any_element(),
+                                status,
+                                theme.text_muted,
+                                theme.text_faint,
+                            ),
+                        };
                         div()
                             .id(SharedString::from(format!("pr-check-{i}")))
                             .debug_selector(move || format!("pr-check-{i}"))
@@ -2246,23 +2281,31 @@ impl PullRequestDetailPage {
                             .items_center()
                             .gap(px(8.0))
                             .rounded(px(6.0))
-                            .child(icon(glyph).size(px(14.0)).flex_none().text_color(color))
+                            .child(
+                                div()
+                                    .size(px(14.0))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(lead),
+                            )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_color(theme.text)
+                                    .text_color(name_color)
                                     .child(name),
                             )
-                            .child(div().flex_none().text_color(theme.text_faint).child(status))
+                            .child(div().flex_none().text_color(status_color).child(status))
                             .when_some(link, |el, link| {
                                 el.cursor_pointer()
                                     .hover(move |s| s.bg(hover))
                                     .on_click(move |_, _, cx| cx.open_url(&link))
                             })
-                    }),
-            )
+                    })
+            })
             .into_any_element()
     }
 
