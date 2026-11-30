@@ -23,6 +23,7 @@
 
 pub(crate) mod color;
 mod keys;
+mod sprite;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};

@@ -10,6 +10,8 @@ publish.workspace = true
 # mobile core both paint it.
 [dependencies]
 alacritty_terminal.workspace = true
+# The sprite glyphs' rasterizer.
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 # kitty-graphics: the protocol's image storage; png: the Rust PNG decoder

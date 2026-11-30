@@ -644,7 +644,7 @@ final class TerminalCanvas: UIView {
                 for ch in run.text {
                     if let scalar = Self.drawn(ch) {
                         let cell = CGRect(x: x, y: y, width: span, height: m.lineHeight)
-                        TerminalGlyphs.draw(scalar, in: cell, baseline: y + m.ascent, xHeight: xHeight, color: color, ctx: ctx, scale: scale)
+                        TerminalGlyphs.draw(scalar, in: cell, cells: run.wide ? 2 : 1, fontSize: m.size, baseline: y + m.ascent, xHeight: xHeight, color: color, ctx: ctx, scale: scale)
                     }
                     x += span
                 }

@@ -5,8 +5,9 @@
 //! - [`emulator`] — terminal state machine (bytes in, grid out), with
 //!   platform-specific implementations in `commutator-term`;
 //! - [`view`] — cell palette, key/pointer/focus encodings, the ordered input
-//!   queue, and the custom grid painter; [`sprite`] draws Ghostty-compatible
-//!   box, Powerline, Braille, and legacy glyphs on the cell pixel grid;
+//!   queue, and the custom grid painter; [`sprite`] (`commutator-term`, shared
+//!   with the phones) draws Ghostty-compatible box, Powerline, Braille, and
+//!   legacy glyphs on the cell pixel grid;
 //! - [`predict`] — local echo prediction for terminals on other devices
 //!   (`commutator-term` too);
 //! - [`panel`] — session-scoped tabs, subscriptions with reconnect backoff,
@@ -21,6 +22,5 @@
 pub(crate) mod dock;
 pub(crate) mod find;
 pub mod panel;
-pub mod sprite;
 pub mod view;
-pub use commutator_term::{ghostty as emulator, predict};
+pub use commutator_term::{ghostty as emulator, predict, sprite};

@@ -1532,6 +1532,16 @@ RustBuffer uniffi_commutator_mobile_fn_func_layout_fixture_markdown(RustCallStat
 RustBuffer uniffi_commutator_mobile_fn_func_math_font_data(uint8_t index, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_TERMINAL_SPRITE
+#define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_TERMINAL_SPRITE
+RustBuffer uniffi_commutator_mobile_fn_func_terminal_sprite(uint32_t scalar, uint32_t cells, uint32_t width, uint32_t height, uint32_t thickness, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_TERMINAL_SPRITE_COVERS
+#define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_TERMINAL_SPRITE_COVERS
+int8_t uniffi_commutator_mobile_fn_func_terminal_sprite_covers(uint32_t scalar, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_WALLPAPER_RENDER
 #define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_WALLPAPER_RENDER
 RustBuffer uniffi_commutator_mobile_fn_func_wallpaper_render(RustBuffer rgba, uint32_t width, uint32_t height, RustBuffer effect, int8_t light, RustCallStatus *_Nonnull out_status
@@ -1973,6 +1983,18 @@ uint16_t uniffi_commutator_mobile_checksum_func_layout_fixture_markdown(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_MATH_FONT_DATA
 #define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_MATH_FONT_DATA
 uint16_t uniffi_commutator_mobile_checksum_func_math_font_data(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_TERMINAL_SPRITE
+#define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_TERMINAL_SPRITE
+uint16_t uniffi_commutator_mobile_checksum_func_terminal_sprite(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_TERMINAL_SPRITE_COVERS
+#define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_TERMINAL_SPRITE_COVERS
+uint16_t uniffi_commutator_mobile_checksum_func_terminal_sprite_covers(void
     
 );
 #endif

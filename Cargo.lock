@@ -2128,6 +2128,7 @@ version = "0.4.2"
 dependencies = [
  "alacritty_terminal",
  "ghostty-vt",
+ "tiny-skia",
 ]
 
 [[package]]
@@ -2237,7 +2238,6 @@ dependencies = [
  "similar",
  "tempfile",
  "thiserror 2.0.20",
- "tiny-skia",
  "tokio",
  "tokio-util",
  "tracing",

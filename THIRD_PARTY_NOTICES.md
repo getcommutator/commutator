@@ -546,7 +546,7 @@ not imply endorsement.
 
 ## Ghostty terminal sprites
 
-The vector sprite glyph renderer in `crates/ui/src/terminal/sprite/` is ported from Ghostty's
+The vector sprite glyph renderer in `crates/term/src/sprite/` is ported from Ghostty's
 `src/font/sprite/` (https://github.com/ghostty-org/ghostty), MIT License.
 
 > MIT License

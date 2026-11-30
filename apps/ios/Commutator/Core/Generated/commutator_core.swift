@@ -13238,6 +13238,77 @@ public func FfiConverterTypeTerminalSelection_lower(_ value: TerminalSelection) 
 
 
 /**
+ * A glyph's coverage, one byte per pixel (0 clear … 255 solid), row-major
+ * from the top. The surface overhangs the cell by `padding_x`/`padding_y`
+ * on every side: its top-left sits that far up and left of the cell's.
+ */
+public struct TerminalSprite: Equatable, Hashable {
+    public var width: UInt32
+    public var height: UInt32
+    public var paddingX: UInt32
+    public var paddingY: UInt32
+    public var alpha: Data
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(width: UInt32, height: UInt32, paddingX: UInt32, paddingY: UInt32, alpha: Data) {
+        self.width = width
+        self.height = height
+        self.paddingX = paddingX
+        self.paddingY = paddingY
+        self.alpha = alpha
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TerminalSprite: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTerminalSprite: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TerminalSprite {
+        return
+            try TerminalSprite(
+                width: FfiConverterUInt32.read(from: &buf), 
+                height: FfiConverterUInt32.read(from: &buf), 
+                paddingX: FfiConverterUInt32.read(from: &buf), 
+                paddingY: FfiConverterUInt32.read(from: &buf), 
+                alpha: FfiConverterData.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TerminalSprite, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.width, into: &buf)
+        FfiConverterUInt32.write(value.height, into: &buf)
+        FfiConverterUInt32.write(value.paddingX, into: &buf)
+        FfiConverterUInt32.write(value.paddingY, into: &buf)
+        FfiConverterData.write(value.alpha, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTerminalSprite_lift(_ buf: RustBuffer) throws -> TerminalSprite {
+    return try FfiConverterTypeTerminalSprite.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTerminalSprite_lower(_ value: TerminalSprite) -> RustBuffer {
+    return FfiConverterTypeTerminalSprite.lower(value)
+}
+
+
+/**
  * One positioned piece of text: `text[start..start+len]` (UTF-16) drawn with
  * `style` so its origin sits at (`x`, `baseline`).
  */
@@ -20570,6 +20641,30 @@ fileprivate struct FfiConverterOptionTypeTerminalSelection: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeTerminalSprite: FfiConverterRustBuffer {
+    typealias SwiftType = TerminalSprite?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTerminalSprite.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTerminalSprite.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeWorktreeSpec: FfiConverterRustBuffer {
     typealias SwiftType = WorktreeSpec?
 
@@ -22618,6 +22713,34 @@ public func mathFontData(index: UInt8) -> Data  {
 })
 }
 /**
+ * `scalar` drawn for `cells` cells spanning `width`×`height` device pixels,
+ * lines `thickness` pixels wide (the desktop: 5% of the font size). Nil
+ * when it isn't a sprite.
+ */
+public func terminalSprite(scalar: UInt32, cells: UInt32, width: UInt32, height: UInt32, thickness: UInt32) -> TerminalSprite?  {
+    return try!  FfiConverterOptionTypeTerminalSprite.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_commutator_mobile_fn_func_terminal_sprite(
+        FfiConverterUInt32.lower(scalar),
+        FfiConverterUInt32.lower(cells),
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),
+        FfiConverterUInt32.lower(thickness),uniffiCallStatus
+    )
+})
+}
+/**
+ * Whether `scalar` is drawn as a sprite rather than by the font.
+ */
+public func terminalSpriteCovers(scalar: UInt32) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_commutator_mobile_fn_func_terminal_sprite_covers(
+        FfiConverterUInt32.lower(scalar),uniffiCallStatus
+    )
+})
+}
+/**
  * Apply `effect` to an RGBA image; `light` is the appearance it's drawn in
  * (effects print on white paper in light mode, black in dark).
  */
@@ -22756,6 +22879,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_func_math_font_data() != 51784) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_func_terminal_sprite() != 58872) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_func_terminal_sprite_covers() != 47800) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_func_wallpaper_render() != 46383) {
