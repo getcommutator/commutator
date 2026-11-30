@@ -101,6 +101,10 @@ fun trimPath(path: String): String {
  * folder (a worktree beside it) makes a worktree row, and so does each of
  * the host's own worktrees ([gitWorktrees], `device:main path` → paths).
  * [names]: worktree names given on this phone, by checkout id.
+ *
+ * A worktree is named as the desktop's sidebar names it: the name given it
+ * (Rename), else its first chat's title, else its folder's name; one that is
+ * a project of its own keeps that project's name.
  */
 fun projectTree(
     projects: List<ProjectView>,
@@ -136,12 +140,14 @@ fun projectTree(
             val id = "checkout:$key|$folder"
             val chats = list.sortedByDescending { it.lastActivityMs }
             checkoutOf[folder]?.let { projectIds[id] = it.id }
-            val name = checkoutOf[folder]?.name ?: folder.split('/', '\\').last { it.isNotEmpty() }
+            val folderName = folder.split('/', '\\').last { it.isNotEmpty() }
             if (folder == mainHome) {
-                mainRow = Checkout(id, name, chats)
+                mainRow = Checkout(id, checkoutOf[folder]?.name ?: folderName, chats)
             } else {
                 val path = folder.takeIf { it.startsWith(main.deviceId + ":") }?.removePrefix(main.deviceId + ":")
-                worktrees.add(Checkout(id, names[id] ?: name, chats, path))
+                val firstTitle = list.filter { it.hasTitle }.minByOrNull { it.createdAtMs }?.title?.trim()?.takeIf { it.isNotEmpty() }
+                val name = names[id] ?: checkoutOf[folder]?.name ?: firstTitle ?: folderName
+                worktrees.add(Checkout(id, name, chats, path))
             }
         }
         // Worktrees in use most recently first; ones without chats last.

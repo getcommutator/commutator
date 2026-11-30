@@ -8,11 +8,11 @@ import uniffi.commutator_core.ProjectView
 import uniffi.commutator_core.SessionRow
 
 class ProjectsTest {
-    private fun chat(id: String, at: Long, indicator: ChatIndicator = ChatIndicator.IDLE, cwd: String? = null, unseen: Boolean = false, woke: Long? = null) = SessionRow(
-        id = id, revision = 0u, title = id, hasTitle = true, preview = null, project = ProjectRef("p1", "app", 0u),
+    private fun chat(id: String, at: Long, indicator: ChatIndicator = ChatIndicator.IDLE, cwd: String? = null, unseen: Boolean = false, woke: Long? = null, created: Long = 0, titled: Boolean = true) = SessionRow(
+        id = id, revision = 0u, title = id, hasTitle = titled, preview = null, project = ProjectRef("p1", "app", 0u),
         deviceId = "mac", deviceName = null, deviceOnline = true, harness = null, harnessLabel = null, model = null,
         modelLabel = null, reasoning = null, branch = null, cwd = cwd, indicator = indicator, hostIndicator = indicator,
-        workingSinceMs = null, lastActivityMs = at, timeLabel = "", createdAtMs = 0, unseen = unseen, archived = false,
+        workingSinceMs = null, lastActivityMs = at, timeLabel = "", createdAtMs = created, unseen = unseen, archived = false,
         pinned = false, pullRequest = null, sendState = null, parentChatId = null, roomGen = 0u,
         sleepUntilMs = null, wokeAtMs = woke, waitsOnProcess = false,
     )
@@ -37,6 +37,23 @@ class ProjectsTest {
         assertEquals(listOf("/src/app-wt1", "/src/app-wt2"), t.worktrees.map { it.path })
         assertEquals("p1", t.mainSpace)
         assertEquals(null, t.projectIds[t.worktrees[1].id])
+    }
+
+    @Test
+    fun aWorktreeIsNamedByItsFirstChatAsOnTheDesktop() {
+        val trees = projectTree(
+            listOf(
+                project(
+                    listOf(
+                        chat("Later chat", 5, cwd = "/src/lucky-river", created = 20),
+                        chat("Fix login", 3, cwd = "/src/lucky-river", created = 10),
+                        chat("untitled", 4, cwd = "/src/calm-sea", titled = false),
+                    ),
+                ),
+            ),
+        )
+        // The first chat's title; a folder with no titled chat keeps the folder's name.
+        assertEquals(setOf("Fix login", "calm-sea"), trees.single().worktrees.map { it.name }.toSet())
     }
 
     @Test

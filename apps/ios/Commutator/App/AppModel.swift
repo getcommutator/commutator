@@ -758,12 +758,17 @@ final class AppModel {
                 let id = "checkout:" + key + "|" + folder
                 sectionSessions[id] = list
                 if let c = checkoutOf[folder] { projectIds[id] = c.id }
-                let name = checkoutOf[folder]?.name ?? String(folder.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last ?? Substring(folder))
+                let folderName = String(folder.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last ?? Substring(folder))
                 if folder == mainHome {
-                    mainRow = FolderRowVM(id: id, name: name, count: list.count, symbol: "folder")
+                    mainRow = FolderRowVM(id: id, name: checkoutOf[folder]?.name ?? folderName, count: list.count, symbol: "folder")
                 } else {
                     let path = folder.hasPrefix(main.deviceId + ":") ? String(folder.dropFirst(main.deviceId.count + 1)) : nil
-                    worktrees.append(FolderRowVM(id: id, name: names[id] ?? name, count: list.count, symbol: "arrow.triangle.branch", path: path))
+                    // As the desktop's sidebar names it: the name given it, else (a project's
+                    // own) that project's, else its first chat's title, else its folder's.
+                    let firstTitle = (byFolder[folder] ?? []).filter(\.hasTitle).min { $0.createdAtMs < $1.createdAtMs }?
+                        .title.trimmingCharacters(in: .whitespaces)
+                    let name = names[id] ?? checkoutOf[folder]?.name ?? firstTitle.flatMap { $0.isEmpty ? nil : $0 } ?? folderName
+                    worktrees.append(FolderRowVM(id: id, name: name, count: list.count, symbol: "arrow.triangle.branch", path: path))
                 }
             }
             // Worktrees in use most recently first; ones without chats last.
