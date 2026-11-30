@@ -223,6 +223,10 @@ pub mod methods {
     /// sign in with, no browser (`{code, expiresIn, server}`): the desktop's
     /// Add a server (the server's `POST /devices/pair`).
     pub const MINT_PAIR_CODE: &str = "MintPairCode";
+    /// The account's devices as its server lists them (`GET /devices`,
+    /// `{devices: [{id, name, kind, online, lastSeen, current}]}`): the
+    /// desktop's Other devices, the servers Add a server paired among them.
+    pub const LIST_ACCOUNT_DEVICES: &str = "ListAccountDevices";
     // Repos / worktrees / folders (ControlRpc, relay-forwardable).
     pub const LIST_REPOS: &str = "ListRepos";
     pub const ADD_REPO: &str = "AddRepo";
@@ -484,6 +488,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::RESOLVE_MCP_REQUEST
             // A pair code signs a new machine into this account.
             | methods::MINT_PAIR_CODE
+            | methods::LIST_ACCOUNT_DEVICES
     )
 }
 

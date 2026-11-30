@@ -2811,7 +2811,11 @@ impl AuthRpc {
     pub fn handles(method: &str) -> bool {
         matches!(
             method,
-            methods::AUTH_STATUS | methods::SIGN_IN | methods::SIGN_OUT | methods::MINT_PAIR_CODE
+            methods::AUTH_STATUS
+                | methods::SIGN_IN
+                | methods::SIGN_OUT
+                | methods::MINT_PAIR_CODE
+                | methods::LIST_ACCOUNT_DEVICES
         )
     }
 }
@@ -2848,6 +2852,16 @@ impl RpcService for AuthRpc {
                     "expiresIn": pair.expires_in,
                     "server": account.server_url,
                 }))
+            }
+            methods::LIST_ACCOUNT_DEVICES => {
+                // Signed out: no account, so no other devices.
+                let Some(account) = self.auth.account() else {
+                    return RpcReply::value(&serde_json::json!({ "devices": [] }));
+                };
+                let devices = commutator_account::devices(&account.server_url, &account.token)
+                    .await
+                    .map_err(|err| RpcError::Failed(format!("{err:#}")))?;
+                RpcReply::value(&serde_json::json!({ "devices": devices }))
             }
             _ => Err(RpcError::UnknownMethod(method.to_string())),
         }

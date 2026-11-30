@@ -154,6 +154,26 @@ pub async fn pair_code(server_url: &str, token: &str) -> Result<PairCode, Error>
         .map_err(|err| Error::Network(err.to_string()))
 }
 
+/// The account's devices, as the server lists them (`GET /devices`), passed
+/// on as it answers.
+pub async fn devices(server_url: &str, token: &str) -> Result<serde_json::Value, Error> {
+    let response = reqwest::Client::new()
+        .get(format!("{}/devices", server_url.trim_end_matches('/')))
+        .bearer_auth(token)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|err| Error::Network(err.to_string()))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(Error::Refused(status.to_string()));
+    }
+    response
+        .json()
+        .await
+        .map_err(|err| Error::Network(err.to_string()))
+}
+
 /// Sign this machine in with a [`PairCode`]'s code, no browser
 /// (`POST /auth/pair`; `commutator login --code`).
 pub async fn redeem_pair(
