@@ -91,9 +91,17 @@ fn comment_block(lines: &[u32], line: u32) -> Option<usize> {
     })
 }
 
+/// Markdown, or a Mermaid file previewed as one diagram (see [`is_mermaid`]).
 pub(super) fn is_markdown(path: &str) -> bool {
+    is_mermaid(path)
+        || path.rsplit_once('.').is_some_and(|(_, ext)| {
+            matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown")
+        })
+}
+
+fn is_mermaid(path: &str) -> bool {
     path.rsplit_once('.')
-        .is_some_and(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown"))
+        .is_some_and(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(), "mmd" | "mermaid"))
 }
 
 fn preview_link_outcome(activation: &render::LinkActivation) -> render::LinkOutcome {
@@ -460,6 +468,11 @@ impl MarkdownPreview {
     }
 
     pub fn set_source(&mut self, mut source: String, truncated: bool, cx: &mut Context<Self>) {
+        // ponytail: a .mmd file is one mermaid fence; comment lines shift by
+        // the fence line, map them back if anyone comments on diagrams.
+        if is_mermaid(&self.path) {
+            source = format!("```mermaid\n{}\n```\n", source.trim_end());
+        }
         let clipped = source.len() > MAX_MARKDOWN_BYTES;
         if clipped {
             let mut end = MAX_MARKDOWN_BYTES;
@@ -1478,6 +1491,8 @@ mod tests {
         assert!(is_markdown("docs/README.MD"));
         assert!(is_markdown("x.markdown"));
         assert!(!is_markdown("x.mdx"));
+        assert!(is_markdown("docs/flow.MMD"));
+        assert!(is_markdown("flow.mermaid"));
         assert_eq!(
             relative_target("docs/readme.md", "../a%20b.md#hello"),
             Some(("a b.md".into(), Some("hello".into())))
