@@ -4853,6 +4853,16 @@ impl Shell {
             return;
         }
 
+        // A diff or pull-request surface is an explicit non-chat context even
+        // when keyboard focus has moved elsewhere in the window. Do not let
+        // ⌘T fall through to opening a chat tab.
+        if matches!(
+            self.resolved_right_active(cx),
+            RightSurface::Diff(_) | RightSurface::PullRequest(_)
+        ) {
+            return;
+        }
+
         self.open_new_session(None, cx);
     }
 
