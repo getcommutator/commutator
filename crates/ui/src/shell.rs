@@ -4813,10 +4813,27 @@ impl Shell {
         if matches!(self.route, Route::PullRequests) {
             return self.close_active_pull_request_tab(cx);
         }
-        let Some(surface) = self.closable_right_surface(cx) else {
+        if let Some(surface) = self.closable_right_surface(cx) {
+            self.close_right_surface(surface, window, cx);
+            return true;
+        }
+        self.close_active_chat_tab(cx)
+    }
+
+    /// The `⌘W` rung after the right pane: the Projects view's active chat
+    /// tab closes the way its ✕ does — the `+` canvas goes back to the chat
+    /// it came from, a chat archives. No strip, no tab: false.
+    fn close_active_chat_tab(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.project_chat_tabs(cx).is_empty() {
             return false;
-        };
-        self.close_right_surface(surface, window, cx);
+        }
+        match self.state.read(cx).selected_chat.clone() {
+            Some(chat_id) => self.archive_chat(chat_id, cx),
+            None => match self.new_chat_tabs_from.clone() {
+                Some(back) => self.open_chat(back, cx),
+                None => return false,
+            },
+        }
         true
     }
 
