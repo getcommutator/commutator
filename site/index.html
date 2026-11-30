@@ -172,11 +172,10 @@
       <div class="card feature w6">
         <div class="vig" aria-hidden="true">
           <canvas class="dither"></canvas>
-          <pre class="mock term diff"><b>@@ veil.rs</b>
-<s>-  let cut = text.len().min(limit);</s>
-<u>+  let cut = grapheme_floor(text, limit);</u>
-<u>+  debug_assert!(text.is_char_boundary(cut));</u>
-<span class="comment">💬 Keep the old path behind the flag</span></pre>
+          <picture class="app-cut">
+            <source media="(prefers-color-scheme: light)" srcset="assets/diff-light.webp">
+            <img src="assets/diff-dark.webp" width="1047" height="506" alt="" loading="lazy">
+          </picture>
         </div>
         <h3>Diffs and review</h3>
         <p>See what each turn changed, split or unified. Leave a comment on a line and it goes to the agent with your next message: code review, for an agent.</p>
@@ -184,13 +183,10 @@
       <div class="card feature w6">
         <div class="vig" aria-hidden="true">
           <canvas class="dither"></canvas>
-          <div class="mock checks">
-            <div class="m-row"><b>#90 Stream pull request status</b></div>
-            <div class="m-row"><i class="dot done"></i><span>clippy</span><em>1m 12s</em></div>
-            <div class="m-row"><i class="dot done"></i><span>test · macOS</span><em>4m 03s</em></div>
-            <div class="m-row"><i class="dot done"></i><span>test · Linux</span><em>3m 41s</em></div>
-            <div class="m-row"><i class="dot working"></i><span>review requested</span><em class="run">waiting</em></div>
-          </div>
+          <picture class="app-cut">
+            <source media="(prefers-color-scheme: light)" srcset="assets/pr-light.webp">
+            <img src="assets/pr-dark.webp" width="1112" height="524" alt="" loading="lazy">
+          </picture>
         </div>
         <h3>Pull requests</h3>
         <p>Every pull request of the repos you work in, on one page, each with its description, checks and code. A chat’s branch shows its PR in the sidebar.</p>
