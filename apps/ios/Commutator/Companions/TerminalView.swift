@@ -131,10 +131,10 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits, UIScrollV
         // The grid stays in the viewport; only what it shows changes.
         canvas.frame = CGRect(origin: CGPoint(x: 0, y: contentOffset.y), size: bounds.size)
         guard !applying, let frame = frameModel, !frame.altScreen else { return }
-        // By the pixel: the core keeps the fraction of a row, and the grid
-        // paints that much lower with the revealed row above.
+        // By the row, as a terminal scrolls: the gesture keeps its momentum
+        // and bounce, but the grid steps a whole line at a time.
         let history = CGFloat(frame.history)
-        let back = max(0, min(history, history - contentOffset.y / metrics.lineHeight))
+        let back = max(0, min(history, history - contentOffset.y / metrics.lineHeight)).rounded()
         session.scrollToPosition(back: Float(back))
     }
 
