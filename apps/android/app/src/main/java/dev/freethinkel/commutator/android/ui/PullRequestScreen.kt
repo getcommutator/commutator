@@ -658,10 +658,12 @@ private fun BodyText(markdown: String, style: TextStyle = MaterialTheme.typograp
             else withStyle(span) { append(run.text) }
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (block in blocks) {
+    Column {
+        blocks.forEachIndexed { i, block ->
+            // The chat's gaps: 5dp between a list's items, 10 between paragraphs.
+            if (i > 0) Spacer(Modifier.height(if (block.depth > 0u && blocks[i - 1].depth > 0u) 5.dp else 10.dp))
             val kind = block.kind
-            val lead = (maxOf(block.depth.toInt() - 1, 0) * 18 + block.quote.toInt() * 14).dp
+            val lead = (maxOf(block.depth.toInt() - 1, 0) * 22 + block.quote.toInt() * 14).dp
             val blockStyle = when (kind) {
                 is MarkdownBlockKind.Heading -> style.copy(
                     fontWeight = FontWeight.Bold,
@@ -673,7 +675,22 @@ private fun BodyText(markdown: String, style: TextStyle = MaterialTheme.typograp
             }
             val color = if (block.quote > 0u) muted else MaterialTheme.colorScheme.onSurface
             Row(Modifier.padding(start = lead, top = if (kind is MarkdownBlockKind.Heading) 6.dp else 0.dp)) {
-                block.marker?.let { Text(it, style = style, color = muted, modifier = Modifier.width(18.dp)) }
+                // The chat's list column: the marker right-aligned 8dp short of the text, so
+                // "9." and "10." line up; a task's box instead.
+                val task = block.task
+                if (task != null) {
+                    Box(Modifier.width(22.dp).padding(top = 3.dp)) {
+                        Box(
+                            Modifier
+                                .size(16.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .then(if (task) Modifier.background(MaterialTheme.colorScheme.primary) else Modifier.border(1.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp))),
+                            contentAlignment = Alignment.Center,
+                        ) { if (task) ZIcon(ZIcons.Check, "Done", Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onPrimary) }
+                    }
+                } else if (block.marker != null) {
+                    Text(block.marker!!, style = style, color = muted, textAlign = TextAlign.End, modifier = Modifier.width(22.dp).padding(end = 8.dp))
+                }
                 when (kind) {
                     MarkdownBlockKind.Rule -> Box(Modifier.weight(1f).padding(vertical = 8.dp).height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
                     MarkdownBlockKind.Code -> Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(codeBg).horizontalScroll(rememberScrollState())) {

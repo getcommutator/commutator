@@ -8437,9 +8437,14 @@ public struct MarkdownBlock: Equatable, Hashable {
      */
     public var quote: UInt32
     /**
-     * A list item's first block: `•`, `1.`, `☐`/`☑` for tasks.
+     * A list item's first block: the chat's `•`/`◦`/`▪` by depth, or `1.`
+     * (none for a task: `task`).
      */
     public var marker: String?
+    /**
+     * A task item's first block: whether it's checked (drawn as a box).
+     */
+    public var task: Bool?
     public var runs: [MarkdownRun]
     /**
      * A code block's syntax colours over its text (UTF-16 offsets).
@@ -8460,8 +8465,12 @@ public struct MarkdownBlock: Equatable, Hashable {
          * Block quote nesting.
          */quote: UInt32, 
         /**
-         * A list item's first block: `•`, `1.`, `☐`/`☑` for tasks.
-         */marker: String?, runs: [MarkdownRun], 
+         * A list item's first block: the chat's `•`/`◦`/`▪` by depth, or `1.`
+         * (none for a task: `task`).
+         */marker: String?, 
+        /**
+         * A task item's first block: whether it's checked (drawn as a box).
+         */task: Bool?, runs: [MarkdownRun], 
         /**
          * A code block's syntax colours over its text (UTF-16 offsets).
          */spans: [PullRequestDiffSpan], 
@@ -8472,6 +8481,7 @@ public struct MarkdownBlock: Equatable, Hashable {
         self.depth = depth
         self.quote = quote
         self.marker = marker
+        self.task = task
         self.runs = runs
         self.spans = spans
         self.rows = rows
@@ -8497,6 +8507,7 @@ public struct FfiConverterTypeMarkdownBlock: FfiConverterRustBuffer {
                 depth: FfiConverterUInt32.read(from: &buf), 
                 quote: FfiConverterUInt32.read(from: &buf), 
                 marker: FfiConverterOptionString.read(from: &buf), 
+                task: FfiConverterOptionBool.read(from: &buf), 
                 runs: FfiConverterSequenceTypeMarkdownRun.read(from: &buf), 
                 spans: FfiConverterSequenceTypePullRequestDiffSpan.read(from: &buf), 
                 rows: FfiConverterSequenceSequenceSequenceTypeMarkdownRun.read(from: &buf)
@@ -8508,6 +8519,7 @@ public struct FfiConverterTypeMarkdownBlock: FfiConverterRustBuffer {
         FfiConverterUInt32.write(value.depth, into: &buf)
         FfiConverterUInt32.write(value.quote, into: &buf)
         FfiConverterOptionString.write(value.marker, into: &buf)
+        FfiConverterOptionBool.write(value.task, into: &buf)
         FfiConverterSequenceTypeMarkdownRun.write(value.runs, into: &buf)
         FfiConverterSequenceTypePullRequestDiffSpan.write(value.spans, into: &buf)
         FfiConverterSequenceSequenceSequenceTypeMarkdownRun.write(value.rows, into: &buf)

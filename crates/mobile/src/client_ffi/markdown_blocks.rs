@@ -38,8 +38,11 @@ pub struct MarkdownBlock {
     pub depth: u32,
     /// Block quote nesting.
     pub quote: u32,
-    /// A list item's first block: `•`, `1.`, `☐`/`☑` for tasks.
+    /// A list item's first block: the chat's `•`/`◦`/`▪` by depth, or `1.`
+    /// (none for a task: `task`).
     pub marker: Option<String>,
+    /// A task item's first block: whether it's checked (drawn as a box).
+    pub task: Option<bool>,
     pub runs: Vec<MarkdownRun>,
     /// A code block's syntax colours over its text (UTF-16 offsets).
     pub spans: Vec<PullRequestDiffSpan>,
@@ -68,7 +71,7 @@ pub fn markdown_blocks(source: String) -> Vec<MarkdownBlock> {
 
 fn flatten(block: &Block, depth: u32, quote: u32, marker: Option<String>, out: &mut Vec<MarkdownBlock>) {
     let push = |out: &mut Vec<MarkdownBlock>, kind, runs, marker| {
-        out.push(MarkdownBlock { kind, depth, quote, marker, runs, spans: Vec::new(), rows: Vec::new() })
+        out.push(MarkdownBlock { kind, depth, quote, marker, task: None, runs, spans: Vec::new(), rows: Vec::new() })
     };
     match block {
         Block::Paragraph { runs } => {
@@ -99,6 +102,7 @@ fn flatten(block: &Block, depth: u32, quote: u32, marker: Option<String>, out: &
                 depth,
                 quote,
                 marker,
+                task: None,
                 runs: vec![plain(code, true)],
                 spans: code_spans(code, language.as_deref()),
                 rows: Vec::new(),
@@ -116,16 +120,22 @@ fn flatten(block: &Block, depth: u32, quote: u32, marker: Option<String>, out: &
             for (i, item) in items.iter().enumerate() {
                 let mut mark = Some(match ordered_start {
                     Some(start) => format!("{}.", start + i as u64),
-                    None => "•".into(),
+                    None => ["•", "◦", "▪"][(depth as usize).min(2)].into(),
                 });
-                // A task item: its box for the marker, the `[ ]` run dropped.
-                if let Some(Block::Paragraph { runs }) = item.first()
-                    && let Some(task) = runs.first().and_then(|r| r.style.task.as_ref())
-                {
-                    mark = Some(if task.checked { "☑" } else { "☐" }.into());
+                // A task item: its box instead of the marker, the `[ ]` run dropped.
+                let task = match item.first() {
+                    Some(Block::Paragraph { runs }) => runs.first().and_then(|r| r.style.task.as_ref()).map(|t| t.checked),
+                    _ => None,
+                };
+                if task.is_some() {
+                    mark = None;
                 }
+                let first = out.len();
                 for child in item {
                     flatten(child, depth + 1, quote, mark.take(), out);
+                }
+                if let Some(block) = out.get_mut(first) {
+                    block.task = task;
                 }
             }
         }
@@ -134,6 +144,7 @@ fn flatten(block: &Block, depth: u32, quote: u32, marker: Option<String>, out: &
             depth,
             quote,
             marker,
+            task: None,
             runs: Vec::new(),
             spans: Vec::new(),
             rows: std::iter::once(header).chain(rows).map(|row| row.iter().map(|cell| runs_only(cell)).collect()).collect(),
@@ -292,12 +303,13 @@ mod tests {
             vec![
                 (MarkdownBlockKind::Heading { level: 2 }, 0, 0, None),
                 (MarkdownBlockKind::Paragraph, 1, 0, Some("•".into())),
-                (MarkdownBlockKind::Paragraph, 2, 0, Some("•".into())),
-                (MarkdownBlockKind::Paragraph, 1, 0, Some("☑".into())),
+                (MarkdownBlockKind::Paragraph, 2, 0, Some("◦".into())),
+                (MarkdownBlockKind::Paragraph, 1, 0, None),
                 (MarkdownBlockKind::Code, 0, 0, None),
                 (MarkdownBlockKind::Paragraph, 0, 1, None),
             ]
         );
+        assert_eq!(blocks[3].task, Some(true));
         assert!(blocks[1].runs.iter().any(|r| r.code && r.text == "a.ts"));
         assert!(blocks[2].runs.iter().any(|r| r.bold && r.text == "bold"));
         assert_eq!(blocks[4].runs[0].text, "let a = 1");

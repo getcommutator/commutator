@@ -34,7 +34,7 @@ final class PullRequestMarkdownView: UIStackView {
             case let .image(url, alt): piece = MarkdownImageView(url: url, alt: alt, size: size)
             }
             flushText()
-            addArrangedSubview(indented(piece, by: CGFloat(block.depth) * 18 + CGFloat(block.quote) * 14))
+            addArrangedSubview(indented(piece, by: CGFloat(block.depth) * 22 + CGFloat(block.quote) * 14))
         }
         flushText()
     }

@@ -715,13 +715,16 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     /// (`PullRequestMarkdownView`).
     static func markdown(_ blocks: [MarkdownBlock], size: CGFloat) -> NSAttributedString {
         let out = NSMutableAttributedString()
-        let indentStep: CGFloat = 18
+        // The chat's list column: room for "10.", the marker right-aligned 8pt short of the text.
+        let indentStep: CGFloat = 22
         for (i, block) in blocks.enumerated() {
             if i > 0 { out.append(NSAttributedString(string: "\n")) }
             let start = out.length
             let lead = CGFloat(block.depth) * indentStep + CGFloat(block.quote) * 14
             let para = NSMutableParagraphStyle()
-            para.paragraphSpacing = size * 0.55
+            // The chat's gaps: 5pt between a list's items, 10 between paragraphs.
+            let next = i + 1 < blocks.count ? blocks[i + 1] : nil
+            para.paragraphSpacing = block.depth > 0 && (next?.depth ?? 0) > 0 ? 5 : size * 0.65
             para.firstLineHeadIndent = lead
             para.headIndent = lead
             var color = block.quote > 0 ? Palette.secondary : Palette.text
@@ -740,12 +743,24 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             case .paragraph, .table, .image:
                 break
             }
-            if let marker = block.marker {
-                // The marker hangs in the indent; wrapped lines align with the text.
-                para.firstLineHeadIndent = lead - indentStep + 2
-                para.tabStops = [NSTextTab(textAlignment: .left, location: lead)]
-                para.defaultTabInterval = indentStep
-                out.append(NSAttributedString(string: marker + "\t", attributes: [.font: Fonts.ui(.sans, textSize), .foregroundColor: Palette.secondary]))
+            if block.marker != nil || block.task != nil {
+                // The marker hangs in the indent, ordinals right-aligned so "9." and "10."
+                // share a column; wrapped lines align with the text.
+                para.firstLineHeadIndent = lead - indentStep
+                para.tabStops = [NSTextTab(textAlignment: .right, location: lead - 8), NSTextTab(textAlignment: .left, location: lead)]
+                let font = Fonts.ui(.sans, textSize)
+                out.append(NSAttributedString(string: "\t", attributes: [.font: font]))
+                if let checked = block.task {
+                    // A task's box, as the chat draws it.
+                    let symbol = UIImage(systemName: checked ? "checkmark.square.fill" : "square", withConfiguration: UIImage.SymbolConfiguration(pointSize: textSize, weight: .regular))?
+                        .withTintColor(checked ? Palette.accent : Palette.tertiary, renderingMode: .alwaysOriginal)
+                    let box = NSTextAttachment(image: symbol ?? UIImage())
+                    if let symbol { box.bounds = CGRect(x: 0, y: font.descender + 1, width: symbol.size.width, height: symbol.size.height) }
+                    out.append(NSAttributedString(attachment: box))
+                } else if let marker = block.marker {
+                    out.append(NSAttributedString(string: marker, attributes: [.font: font, .foregroundColor: Palette.secondary]))
+                }
+                out.append(NSAttributedString(string: "\t", attributes: [.font: font]))
             }
             if case .rule = block.kind {
                 out.append(NSAttributedString(string: String(repeating: "─", count: 24), attributes: [.font: Fonts.ui(.sans, size), .foregroundColor: color]))
