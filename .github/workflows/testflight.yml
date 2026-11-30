@@ -7,7 +7,8 @@
 # external group (the public link included); distribute_only does just that for the newest build already uploaded.
 #
 # Secrets: AC_API_KEY_P8 (the .p8 file's contents), AC_API_KEY_ID, AC_API_ISSUER_ID. The key needs the Admin or App
-# Manager role for cloud-managed signing.
+# Manager role for cloud-managed signing. IOS_DEV_CERT_P12 (an Apple Development certificate with its key, a .p12 in
+# base64) and IOS_DEV_CERT_PASSWORD: the archive signs with it rather than making a certificate on every run.
 name: testflight
 
 on:
@@ -52,6 +53,30 @@ jobs:
           KEY="$RUNNER_TEMP/keys/AuthKey_$AC_API_KEY_ID.p8"
           printf '%s\n' "$AC_API_KEY_P8" > "$KEY"
           echo "AC_KEY_PATH=$KEY" >> "$GITHUB_ENV"
+      # A fresh runner holds no development certificate, so automatic signing made a new one for every archive until
+      # the account ran out ("reached the maximum number of certificates"). With one kept in the secrets, it signs
+      # with that instead. Without them, it makes one as before.
+      - name: Development certificate
+        if: ${{ !inputs.distribute_only }}
+        env:
+          IOS_DEV_CERT_P12: ${{ secrets.IOS_DEV_CERT_P12 }}
+          IOS_DEV_CERT_PASSWORD: ${{ secrets.IOS_DEV_CERT_PASSWORD }}
+        run: |
+          if [ -z "$IOS_DEV_CERT_P12" ]; then
+            echo "::warning::No IOS_DEV_CERT_P12 secret: signing makes a new development certificate"
+            exit 0
+          fi
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(openssl rand -hex 16)
+          printf '%s' "$IOS_DEV_CERT_P12" | base64 --decode > "$RUNNER_TEMP/dev.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/dev.p12" -k "$KEYCHAIN" -P "$IOS_DEV_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/dev.p12"
+          security find-identity -v -p codesigning "$KEYCHAIN"
       - name: Archive
         if: ${{ !inputs.distribute_only }}
         working-directory: apps/ios
