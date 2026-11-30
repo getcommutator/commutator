@@ -3,8 +3,8 @@ import UIKit
 /// The keys a phone keyboard lacks, on a bar under the terminal that stays
 /// whether or not the keyboard is up: Esc, Tab, a sticky modifier (Ctrl
 /// until another is picked; touch and hold for Alt, Shift or Cmd. Tap for the
-/// next key, tap again to lock) and paste scroll; the keyboard toggle and a
-/// joystick for the arrows stay pinned at the trailing edge.
+/// next key, tap again to lock) and paste scroll; a joystick for the arrows
+/// and the keyboard toggle stay pinned at the trailing edge.
 final class TerminalKeyBar: UIView {
     enum Action {
         case key(TerminalKey)
@@ -60,9 +60,9 @@ final class TerminalKeyBar: UIView {
         if latch == .once { latch = .off }
     }
 
-    static let height: CGFloat = 56
+    static let height: CGFloat = 43
     /// Every key but the modifier is a circle this wide.
-    private static let keySize: CGFloat = 44
+    private static let keySize: CGFloat = 35
 
     /// Holds the fade: a scroll view's own layer moves with its content, so a
     /// mask on it scrolls away and blanks the keys it leaves behind.
@@ -130,14 +130,14 @@ final class TerminalKeyBar: UIView {
             edge.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
             edge.topAnchor.constraint(equalTo: topAnchor),
             edge.bottomAnchor.constraint(equalTo: bottomAnchor),
-            edge.trailingAnchor.constraint(equalTo: keyboardButton.leadingAnchor, constant: -6),
+            edge.trailingAnchor.constraint(equalTo: joystick.leadingAnchor, constant: -6),
             scroller.leadingAnchor.constraint(equalTo: edge.leadingAnchor),
             scroller.trailingAnchor.constraint(equalTo: edge.trailingAnchor),
             scroller.topAnchor.constraint(equalTo: edge.topAnchor),
             scroller.bottomAnchor.constraint(equalTo: edge.bottomAnchor),
-            keyboardButton.trailingAnchor.constraint(equalTo: joystick.leadingAnchor, constant: -8),
+            keyboardButton.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -8),
             keyboardButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            joystick.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            joystick.trailingAnchor.constraint(equalTo: keyboardButton.leadingAnchor, constant: -8),
             joystick.centerYAnchor.constraint(equalTo: centerYAnchor),
             joystick.widthAnchor.constraint(equalToConstant: Self.keySize),
             joystick.heightAnchor.constraint(equalToConstant: Self.keySize),
@@ -193,10 +193,10 @@ final class TerminalKeyBar: UIView {
         c.title = modifier.title
         c.titleTextAttributesTransformer = Self.titleFont
         c.titleLineBreakMode = .byClipping
-        c.image = UIImage(systemName: "chevron.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+        c.image = UIImage(systemName: "chevron.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .semibold))
         c.imagePlacement = .trailing
-        c.imagePadding = 8
-        c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 14)
+        c.imagePadding = 6
+        c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 13, bottom: 0, trailing: 11)
         modifierButton.configuration = c
         // Picking one arms it: holding for Alt means Alt is wanted now.
         modifierButton.menu = UIMenu(title: "Modifier", children: Modifier.allCases.map { m in
@@ -212,12 +212,12 @@ final class TerminalKeyBar: UIView {
 
     private static let titleFont = UIConfigurationTextAttributesTransformer { a in
         var a = a
-        a.font = .systemFont(ofSize: 17, weight: .regular)
+        a.font = .systemFont(ofSize: 14, weight: .regular)
         return a
     }
 
     private static func symbol(_ name: String) -> UIImage? {
-        UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
+        UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium))
     }
 
     private func key(title: String? = nil, symbol: String? = nil, label: String, action: @escaping () -> Void) -> UIButton {
@@ -246,7 +246,7 @@ final class TerminalKeyBar: UIView {
         v.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             v.widthAnchor.constraint(equalToConstant: 1),
-            v.heightAnchor.constraint(equalToConstant: 22),
+            v.heightAnchor.constraint(equalToConstant: 18),
         ])
         return v
     }
@@ -261,7 +261,7 @@ final class TerminalJoystick: UIView {
 
     private let glass = Glass.surface()
     private let icon = UIImageView(image: UIImage(systemName: "arrow.up.and.down.and.arrow.left.and.right",
-                                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)))
+                                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)))
     private let face = Face()
     private var reach: CGFloat = 0
     private var timer: Timer?
