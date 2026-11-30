@@ -416,6 +416,11 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+/// Whether a code viewport under the pointer already applied this event's x.
+pub(crate) fn code_scrolled(event: &gpui::ScrollWheelEvent) -> bool {
+    CODE_SCROLLED_AT.take() == Some(event.position)
+}
+
 fn reset_horizontal_scroll(handle: &gpui::ScrollHandle) {
     handle.set_offset(gpui::Point::default());
 }
@@ -3453,7 +3458,7 @@ impl Changes {
         div()
             .w_full()
             .on_scroll_wheel(move |event: &gpui::ScrollWheelEvent, window, _| {
-                if CODE_SCROLLED_AT.take() == Some(event.position) {
+                if code_scrolled(event) {
                     return;
                 }
                 let delta = event.delta.pixel_delta(window.line_height());

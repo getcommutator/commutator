@@ -1053,30 +1053,19 @@ impl PullRequestDetailPage {
                 // Code rows expose the shared horizontal plane while their
                 // text is under the pointer. Keep the same gesture working
                 // over gutters, headers, and the empty space between rows.
-                .on_scroll_wheel(cx.listener(|page, event: &gpui::ScrollWheelEvent, _, cx| {
-                    let delta = event.delta.pixel_delta(px(crate::changes::DIFF_LINE_HEIGHT));
-                    // Lock each wheel gesture to its dominant axis, at the
-                    // native speed. Neither `scroll_by` nor `set_offset`
-                    // schedules a frame, so the notify below is what paints.
-                    let (horizontal, amount) = if event.modifiers.shift && delta.x == px(0.0) {
-                        (true, delta.y)
-                    } else if delta.x.abs() > delta.y.abs() {
-                        (true, delta.x)
-                    } else {
-                        (false, delta.y)
-                    };
-                    if amount != px(0.0) {
+                // The list keeps every y delta; this only moves x, and skips
+                // events a code viewport already applied (see Changes' rows).
+                .on_scroll_wheel(cx.listener(|page, event: &gpui::ScrollWheelEvent, window, cx| {
+                    if crate::changes::code_scrolled(event) {
+                        return;
+                    }
+                    let delta = event.delta.pixel_delta(window.line_height());
+                    let handle = &page.review.horizontal;
+                    let offset = handle.offset();
+                    let x = (offset.x + delta.x).clamp(-handle.max_offset().x, px(0.0));
+                    if x != offset.x {
+                        handle.set_offset(gpui::point(x, offset.y));
                         cx.notify();
-                        if horizontal {
-                            let offset = page.review.horizontal.offset();
-                            page.review.horizontal.set_offset(gpui::point(
-                                (offset.x + amount).min(px(0.0)),
-                                offset.y,
-                            ));
-                        } else {
-                            page.review.list.scroll_by(amount);
-                        }
-                        cx.stop_propagation();
                     }
                 }))
                 .on_hover(cx.listener(|page, hovered: &bool, _, cx| {
