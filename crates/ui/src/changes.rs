@@ -408,6 +408,14 @@ impl DiffCodeScrollContext {
     }
 }
 
+thread_local! {
+    /// Where the last wheel event a code viewport scrolled happened; its row
+    /// matches on position to skip that same event. ponytail: a stale entry
+    /// can only collide with an event at the identical pixel.
+    static CODE_SCROLLED_AT: std::cell::Cell<Option<gpui::Point<gpui::Pixels>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 fn reset_horizontal_scroll(handle: &gpui::ScrollHandle) {
     handle.set_offset(gpui::Point::default());
 }
@@ -3428,7 +3436,9 @@ impl Changes {
 
     /// Code text scrolls its file's plane only while it is under the pointer;
     /// this keeps the same horizontal gesture working over gutters, headers
-    /// and empty split cells. Moved text stops propagation, so no double step.
+    /// and empty split cells. It mirrors GPUI's x-scroller (every x delta,
+    /// never stopping propagation) so the list keeps every y delta, and it
+    /// skips events the code viewport under the pointer already applied.
     fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let content = self.render_row_content(ix, window, cx);
         let handle = (!self.wrap_lines)
@@ -3442,21 +3452,19 @@ impl Changes {
         };
         div()
             .w_full()
-            .on_scroll_wheel(move |event: &gpui::ScrollWheelEvent, window, cx| {
-                let delta = event.delta.pixel_delta(px(DIFF_LINE_HEIGHT));
-                let amount = if event.modifiers.shift && delta.x == px(0.0) {
-                    delta.y
-                } else if delta.x.abs() > delta.y.abs() {
-                    delta.x
-                } else {
+            .on_scroll_wheel(move |event: &gpui::ScrollWheelEvent, window, _| {
+                if CODE_SCROLLED_AT.take() == Some(event.position) {
                     return;
-                };
+                }
+                let delta = event.delta.pixel_delta(window.line_height());
+                if delta.x == px(0.0) {
+                    return;
+                }
                 let offset = handle.offset();
-                let x = (offset.x + amount).clamp(-handle.max_offset().x, px(0.0));
+                let x = (offset.x + delta.x).clamp(-handle.max_offset().x, px(0.0));
                 if x != offset.x {
                     handle.set_offset(gpui::point(x, offset.y));
                     window.refresh();
-                    cx.stop_propagation();
                 }
             })
             .child(content)
@@ -5063,7 +5071,11 @@ fn code_text_viewport(
             let mut viewport = viewport
                 .id(scroll.id)
                 .overflow_x_scroll()
-                .track_scroll(&scroll.handle);
+                .track_scroll(&scroll.handle)
+                // GPUI applies this event's x here; the row must not again.
+                .on_scroll_wheel(|event: &gpui::ScrollWheelEvent, _, _| {
+                    CODE_SCROLLED_AT.set(Some(event.position));
+                });
             // Without this GPUI maps a vertical-only wheel delta onto x for
             // an x-only scroller, starving the virtualized list underneath.
             viewport.style().restrict_scroll_to_axis = Some(true);
