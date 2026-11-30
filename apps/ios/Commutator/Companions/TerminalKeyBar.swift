@@ -2,7 +2,7 @@ import UIKit
 
 /// The keys a phone keyboard lacks, on a bar under the terminal that stays
 /// whether or not the keyboard is up: Esc, Tab, a sticky modifier (Ctrl
-/// until another is picked; touch and hold for Alt or Shift. Tap for the
+/// until another is picked; touch and hold for Alt, Shift or Cmd. Tap for the
 /// next key, tap again to lock) and paste scroll; the keyboard toggle and a
 /// joystick for the arrows stay pinned at the trailing edge.
 final class TerminalKeyBar: UIView {
@@ -25,13 +25,14 @@ final class TerminalKeyBar: UIView {
     enum Latch { case off, once, locked }
 
     enum Modifier: String, CaseIterable {
-        case ctrl, alt, shift
+        case ctrl, alt, shift, cmd
         var title: String { rawValue }
         var label: String {
             switch self {
             case .ctrl: "Control"
             case .alt: "Option"
             case .shift: "Shift"
+            case .cmd: "Command"
             }
         }
     }
@@ -50,6 +51,9 @@ final class TerminalKeyBar: UIView {
         let on = latch != .off
         return KeyModifiers(ctrl: on && modifier == .ctrl, alt: on && modifier == .alt, shift: on && modifier == .shift)
     }
+
+    /// Cmd never reaches the shell: the next key is a shortcut, as on a Mac.
+    var command: Bool { latch != .off && modifier == .cmd }
 
     /// A key went out: a one-shot modifier lets go.
     func consume() {
@@ -103,6 +107,8 @@ final class TerminalKeyBar: UIView {
         // Tap: arm the modifier. Touch and hold: the menu of the others.
         modifierButton.addAction(UIAction { [weak self] _ in self?.toggle() }, for: .primaryActionTriggered)
         modifierButton.translatesAutoresizingMaskIntoConstraints = false
+        // Never squeezed into two lines: the row scrolls instead.
+        modifierButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         modifierButton.heightAnchor.constraint(equalToConstant: Self.keySize).isActive = true
         styleModifier()
 
@@ -186,6 +192,7 @@ final class TerminalKeyBar: UIView {
         c.cornerStyle = .capsule
         c.title = modifier.title
         c.titleTextAttributesTransformer = Self.titleFont
+        c.titleLineBreakMode = .byClipping
         c.image = UIImage(systemName: "chevron.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
         c.imagePlacement = .trailing
         c.imagePadding = 8
@@ -246,9 +253,9 @@ final class TerminalKeyBar: UIView {
 }
 
 /// The arrows as a thumbstick. At rest a round glass key; touched, it swells
-/// above the bar, a knob follows the thumb and the quarter it points into
-/// lights up. Pointing sends that arrow and repeats while held, faster the
-/// farther past the rim the thumb goes.
+/// above the bar into a ring around a still hole, and the quarter the thumb
+/// points into lights up. Pointing sends that arrow and repeats while held,
+/// faster the farther past the rim the thumb goes.
 final class TerminalJoystick: UIView {
     var onArrow: ((TerminalKey) -> Void)?
 
@@ -301,11 +308,8 @@ final class TerminalJoystick: UIView {
         switch g.state {
         case .began, .changed:
             if g.state == .began { setActive(true) }
-            let rim = bounds.width / 2
-            let clamp = min(1, rim * 0.55 / max(reach, 0.001))
-            face.knob = CGPoint(x: dx * clamp, y: dy * clamp)
-            // The middle is a dead zone: resting there sends nothing.
-            let next: TerminalKey? = reach < rim * 0.3 ? nil
+            // The hole is a dead zone: resting there sends nothing.
+            let next: TerminalKey? = reach < bounds.width / 2 * 0.34 ? nil
                 : abs(dx) > abs(dy) ? (dx > 0 ? .right : .left)
                 : (dy > 0 ? .down : .up)
             guard next != face.direction else { return }
@@ -317,7 +321,6 @@ final class TerminalJoystick: UIView {
             repeatArrow(after: 0.35)
         default:
             face.direction = nil
-            face.knob = .zero
             timer?.invalidate()
             setActive(false)
         }
@@ -335,7 +338,6 @@ final class TerminalJoystick: UIView {
 
     private final class Face: UIView {
         var direction: TerminalKey? { didSet { if direction != oldValue { setNeedsDisplay() } } }
-        var knob: CGPoint = .zero { didSet { setNeedsDisplay() } }
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -350,6 +352,7 @@ final class TerminalJoystick: UIView {
         override func draw(_ rect: CGRect) {
             let c = CGPoint(x: bounds.midX, y: bounds.midY)
             let rim = min(bounds.width, bounds.height) / 2 - 1
+            let hole = rim * 0.34
             if let direction {
                 let angle: CGFloat = switch direction {
                 case .right: 0
@@ -357,16 +360,15 @@ final class TerminalJoystick: UIView {
                 case .left: .pi
                 default: -.pi / 2
                 }
-                let slice = UIBezierPath()
-                slice.move(to: c)
-                slice.addArc(withCenter: c, radius: rim, startAngle: angle - .pi / 4, endAngle: angle + .pi / 4, clockwise: true)
+                let slice = UIBezierPath(arcCenter: c, radius: rim, startAngle: angle - .pi / 4, endAngle: angle + .pi / 4, clockwise: true)
+                slice.addArc(withCenter: c, radius: hole, startAngle: angle + .pi / 4, endAngle: angle - .pi / 4, clockwise: false)
                 slice.close()
                 Palette.accent.setFill()
                 slice.fill()
             }
-            Palette.secondary.withAlphaComponent(0.45).setFill()
-            UIBezierPath(arcCenter: CGPoint(x: c.x + knob.x, y: c.y + knob.y), radius: rim * 0.32,
-                         startAngle: 0, endAngle: 2 * .pi, clockwise: true).fill()
+            // The cut-out: the screen behind shows through the middle.
+            TerminalViewController.background.setFill()
+            UIBezierPath(arcCenter: c, radius: hole, startAngle: 0, endAngle: 2 * .pi, clockwise: true).fill()
         }
     }
 }

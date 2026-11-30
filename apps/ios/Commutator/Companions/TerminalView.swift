@@ -18,6 +18,10 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits, UIScrollV
     /// Sticky modifiers from the key bar, applied to the next key.
     var modifiers: () -> KeyModifiers = { KeyModifiers(ctrl: false, alt: false, shift: false) }
     var consumeModifiers: () -> Void = {}
+    /// The key bar's sticky Cmd: the next key is a shortcut, not input.
+    var command: () -> Bool = { false }
+    /// Cmd and a typed character (lowercased).
+    var onCommand: ((String) -> Void)?
     /// Selected text to put in the chat's draft.
     var onAddToMessage: ((String) -> Void)?
     var onFirstResponderChange: ((Bool) -> Void)?
@@ -395,18 +399,36 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits, UIScrollV
 
     func insertText(_ text: String) {
         typedRecently = true
+        if command() {
+            consumeModifiers()
+            onCommand?(text.lowercased())
+            return
+        }
         session.typeText(text: text, modifiers: modifiers())
         consumeModifiers()
     }
 
     func deleteBackward() {
         typedRecently = true
+        if command() {
+            // Cmd-Backspace: the line before the cursor (Ctrl-U), as on a Mac.
+            consumeModifiers()
+            session.typeText(text: "u", modifiers: KeyModifiers(ctrl: true, alt: false, shift: false))
+            return
+        }
         session.press(key: .backspace, modifiers: modifiers())
         consumeModifiers()
     }
 
     func press(_ key: TerminalKey) {
         typedRecently = true
+        if command() {
+            // Cmd-Left/Right: to the line's start/end, as on a Mac.
+            consumeModifiers()
+            let plain = KeyModifiers(ctrl: false, alt: false, shift: false)
+            session.press(key: key == .left ? .home : key == .right ? .end : key, modifiers: plain)
+            return
+        }
         session.press(key: key, modifiers: modifiers())
         consumeModifiers()
     }

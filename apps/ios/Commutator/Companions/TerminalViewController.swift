@@ -152,6 +152,8 @@ final class TerminalViewController: UIViewController {
         t.translatesAutoresizingMaskIntoConstraints = false
         t.modifiers = { [weak self] in self?.keys.modifiers ?? KeyModifiers(ctrl: false, alt: false, shift: false) }
         t.consumeModifiers = { [weak self] in self?.keys.consume() }
+        t.command = { [weak self] in self?.keys.command ?? false }
+        t.onCommand = { [weak self] key in self?.command(key) }
         t.onAddToMessage = { [weak self] text in self?.addToMessage(text) }
         t.onFirstResponderChange = { [weak self] focused in self?.keys.keyboardShown = focused }
         view.insertSubview(t, at: 0)
@@ -250,6 +252,19 @@ final class TerminalViewController: UIViewController {
             UIKeyCommand(title: "Bigger", action: #selector(biggerCommand), input: "+", modifierFlags: .command),
             UIKeyCommand(title: "Smaller", action: #selector(smallerCommand), input: "-", modifierFlags: .command),
         ]
+    }
+
+    /// The key bar's Cmd and a typed key: the same shortcuts a hardware
+    /// keyboard has here, plus paste.
+    private func command(_ key: String) {
+        switch key {
+        case "v": terminal?.pasteFromClipboard()
+        case "k": clearCommand()
+        case "t": openAnother()
+        case "+", "=": biggerCommand()
+        case "-": smallerCommand()
+        default: UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        }
     }
 
     @objc private func newTerminalCommand() { openAnother() }
