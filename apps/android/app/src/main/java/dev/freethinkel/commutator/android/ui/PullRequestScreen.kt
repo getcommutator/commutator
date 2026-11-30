@@ -361,7 +361,6 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
                     acting,
                     actionError,
                     onAct = { label, action -> act(label) { it.actOnPullRequest(deviceId, url, action) } },
-                    onChecks = { tab = PrTab.CHECKS },
                 )
             }
             error?.let { failure ->
@@ -489,30 +488,16 @@ private fun Header(d: PullRequestDetail) {
 }
 
 /**
- * t3code's list card under the header: checks, reviewers, assignees, labels, whether it merges
+ * t3code's list card under the header: reviewers, assignees, labels, whether it merges
  * cleanly, auto-merge; then the action it's ready for, with the others (and the merge method)
  * behind its chevron.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun SummaryCard(d: PullRequestDetail, acting: String?, failure: String?, onAct: (String, PullRequestAction) -> Unit, onChecks: () -> Unit) {
+private fun SummaryCard(d: PullRequestDetail, acting: String?, failure: String?, onAct: (String, PullRequestAction) -> Unit) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Surface(shape = RoundedCornerShape(24.dp), color = cardColor(), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
         Column(Modifier.padding(vertical = 4.dp)) {
-            if (d.checks.isNotEmpty()) {
-                val failed = d.checks.count { it.state == PullRequestCheckState.FAILED }
-                val pending = d.checks.count { it.state == PullRequestCheckState.PENDING }
-                val passed = d.checks.count { it.state == PullRequestCheckState.PASSED || it.state == PullRequestCheckState.SKIPPED }
-                val (icon, tint, word) = when {
-                    failed > 0 -> Triple(ZIcons.Close, MaterialTheme.colorScheme.error, "$failed check${if (failed == 1) "" else "s"} failed")
-                    pending > 0 -> Triple(ZIcons.Queue, warningColor(), "Checks running")
-                    else -> Triple(ZIcons.Check, successColor(), "All checks passed")
-                }
-                CardRow(icon, tint, word, onClick = onChecks) {
-                    Text("$passed of ${d.checks.size}", style = MaterialTheme.typography.bodyMedium, color = muted)
-                    ZIcon(ZIcons.ChevronRight, null, Modifier.size(16.dp), tint = muted)
-                }
-            }
             val people = d.reviewPeople
             val verdict = when {
                 people.any { it.state == PullRequestReviewerState.CHANGES_REQUESTED } -> "Changes requested"
@@ -521,29 +506,12 @@ private fun SummaryCard(d: PullRequestDetail, acting: String?, failure: String?,
                 else -> "No reviewers"
             }
             CardRow(ZIcons.Chat, muted, verdict) {
-                Text(
-                    if (people.isEmpty()) AnnotatedString("None") else buildAnnotatedString {
-                        people.take(3).forEachIndexed { i, p ->
-                            if (i > 0) append(", ")
-                            val (mark, color) = when (p.state) {
-                                PullRequestReviewerState.APPROVED -> "✓ " to successColor()
-                                PullRequestReviewerState.CHANGES_REQUESTED -> "✕ " to MaterialTheme.colorScheme.error
-                                PullRequestReviewerState.REQUESTED -> "● " to warningColor()
-                                PullRequestReviewerState.COMMENTED -> "" to muted
-                            }
-                            withStyle(SpanStyle(color = color)) { append(mark) }
-                            append(p.person.login)
-                        }
-                        if (people.size > 3) append(" +${people.size - 3}")
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (people.isEmpty()) Text("None", style = MaterialTheme.typography.bodyMedium, color = muted)
+                else People(people.map { it.person to it.state })
             }
             CardRow(ZIcons.Pin, muted, "Assignee") {
-                Text(d.assignees.ifEmpty { null }?.joinToString(", ") { it.login } ?: "None", style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (d.assignees.isEmpty()) Text("None", style = MaterialTheme.typography.bodyMedium, color = muted)
+                else People(d.assignees.map { it to null })
             }
             CardRow(ZIcons.Text, muted, "Labels") {
                 if (d.labels.isEmpty()) Text("None", style = MaterialTheme.typography.bodyMedium, color = muted)
@@ -566,6 +534,38 @@ private fun SummaryCard(d: PullRequestDetail, acting: String?, failure: String?,
             }
             failure?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
         }
+    }
+}
+
+/**
+ * People as overlapping avatars, a reviewer's verdict as a badge on theirs (a check for an
+ * approval, a cross for changes asked); one person by name too.
+ */
+@Composable
+private fun People(people: List<Pair<PullRequestPerson, PullRequestReviewerState?>>) {
+    val ring = cardColor()
+    Row(horizontalArrangement = Arrangement.spacedBy((-6).dp), verticalAlignment = Alignment.CenterVertically) {
+        for ((person, state) in people.take(4)) {
+            Box {
+                Box(Modifier.size(28.dp).clip(CircleShape).background(ring).padding(2.dp)) { Avatar(person.avatarUrl, 24.dp) }
+                val badge = when (state) {
+                    PullRequestReviewerState.APPROVED -> ZIcons.Check to successColor()
+                    PullRequestReviewerState.CHANGES_REQUESTED -> ZIcons.Close to MaterialTheme.colorScheme.error
+                    else -> null
+                }
+                badge?.let { (icon, tint) ->
+                    Box(
+                        Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp).size(15.dp).clip(CircleShape).background(ring).padding(1.5.dp).clip(CircleShape).background(tint),
+                        contentAlignment = Alignment.Center,
+                    ) { ZIcon(icon, null, Modifier.size(9.dp), tint = Color.White) }
+                }
+            }
+        }
+    }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    when {
+        people.size == 1 -> Text(people[0].first.login, style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        people.size > 4 -> Text("+${people.size - 4}", style = MaterialTheme.typography.bodyMedium, color = muted)
     }
 }
 

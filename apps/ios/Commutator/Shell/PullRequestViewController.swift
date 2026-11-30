@@ -548,14 +548,9 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         return UIMenu(children: [UIMenu(options: .displayInline, children: actions), web])
     }
 
-    /// t3code's list card: checks, reviewers, assignees, labels, conflicts, and the action.
+    /// t3code's list card: reviewers, assignees, labels, conflicts, and the action.
     private func summaryCard(_ d: PullRequestDetail) -> UIView {
         PullRequestSummaryCard(d, acting: acting, handlers: .init(
-            showChecks: { [weak self] in
-                guard let self else { return }
-                self.tabs.selectedSegmentIndex = Tab.checks.rawValue
-                self.select(.checks)
-            },
             act: { [weak self] action, verb, done in self?.act(action, verb: verb, done: done) }
         ))
     }

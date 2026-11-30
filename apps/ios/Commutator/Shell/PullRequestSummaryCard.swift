@@ -1,11 +1,10 @@
 import UIKit
 
-/// t3code's list card under a pull request's header: checks, reviewers, assignees, labels,
+/// t3code's list card under a pull request's header: reviewers, assignees, labels,
 /// whether it merges cleanly, auto-merge; then the action it's ready for, with the others (and
 /// the merge method) behind its chevron.
 final class PullRequestSummaryCard: UIView {
     struct Handlers {
-        var showChecks: () -> Void
         var act: (PullRequestAction, _ verb: String, _ done: String) -> Void
     }
 
@@ -27,28 +26,19 @@ final class PullRequestSummaryCard: UIView {
             column.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
         ])
 
-        // Checks: the worst state leads.
-        if !d.checks.isEmpty {
-            let failed = d.checks.filter { $0.state == .failed }.count
-            let pending = d.checks.filter { $0.state == .pending }.count
-            let passed = d.checks.filter { $0.state == .passed || $0.state == .skipped }.count
-            let (word, state): (String, PullRequestCheckState) =
-                failed > 0 ? ("\(failed) check\(failed == 1 ? "" : "s") failed", .failed)
-                : pending > 0 ? ("Checks running", .pending)
-                : ("All checks passed", .passed)
-            let (symbol, tint) = PullRequestViewController.glyph(state)
-            add(row(symbol, tint, word, detail: "\(passed) of \(d.checks.count)", chevron: true, tap: handlers.showChecks))
-        }
-
         // Reviewers: the verdict that matters most, then who.
         let people = d.reviewPeople
         let title = people.contains { $0.state == .changesRequested } ? "Changes requested"
             : people.contains(where: { $0.state == .approved }) && !people.contains(where: { $0.state == .requested }) ? "Approved"
             : people.contains { $0.state == .requested } ? "Awaiting review"
             : "No reviewers"
-        add(row("person.2", Palette.secondary, title, detailText: Self.reviewers(people)))
+        let reviewers = row("person.2", Palette.secondary, title, detail: people.isEmpty ? "None" : nil)
+        if !people.isEmpty { Self.fill(reviewers, people.map { ($0.person, Optional($0.state)) }) }
+        add(reviewers)
 
-        add(row("person.crop.circle", Palette.secondary, "Assignee", detail: d.assignees.isEmpty ? "None" : d.assignees.map(\.login).joined(separator: ", ")))
+        let assignees = row("person.crop.circle", Palette.secondary, "Assignee", detail: d.assignees.isEmpty ? "None" : nil)
+        if !d.assignees.isEmpty { Self.fill(assignees, d.assignees.map { ($0, nil) }) }
+        add(assignees)
 
         let labels = row("tag", Palette.secondary, "Labels", detail: d.labels.isEmpty ? "None" : nil)
         if !d.labels.isEmpty, let trail = labels.viewWithTag(Self.trailTag) as? UIStackView {
@@ -92,33 +82,59 @@ final class PullRequestSummaryCard: UIView {
         return label
     }
 
-    /// Logins with their verdict's glyph: ✓ approved, ✕ changes asked, ● waited on.
-    private static func reviewers(_ people: [PullRequestReviewer]) -> NSAttributedString {
-        let out = NSMutableAttributedString()
-        let font = Fonts.ui(.sans, TypeScale.size(14))
-        guard !people.isEmpty else { return NSAttributedString(string: "None", attributes: [.font: font, .foregroundColor: Palette.secondary]) }
-        for (i, p) in people.prefix(3).enumerated() {
-            if i > 0 { out.append(NSAttributedString(string: ", ", attributes: [.font: font, .foregroundColor: Palette.secondary])) }
-            let (symbol, tint): (String, UIColor) = switch p.state {
-            case .approved: ("checkmark", Palette.success)
-            case .changesRequested: ("xmark", Palette.danger)
-            case .requested: ("circle.fill", Palette.warning)
-            case .commented: ("bubble.left", Palette.tertiary)
+    /// People as avatars, a reviewer's verdict as a badge on theirs (a check for an approval, a
+    /// cross for changes asked); one person by name too.
+    private static func fill(_ row: UIView, _ people: [(PullRequestPerson, PullRequestReviewerState?)]) {
+        guard let trail = row.viewWithTag(trailTag) as? UIStackView else { return }
+        trail.spacing = -6
+        for (person, state) in people.prefix(4) {
+            let avatar = AvatarView(side: 26)
+            avatar.load(person.avatarUrl, name: person.login)
+            avatar.layer.borderWidth = 2
+            avatar.layer.borderColor = Palette.chip.cgColor
+            let box = UIView()
+            box.translatesAutoresizingMaskIntoConstraints = false
+            box.addSubview(avatar)
+            var constraints = [
+                avatar.leadingAnchor.constraint(equalTo: box.leadingAnchor),
+                avatar.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+                avatar.topAnchor.constraint(equalTo: box.topAnchor),
+                avatar.bottomAnchor.constraint(equalTo: box.bottomAnchor),
+            ]
+            let badge: (String, UIColor)? = switch state {
+            case .approved: ("checkmark.circle.fill", Palette.success)
+            case .changesRequested: ("xmark.circle.fill", Palette.danger)
+            default: nil
             }
-            if let image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .bold))?.withTintColor(tint, renderingMode: .alwaysOriginal) {
-                let mark = NSTextAttachment(image: image)
-                mark.bounds = CGRect(x: 0, y: 1, width: image.size.width, height: image.size.height)
-                out.append(NSAttributedString(attachment: mark))
-                out.append(NSAttributedString(string: " ", attributes: [.font: font]))
+            if let (symbol, tint) = badge {
+                let mark = UIImageView(image: UIImage(systemName: symbol))
+                mark.tintColor = tint
+                mark.preferredSymbolConfiguration = .init(pointSize: 12, weight: .bold)
+                mark.backgroundColor = Palette.chip
+                mark.layer.cornerRadius = 7
+                mark.translatesAutoresizingMaskIntoConstraints = false
+                box.addSubview(mark)
+                constraints += [
+                    mark.widthAnchor.constraint(equalToConstant: 14),
+                    mark.heightAnchor.constraint(equalToConstant: 14),
+                    mark.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: 3),
+                    mark.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: 3),
+                ]
             }
-            out.append(NSAttributedString(string: p.person.login, attributes: [.font: font, .foregroundColor: Palette.secondary]))
+            NSLayoutConstraint.activate(constraints)
+            trail.addArrangedSubview(box)
         }
-        if people.count > 3 { out.append(NSAttributedString(string: " +\(people.count - 3)", attributes: [.font: font, .foregroundColor: Palette.secondary])) }
-        return out
+        if people.count == 1 {
+            trail.setCustomSpacing(8, after: trail.arrangedSubviews.last!)
+            trail.addArrangedSubview(small(people[0].0.login))
+        } else if people.count > 4 {
+            trail.setCustomSpacing(8, after: trail.arrangedSubviews.last!)
+            trail.addArrangedSubview(small("+\(people.count - 4)"))
+        }
     }
 
     /// One row: glyph, title, what's on the right (text, or a stack tagged `trailTag` to fill).
-    private func row(_ symbol: String, _ tint: UIColor, _ title: String, detail: String? = nil, detailText: NSAttributedString? = nil, chevron: Bool = false, tap: (() -> Void)? = nil) -> UIView {
+    private func row(_ symbol: String, _ tint: UIColor, _ title: String, detail: String? = nil) -> UIView {
         let icon = UIImageView(image: UIImage(systemName: symbol))
         icon.tintColor = tint
         icon.preferredSymbolConfiguration = .init(pointSize: 16, weight: .regular)
@@ -133,11 +149,11 @@ final class PullRequestSummaryCard: UIView {
         trail.tag = Self.trailTag
         trail.spacing = 4
         trail.alignment = .center
-        if detail != nil || detailText != nil {
+        if let detail {
             let label = UILabel()
             label.font = Fonts.ui(.sans, TypeScale.size(14))
             label.textColor = Palette.secondary
-            if let detailText { label.attributedText = detailText } else { label.text = detail }
+            label.text = detail
             label.textAlignment = .right
             label.lineBreakMode = .byTruncatingTail
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -146,14 +162,7 @@ final class PullRequestSummaryCard: UIView {
         let stack = UIStackView(arrangedSubviews: [icon, name, UIView(), trail])
         stack.spacing = 12
         stack.alignment = .center
-        if chevron {
-            let arrow = UIImageView(image: UIImage(systemName: "chevron.right"))
-            arrow.tintColor = Palette.tertiary
-            arrow.preferredSymbolConfiguration = .init(pointSize: 12, weight: .semibold)
-            stack.addArrangedSubview(arrow)
-        }
-        let control = RowControl()
-        stack.isUserInteractionEnabled = false
+        let control = UIView()
         stack.translatesAutoresizingMaskIntoConstraints = false
         control.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -163,7 +172,6 @@ final class PullRequestSummaryCard: UIView {
             stack.topAnchor.constraint(equalTo: control.topAnchor, constant: 12),
             stack.bottomAnchor.constraint(equalTo: control.bottomAnchor, constant: -12),
         ])
-        if let tap { control.addAction(UIAction { _ in tap() }, for: .primaryActionTriggered) } else { control.isUserInteractionEnabled = false }
         return control
     }
 
@@ -249,12 +257,5 @@ final class PullRequestSummaryCard: UIView {
             box.addArrangedSubview(more)
         }
         return box
-    }
-}
-
-/// A card row that highlights while pressed.
-private final class RowControl: UIControl {
-    override var isHighlighted: Bool {
-        didSet { backgroundColor = isHighlighted ? Palette.rowActive : .clear }
     }
 }

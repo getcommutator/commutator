@@ -779,26 +779,26 @@ final class PullRequestCell: UICollectionViewListCell {
     }
 }
 
-/// An author's picture, 18 pt round; their initial until it loads, or when it
+/// An author's picture, round (18 pt unless asked); their initial until it loads, or when it
 /// can't (a private GitLab serves avatars to a signed-in browser only). Kept for the session.
 final class AvatarView: UIImageView {
     private static let cache = NSCache<NSString, UIImage>()
     private var url: String?
     private let letter = UILabel()
 
-    init() {
+    init(side: CGFloat = 18) {
         super.init(frame: .zero)
         contentMode = .scaleAspectFill
         clipsToBounds = true
-        layer.cornerRadius = 9
+        layer.cornerRadius = side / 2
         backgroundColor = Palette.chip
-        letter.font = Fonts.ui(.sans, 10.5)
+        letter.font = Fonts.ui(.sans, side * 0.58)
         letter.textColor = Palette.secondary
         letter.textAlignment = .center
-        letter.frame = CGRect(x: 0, y: 0, width: 18, height: 18)
+        letter.frame = CGRect(x: 0, y: 0, width: side, height: side)
         addSubview(letter)
         translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 18), heightAnchor.constraint(equalToConstant: 18)])
+        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: side), heightAnchor.constraint(equalToConstant: side)])
     }
 
     required init?(coder: NSCoder) { fatalError() }
