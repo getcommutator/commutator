@@ -38,7 +38,7 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits, UIScrollV
 
     private var metrics = TerminalMetrics(size: 12)
     /// Grid insets inside the view.
-    static let inset = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 8)
+    static let inset = UIEdgeInsets(top: 4, left: 6, bottom: 4, right: 4)
 
     init(tab: TerminalTab) {
         self.tab = tab
@@ -603,24 +603,36 @@ final class TerminalCanvas: UIView {
         // A partial scroll: rows sit `dy` lower, the revealed row above them.
         let dy = CGFloat(frame.scrollFrac) * m.lineHeight
         let rows: [(Int, TerminalLine)] = (frame.above.map { [(-1, $0)] } ?? []) + frame.lines.enumerated().map { ($0.offset, $0.element) }
+        let scale = traitCollection.displayScale
+        // Cell edges on device pixels: runs meet exactly, where a fractional
+        // edge let the screen behind show through as a hairline.
+        let snap = { (v: CGFloat) in (v * scale).rounded() / scale }
+        let lastRow = frame.lines.count - 1
         for (r, line) in rows {
             let y = inset.top + CGFloat(r) * m.lineHeight + dy
             guard y < rect.maxY, y + m.lineHeight > rect.minY else { continue }
+            let top = snap(y), bottom = snap(y + m.lineHeight)
             for run in line.runs {
-                let x = inset.left + CGFloat(run.col) * m.cellWidth
-                let w = CGFloat(run.cells) * m.cellWidth
+                let x0 = snap(inset.left + CGFloat(run.col) * m.cellWidth)
+                let x1 = snap(inset.left + CGFloat(Int(run.col) + Int(run.cells)) * m.cellWidth)
                 if run.bg != 0 {
+                    // The edge cells' color runs on into the margins (as
+                    // Ghostty's padding "extend"): a full-screen program's
+                    // background reaches the edges, not a frame of ours.
+                    let left = run.col == 0 ? 0 : x0
+                    let right = Int(run.col) + Int(run.cells) >= Int(frame.cols) ? bounds.width : x1
+                    let up = r == 0 && dy == 0 ? 0 : top
+                    let down = r == lastRow ? bounds.height : bottom
                     ctx.setFillColor(Self.color(run.bg).cgColor)
-                    ctx.fill(CGRect(x: x, y: y, width: w, height: m.lineHeight))
+                    ctx.fill(CGRect(x: left, y: up, width: right - left, height: down - up))
                 }
                 if run.selected {
                     ctx.setFillColor(selection.cgColor)
-                    ctx.fill(CGRect(x: x, y: y, width: w, height: m.lineHeight))
+                    ctx.fill(CGRect(x: x0, y: top, width: x1 - x0, height: bottom - top))
                 }
             }
         }
         // Box drawing, blocks and the bullet: painted into their cells.
-        let scale = traitCollection.displayScale
         let xHeight = CTFontGetXHeight(m.regular)
         for (r, line) in rows {
             let y = inset.top + CGFloat(r) * m.lineHeight + dy
