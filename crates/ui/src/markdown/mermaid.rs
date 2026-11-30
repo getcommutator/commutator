@@ -99,6 +99,9 @@ pub fn render(source: &str, palette: &Palette) -> Result<String, String> {
         options.layout.rank_spacing = 40.0;
         options.layout.node_padding_x = 18.0;
         options.layout.node_padding_y = 10.0;
+        // C4 draws boundaries, relation lines and their labels in this one
+        // color, a fixed #444 by default: invisible on a dark fence.
+        options.layout.c4.boundary_stroke = palette.label.clone();
         let theme = &mut options.theme;
         theme.font_family = palette.font.clone();
         theme.font_size = 14.0;
