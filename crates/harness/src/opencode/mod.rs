@@ -56,8 +56,8 @@
 //!
 //! Failure surfacing (the #169 class): a dying provider is VISIBLE here —
 //! `session.status{type:"retry", attempt, message}` streams per attempt.
-//! Attempt ≥ [`RETRY_REPORT_ATTEMPT`] surfaces an error chip; attempt ≥
-//! [`RETRY_ABORT_ATTEMPT`] aborts the turn instead of retrying forever.
+//! Attempt ≥ [`RETRY_ABORT_ATTEMPT`] aborts after three total provider attempts
+//! instead of retrying forever.
 //! A prompt that produces NO session-scoped event within
 //! [`default_stall_bound`] (`COMMUTATOR_OPENCODE_STALL_MS`, 0 disables) of the
 //! server accepting it errors out instead of spinning "Working" forever.
@@ -168,10 +168,8 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Budget for aborting a stopped turn's subagent sessions.
 const CHILD_ABORT_BUDGET: Duration = Duration::from_secs(15);
 
-/// Provider-retry surfacing: report at 3 (a chip; the turn keeps trying),
-/// abort at 8 (opencode itself would retry forever — #169's silent loop).
-const RETRY_REPORT_ATTEMPT: u64 = 3;
-const RETRY_ABORT_ATTEMPT: u64 = 8;
+/// Stop after two retries following the original provider request.
+const RETRY_ABORT_ATTEMPT: u64 = 3;
 
 /// Default bound on prompt-send → first session-scoped bus event.
 const DEFAULT_STALL_BOUND: Duration = Duration::from_secs(60);
@@ -2021,7 +2019,6 @@ struct TurnState {
     /// Terminal error to fold into Done.
     error: Option<String>,
     /// Provider-retry chip already surfaced this turn.
-    retry_reported: bool,
     /// This turn was aborted because the provider retry loop hit the cap.
     aborted_for_retry: bool,
     /// Deadline for the first session-scoped event after the prompt.
@@ -2104,7 +2101,6 @@ impl TurnState {
             saw_activity: false,
             saw_content: false,
             error: None,
-            retry_reported: false,
             aborted_for_retry: false,
             stall_deadline: stall.map(|d| tokio::time::Instant::now() + d),
             open_tools: Default::default(),
@@ -3940,7 +3936,7 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                             "the provider kept failing after {attempt} attempts: {message}"
                         ));
                         let msg = format!(
-                            "Giving up after {attempt} provider retries: {message}. {STALL_HINT}"
+                            "Giving up after {attempt} provider attempts: {message}. {STALL_HINT}"
                         );
                         if !send(event_tx, AgentEvent::Error { message: msg }).await {
                             return BusOutcome::ConsumerGone;
@@ -3950,15 +3946,6 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                             server.abort_session(session_id, dir),
                         )
                         .await;
-                    } else if attempt >= RETRY_REPORT_ATTEMPT && !turn.retry_reported {
-                        turn.retry_reported = true;
-                        let msg = format!(
-                            "The provider is failing and opencode is retrying (attempt \
-                             {attempt}): {message}"
-                        );
-                        if !send(event_tx, AgentEvent::Error { message: msg }).await {
-                            return BusOutcome::ConsumerGone;
-                        }
                     }
                 }
                 _ => {}

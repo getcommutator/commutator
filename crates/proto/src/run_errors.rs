@@ -1,21 +1,23 @@
 //! What a run's error means for the person reading it: the provider needs a
 //! sign-in, its usage limit was reached, or something else. Both the desktop
-//! and the phone read the same error text the harnesses and engine write, and
-//! offer the same fix (signing in to that provider) for the first two.
+//! and the phone read the same error text the harnesses and engine write.
 
-/// A provider-side reason a turn couldn't run that signing in can fix.
+/// A provider-side reason a turn couldn't run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderProblem {
     /// Not signed in, signed out, or a dead/expired login.
     SignedOut,
-    /// The account's usage or rate limit was hit (another account helps).
+    /// The account's usage or rate limit was hit (wait for reset or use another account).
     LimitReached,
 }
 
 impl ProviderProblem {
     /// The button that fixes it.
     pub fn action_label(self) -> &'static str {
-        "Log in"
+        match self {
+            Self::SignedOut => "Log in",
+            Self::LimitReached => "Retry",
+        }
     }
 }
 

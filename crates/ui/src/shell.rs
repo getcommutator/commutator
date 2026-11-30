@@ -4476,6 +4476,11 @@ impl Shell {
                 );
             }
             TranscriptEvent::SignIn { chat_id } => self.sign_in_for_chat(chat_id, cx),
+            TranscriptEvent::Retry { chat_id, prompt } => {
+                self.composer.update(cx, |composer, cx| {
+                    composer.retry_prompt(chat_id, prompt.clone(), cx)
+                });
+            }
         }
     }
 

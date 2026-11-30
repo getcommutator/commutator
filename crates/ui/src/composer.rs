@@ -8578,6 +8578,20 @@ impl Composer {
     /// reasoning / options on the Run request itself (§1.7).
     /// `steer`: the queued row steers the live turn at once (the queue panel's
     /// Steer), so the host's own fallbacks apply when it can't.
+    pub(crate) fn retry_prompt(
+        &mut self,
+        chat_id: &str,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        // The transcript action can outlive a route change; never send its
+        // prompt into whichever chat happens to be selected now.
+        if self.state.read(cx).selected_chat.as_deref() != Some(chat_id) {
+            return;
+        }
+        self.send(prompt, false, false, cx);
+    }
+
     fn send(&mut self, text: String, queue: bool, steer: bool, cx: &mut Context<Self>) {
         if !self.check_reference_delivery(&text, cx) {
             return;

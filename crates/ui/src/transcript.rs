@@ -3640,8 +3640,10 @@ enum BlobFetch {
 #[derive(Debug, Clone)]
 pub enum TranscriptEvent {
     /// An error card's "Log in": sign in to the provider this chat's run
-    /// was refused by (signed out, or out of usage).
+    /// was refused by because it is signed out.
     SignIn { chat_id: String },
+    /// Retry the last plain-text prompt after the provider's limit reset.
+    Retry { chat_id: String, prompt: String },
     /// A spawn chip's "Open subagent" affordance: open the subagent's
     /// transcript as a right-pane tab. `chat_id` is the doc the chip lives
     /// in (the frozen blob is keyed `{chat_id}/{doc_id}`); `frozen` means
@@ -8451,19 +8453,37 @@ impl Transcript {
             }
             RowKind::ErrorChip { message } => {
                 let problem = commutator_proto::run_errors::provider_problem(message);
-                let sign_in = self
+                let retry_prompt = problem
+                    .filter(|problem| {
+                        *problem == commutator_proto::run_errors::ProviderProblem::LimitReached
+                    })
+                    .and_then(|_| retry_prompt_before_error(&self.state.read(cx).transcript, &row.entry_id));
+                let sign_in: Option<Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>> = self
                     .chat_id
                     .clone()
-                    .filter(|_| problem.is_some())
+                    // A provider rate limit is temporary (or needs a quota
+                    // reset); signing in is only the right action for an
+                    // account that is actually signed out.
+                    .filter(|_| {
+                        problem == Some(commutator_proto::run_errors::ProviderProblem::SignedOut)
+                    })
                     .map(|chat_id| {
                         let chat_id = chat_id.to_string();
-                        cx.listener(move |_, _: &gpui::ClickEvent, _, cx| {
+                        Box::new(cx.listener(move |_, _: &gpui::ClickEvent, _, cx| {
                             cx.emit(TranscriptEvent::SignIn {
                                 chat_id: chat_id.clone(),
                             });
-                        })
+                        })) as Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>
                     });
-                error_chip(message.clone(), problem, sign_in, &theme)
+                let retry: Option<Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>> = self.chat_id.clone().zip(retry_prompt).map(|(chat_id, prompt)| {
+                    Box::new(cx.listener(move |_, _: &gpui::ClickEvent, _, cx| {
+                        cx.emit(TranscriptEvent::Retry {
+                            chat_id: chat_id.clone(),
+                            prompt: prompt.clone(),
+                        });
+                    })) as Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>
+                });
+                error_chip(message.clone(), problem, sign_in, retry, &theme)
             }
             RowKind::ForkMarker { source_title, .. } => fork_marker(source_title.clone(), &theme),
             RowKind::SwitchMarker {
@@ -9963,6 +9983,29 @@ fn user_file_pill(name: &str, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+fn retry_prompt_before_error(
+    entries: &[SessionMessageEntry],
+    error_entry_id: &str,
+) -> Option<String> {
+    let error_ix = entries.iter().position(|entry| entry.id == error_entry_id)?;
+    entries[..error_ix]
+        .iter()
+        .rev()
+        .find(|entry| entry.role == MessageRole::User)
+        .map(|entry| {
+            entry
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    MessagePart::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .filter(|prompt| !prompt.trim().is_empty())
+}
+
 /// The transcript ErrorChip — the shared [`notice_chip_with_action`] in its tile
 /// treatment (a port of commutator chat-view.tsx `ErrorChip`, restacked for long
 /// payloads: header row with the red-washed tile and the medium "Error"
@@ -9971,12 +10014,13 @@ fn user_file_pill(name: &str, theme: &Theme) -> AnyElement {
 /// status and stderr, and a one-line ellipsis was exactly what made
 /// an adapter crash undiagnosable from the screenshot.
 ///
-/// A refusal that signing in fixes (signed out, out of usage) says so in the
-/// label and carries a "Log in" button for that chat's provider.
+/// A signed-out refusal carries a "Log in" button. A usage/rate limit offers
+/// to retry the preceding text prompt after the limit clears.
 fn error_chip(
     message: SharedString,
     problem: Option<commutator_proto::run_errors::ProviderProblem>,
-    sign_in: Option<impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static>,
+    sign_in: Option<Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>>,
+    retry: Option<Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>>,
     theme: &Theme,
 ) -> AnyElement {
     use commutator_proto::run_errors::ProviderProblem;
@@ -9985,7 +10029,12 @@ fn error_chip(
         Some(ProviderProblem::LimitReached) => "Limit reached",
         None => "Error",
     };
-    let button = sign_in.map(|on_click| {
+    let action = match problem {
+        Some(ProviderProblem::SignedOut) => sign_in.map(|handler| (handler, "Log in")),
+        Some(ProviderProblem::LimitReached) => retry.map(|handler| (handler, "Retry")),
+        None => None,
+    };
+    let button = action.map(|(on_click, label)| {
         // The app's button metrics (popover::btn_*), compact for the card,
         // tinted in the card's red rather than a solid fill.
         let danger = theme.danger;
