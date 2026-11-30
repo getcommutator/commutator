@@ -423,6 +423,10 @@ footer { padding-top: 180px; overflow: hidden; }
 }
 .tile.big { padding: 14px 20px 14px 16px; gap: 12px; border-radius: 16px; font-size: 17px; z-index: 1; }
 .tile.big i { width: 34px; height: 34px; }
+/* what it isn't: Electron's tile, its logo slashed and its name struck */
+.tile.no { color: var(--faint); background: var(--card); box-shadow: none; }
+.tile.no s { text-decoration-color: var(--red); text-decoration-thickness: 2px; }
+.tile.no::before { content: ""; position: absolute; left: 8px; top: 50%; width: 28px; height: 2px; border-radius: 1px; background: var(--red); rotate: -45deg; }
 .chip { padding: 4px 10px; border: 1px dashed var(--line-hi); border-radius: 999px; background: var(--card); font: 11.5px/16px var(--mono); color: var(--faint); }
 @keyframes drift { 50% { transform: translateY(-5px); } }
 @media (prefers-reduced-motion: no-preference) {
@@ -432,4 +436,5 @@ footer { padding-top: 180px; overflow: hidden; }
   .tile { padding: 7px; gap: 0; font-size: 0; border-radius: 10px; }
   .tile.big { padding: 10px 14px 10px 12px; gap: 9px; font-size: 14px; }
   .tile.big i { width: 26px; height: 26px; }
+  .tile.no::before { left: 4px; }
 }
