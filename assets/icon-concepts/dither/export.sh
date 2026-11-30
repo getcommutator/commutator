@@ -7,8 +7,8 @@ cd "$(dirname "$0")"
 ROOT=../../..
 IOS=$ROOT/apps/ios/Commutator/Assets.xcassets/AppIcon.appiconset
 DRAWABLE=$ROOT/apps/android/app/src/main/res/drawable-nodpi
-LIGHT=zeron-plate.png
-DARK=zeron-plate-dark.png
+LIGHT=plate.png
+DARK=plate-dark.png
 T=$(mktemp -d)
 
 # iOS: full bleed, no alpha

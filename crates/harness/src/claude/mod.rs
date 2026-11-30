@@ -355,7 +355,7 @@ fn model_arg(request: &RunRequest) -> Option<String> {
 /// Whether this run must really be limited to a 200K window. The model id
 /// alone cannot do it: models such as `claude-opus-5-5` run 1M under their
 /// plain id, so the "200K" choice only held for ids that happen to default to
-/// 200K (zeronsh/commutator#1083). The CLI's `CLAUDE_CODE_DISABLE_1M_CONTEXT`
+/// 200K. The CLI's `CLAUDE_CODE_DISABLE_1M_CONTEXT`
 /// makes it resolve a 200K window (verified on 2.1.319: `modelUsage.contextWindow`
 /// 1000000 -> 200000), and its own autocompact then works from that window.
 /// It is read at launch, so changing it needs a fresh process.

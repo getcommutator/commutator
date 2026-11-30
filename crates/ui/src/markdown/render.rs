@@ -29,7 +29,7 @@ use super::veil::{RowVeil, apply_veil, slice_spans};
 
 /// Gap between markdown blocks inside one message (commutator mdBlockGap).
 pub const MD_BLOCK_GAP: f32 = 12.0;
-/// Body text size / line height: new Zeron's prose, 15 on 24 (a 1.6 leading).
+/// Body text size / line height: 15 on 24 (a 1.6 leading).
 pub const MD_TEXT_SIZE: f32 = 15.0;
 pub const MD_LINE_HEIGHT: f32 = 24.0;
 /// Default code block metrics; the rendered size comes from the theme.
@@ -863,7 +863,7 @@ fn render_math_block(
     scroller.into_any_element()
 }
 
-/// Heading scale in three real steps over the 15/24 body (new Zeron's prose).
+/// Heading scale in three real steps over the 15/24 body.
 fn heading_metrics(level: u8) -> (f32, f32) {
     match level {
         1 => (22.0, 30.0),

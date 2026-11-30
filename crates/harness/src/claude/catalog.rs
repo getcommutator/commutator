@@ -108,7 +108,7 @@ pub(crate) fn context_window() -> ModelOption {
 /// The Context Window select for models whose plain id already runs with the
 /// 1M window (the Fable models, Opus 4.7+, Sonnet 5+). Left unset, they run
 /// at 1M, so the select says so; 200K is an explicit choice that the launch
-/// enforces with `CLAUDE_CODE_DISABLE_1M_CONTEXT` (zeronsh/commutator#1083).
+/// enforces with `CLAUDE_CODE_DISABLE_1M_CONTEXT`.
 fn native_1m_context_window() -> ModelOption {
     ModelOption {
         default_choice: "1m".into(),

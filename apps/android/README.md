@@ -3,8 +3,8 @@
 A Jetpack Compose viewport onto one of your machines, built on the same Rust
 mobile core as the iOS app (`crates/mobile`). As on iOS, it signs in to your
 Commutator server (Google, PKCE, back to `commutator://auth`), lists the account's
-machines and drives the picked one's engine through the server's relay. Cut
-from Zeron's app, with no backend here: Cloud, Providers/agent accounts,
+machines and drives the picked one's engine through the server's relay. Left
+out, with no backend here: Cloud, Providers/agent accounts,
 onboarding, voice, direct terminals and the local-network permission. **Rust decides what to paint and
 where; Kotlin paints, scrolls and handles gestures.** The transcript's text
 measurement, markdown layout, prefix-sum virtualization and display lists are

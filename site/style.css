@@ -1,6 +1,6 @@
 /* Nord, the app's own theme: polar night ground, snow storm text; in a light system theme the two swap. The page is
    nearly monochrome: frost is kept for the name in the footer, and the agents' statuses inside the mocks carry Nord's
-   aurora (darkened on the light ground so it still reads). Geist, as Zeron. site.js reads --field and --frost for the
+   aurora (darkened on the light ground so it still reads). Geist. site.js reads --field and --frost for the
    dithered canvases and redraws them when the theme flips. */
 :root {
   color-scheme: dark;

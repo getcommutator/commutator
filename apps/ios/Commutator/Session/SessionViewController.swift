@@ -63,7 +63,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         list.imageFetcher = { [weak self] ref in await self?.source.image(ref) }
         // Hidden while following (the runway glide and tail spring travel).
         // An error card's "Log in". ponytail: the phone's agent-account
-        // screens (Zeron's Providers, tangled with Cloud) were cut; sign the
+        // screens (Providers, tangled with Cloud) were cut; sign the
         // agent in on the machine until they come back.
         list.onAction = { [weak self] action in
             guard let self, action == "sign-in" else { return }

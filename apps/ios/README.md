@@ -6,7 +6,7 @@ phone signs in to your Commutator server (Google, PKCE, back to
 machine's engine through the server's relay (`commutator-client`'s
 `Credentials::Remote`). No agent runs on the phone.
 
-Ported from Zeron's iOS app. Cut, with no backend in Commutator: Cloud (machines,
+Left out, with no backend in Commutator: Cloud (machines,
 GitHub, billing, vault logins, onboarding), the agent-accounts / Providers
 screens (tangled with Cloud; an error card's "Log in" says to sign in on the
 machine), voice and its Live Activity, and direct WebRTC terminals (terminals run over the relay).

@@ -9969,7 +9969,7 @@ fn user_file_pill(name: &str, theme: &Theme) -> AnyElement {
 /// label, then the human message below). Unlike the web port, the message
 /// WRAPS instead of truncating: startup-crash errors carry the agent's exit
 /// status and stderr, and a one-line ellipsis was exactly what made
-/// zeronsh/comet#95 undiagnosable from the screenshot.
+/// an adapter crash undiagnosable from the screenshot.
 ///
 /// A refusal that signing in fixes (signed out, out of usage) says so in the
 /// label and carries a "Log in" button for that chat's provider.

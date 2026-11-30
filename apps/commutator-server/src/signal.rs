@@ -1,6 +1,6 @@
 //! Preview signaling: what lets the account's devices open WebRTC
 //! connections to each other (`commutator_preview::signaling` is the other
-//! end; the protocol is Zeron's edge `PreviewRoom`'s). One room per account;
+//! end). One room per account;
 //! only presence, preview catalogs and SDP cross it, never preview bytes.
 //!
 //! `GET /preview/ws?device={id}` (bearer, or `?token=`), `device` being the

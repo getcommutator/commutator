@@ -83,7 +83,7 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
         "version": "1.0.0",
         "agents": [
             { "id": "fake-agent", "name": "Fake Agent", "version": "2.0.0", "description": "Answers in scripts.",
-              "authors": ["Commutator tests <tests@zeron.sh>"], "license": "MIT", "repository": "https://github.com/zeronsh/fake-agent",
+              "authors": ["Commutator tests <tests@example.com>"], "license": "MIT", "repository": "https://github.com/getcommutator/fake-agent",
               "icon": "http://127.0.0.1:PORT/fake-agent.svg",
               "distribution": { "binary": { platform: { "archive": "http://127.0.0.1:PORT/fake.tar.gz", "cmd": "./agent", "sha256": sha } } } },
             { "id": "claude-acp", "name": "Claude Agent", "version": "0.99.1", "description": "Built in.",

@@ -74,12 +74,12 @@ fn main() -> anyhow::Result<()> {
                 let source = chat.source_context.as_ref().unwrap();
                 s.fixture_sidebar_change_request(commutator_proto::CheckoutChangeRequestStatus {
                     checkout_id: source.checkout_id.clone(), device_id: chat.device_id.clone(), cwd: source.repo_root.clone(), branch: source.branch.clone(), updated_at: chrono::Utc::now(),
-                    change_request: Some(commutator_proto::ChangeRequestSummary { provider: "github".into(), number: 412 + ix as u64, title: chat.title.clone().unwrap(), url: "https://github.com/zeronsh/commutator/pull/412".into(), state: commutator_proto::ChangeRequestState::Open, base_ref: "main".into(), head_ref: source.branch.clone() }),
+                    change_request: Some(commutator_proto::ChangeRequestSummary { provider: "github".into(), number: 412 + ix as u64, title: chat.title.clone().unwrap(), url: "https://github.com/getcommutator/commutator/pull/412".into(), state: commutator_proto::ChangeRequestState::Open, base_ref: "main".into(), head_ref: source.branch.clone() }),
                 });
             }
             if by_project {
-                s.spaces[0].repository_id = Some("github.com/zeronsh/fieldnotes".into());
-                s.spaces.push(serde_json::from_value(serde_json::json!({"id":"fieldnotes-remote","deviceId":"remote","path":"/projects/fieldnotes","repositoryId":"github.com/zeronsh/fieldnotes","createdAt":chrono::Utc::now()})).unwrap());
+                s.spaces[0].repository_id = Some("github.com/getcommutator/fieldnotes".into());
+                s.spaces.push(serde_json::from_value(serde_json::json!({"id":"fieldnotes-remote","deviceId":"remote","path":"/projects/fieldnotes","repositoryId":"github.com/getcommutator/fieldnotes","createdAt":chrono::Utc::now()})).unwrap());
                 for ix in [3, 7] {
                     s.chats[ix].space_id = Some("fieldnotes-remote".into());
                 }

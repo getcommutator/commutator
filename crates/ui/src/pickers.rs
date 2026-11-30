@@ -4079,7 +4079,7 @@ impl Pickers {
             .selected_space_row()
             .is_some_and(|space| space.git_detected);
         let theme = Theme::of(cx).clone();
-        // The access mode leads the row, git or not (Zeron's layout).
+        // The access mode leads the row, git or not.
         let access_chip = self.access_chip(&theme, false, cx);
         if !git {
             return access_chip.map(|chip| workspace_footer_row().child(chip).into_any_element());

@@ -284,7 +284,7 @@ pub(super) fn present(
     })
 }
 
-/// Inline code a step under the text around it (13.5 on 15, as new Zeron's),
+/// Inline code a step under the text around it (13.5 on 15),
 /// so a `name` in a sentence doesn't tower over it in a monospace face.
 pub(crate) const INLINE_CODE_SCALE: f32 = 0.9;
 

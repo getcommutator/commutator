@@ -1,4 +1,4 @@
-//! The browser tabs' history (Zeron's `browser_data`): one visit per address,
+//! The browser tabs' history: one visit per address,
 //! newest first, with how often it was opened; kept in the profile's folder
 //! and shown in Settings › Browser › History.
 use gpui::{App, AppContext, Global};
