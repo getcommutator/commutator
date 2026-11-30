@@ -8441,6 +8441,14 @@ public struct MarkdownBlock: Equatable, Hashable {
      */
     public var marker: String?
     public var runs: [MarkdownRun]
+    /**
+     * A code block's syntax colours over its text (UTF-16 offsets).
+     */
+    public var spans: [PullRequestDiffSpan]
+    /**
+     * A table's rows of cells.
+     */
+    public var rows: [[[MarkdownRun]]]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -8453,12 +8461,20 @@ public struct MarkdownBlock: Equatable, Hashable {
          */quote: UInt32, 
         /**
          * A list item's first block: `•`, `1.`, `☐`/`☑` for tasks.
-         */marker: String?, runs: [MarkdownRun]) {
+         */marker: String?, runs: [MarkdownRun], 
+        /**
+         * A code block's syntax colours over its text (UTF-16 offsets).
+         */spans: [PullRequestDiffSpan], 
+        /**
+         * A table's rows of cells.
+         */rows: [[[MarkdownRun]]]) {
         self.kind = kind
         self.depth = depth
         self.quote = quote
         self.marker = marker
         self.runs = runs
+        self.spans = spans
+        self.rows = rows
     }
 
     
@@ -8481,7 +8497,9 @@ public struct FfiConverterTypeMarkdownBlock: FfiConverterRustBuffer {
                 depth: FfiConverterUInt32.read(from: &buf), 
                 quote: FfiConverterUInt32.read(from: &buf), 
                 marker: FfiConverterOptionString.read(from: &buf), 
-                runs: FfiConverterSequenceTypeMarkdownRun.read(from: &buf)
+                runs: FfiConverterSequenceTypeMarkdownRun.read(from: &buf), 
+                spans: FfiConverterSequenceTypePullRequestDiffSpan.read(from: &buf), 
+                rows: FfiConverterSequenceSequenceSequenceTypeMarkdownRun.read(from: &buf)
         )
     }
 
@@ -8491,6 +8509,8 @@ public struct FfiConverterTypeMarkdownBlock: FfiConverterRustBuffer {
         FfiConverterUInt32.write(value.quote, into: &buf)
         FfiConverterOptionString.write(value.marker, into: &buf)
         FfiConverterSequenceTypeMarkdownRun.write(value.runs, into: &buf)
+        FfiConverterSequenceTypePullRequestDiffSpan.write(value.spans, into: &buf)
+        FfiConverterSequenceSequenceSequenceTypeMarkdownRun.write(value.rows, into: &buf)
     }
 }
 
@@ -15911,10 +15931,20 @@ public enum MarkdownBlockKind: Equatable, Hashable {
     case heading(level: UInt8
     )
     /**
-     * A fenced or indented block: its runs are the code, one run.
+     * A fenced or indented block: its runs are the code, one run, coloured
+     * by `spans`.
      */
     case code
     case rule
+    /**
+     * `rows` holds the cells, the header row first.
+     */
+    case table
+    /**
+     * An image on its own (markdown or an HTML `<img>`).
+     */
+    case image(url: String, alt: String
+    )
 
 
 
@@ -15945,6 +15975,11 @@ public struct FfiConverterTypeMarkdownBlockKind: FfiConverterRustBuffer {
         
         case 4: return .rule
         
+        case 5: return .table
+        
+        case 6: return .image(url: try FfiConverterString.read(from: &buf), alt: try FfiConverterString.read(from: &buf)
+        )
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -15969,6 +16004,16 @@ public struct FfiConverterTypeMarkdownBlockKind: FfiConverterRustBuffer {
         case .rule:
             writeInt(&buf, Int32(4))
         
+        
+        case .table:
+            writeInt(&buf, Int32(5))
+        
+        
+        case let .image(url,alt):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(url, into: &buf)
+            FfiConverterString.write(alt, into: &buf)
+            
         }
     }
 }
@@ -21718,6 +21763,56 @@ fileprivate struct FfiConverterSequenceTypeVisualShape: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeVisualShape.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceSequenceTypeMarkdownRun: FfiConverterRustBuffer {
+    typealias SwiftType = [[MarkdownRun]]
+
+    public static func write(_ value: [[MarkdownRun]], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterSequenceTypeMarkdownRun.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [[MarkdownRun]] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [[MarkdownRun]]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterSequenceTypeMarkdownRun.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceSequenceSequenceTypeMarkdownRun: FfiConverterRustBuffer {
+    typealias SwiftType = [[[MarkdownRun]]]
+
+    public static func write(_ value: [[[MarkdownRun]]], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterSequenceSequenceTypeMarkdownRun.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [[[MarkdownRun]]] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [[[MarkdownRun]]]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterSequenceSequenceTypeMarkdownRun.read(from: &buf))
         }
         return seq
     }

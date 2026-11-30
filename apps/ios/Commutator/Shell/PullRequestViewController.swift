@@ -709,13 +709,14 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         relativeTimeLabel(atMs: ms, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
     }
 
-    /// Markdown as the core flattens it (`markdownBlocks`): headings, lists with their markers,
-    /// quotes and code blocks as indented paragraphs, inline bold, italic, code, links and
-    /// strikethrough.
-    static func markdown(_ source: String, size: CGFloat) -> NSAttributedString {
+    /// Text blocks of the core's markdown (`markdownBlocks`): headings, list items with their
+    /// markers, quotes as indented paragraphs, inline bold, italic, code, links and
+    /// strikethrough. Code blocks, tables and images are views of their own
+    /// (`PullRequestMarkdownView`).
+    static func markdown(_ blocks: [MarkdownBlock], size: CGFloat) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let indentStep: CGFloat = 18
-        for (i, block) in markdownBlocks(source: source).enumerated() {
+        for (i, block) in blocks.enumerated() {
             if i > 0 { out.append(NSAttributedString(string: "\n")) }
             let start = out.length
             let lead = CGFloat(block.depth) * indentStep + CGFloat(block.quote) * 14
@@ -736,7 +737,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
                 textSize = size - 1.5
             case .rule:
                 color = Palette.hairline
-            case .paragraph:
+            case .paragraph, .table, .image:
                 break
             }
             if let marker = block.marker {
@@ -749,46 +750,33 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             if case .rule = block.kind {
                 out.append(NSAttributedString(string: String(repeating: "─", count: 24), attributes: [.font: Fonts.ui(.sans, size), .foregroundColor: color]))
             }
-            for run in block.runs {
-                let bold = run.bold || face == .sansBold
-                let runFace: FaceRole = run.code ? .mono
-                    : bold && run.italic ? .sansBoldItalic : bold ? .sansBold : run.italic ? .sansItalic : face
-                var attrs: [NSAttributedString.Key: Any] = [
-                    .font: Fonts.ui(runFace, run.code && face != .mono ? textSize - 1.5 : textSize),
-                    .foregroundColor: color,
-                ]
-                if run.code { attrs[.backgroundColor] = Palette.codeBackground }
-                if run.strike { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-                if let link = run.link.flatMap(URL.init(string:)) { attrs[.link] = link }
-                out.append(NSAttributedString(string: run.text, attributes: attrs))
-            }
+            out.append(runs(block.runs, face: face, size: textSize, color: color))
             out.addAttribute(.paragraphStyle, value: para, range: NSRange(location: start, length: out.length - start))
+        }
+        return out
+    }
+
+    /// Inline markdown runs in `face`, code smaller and on a tint.
+    static func runs(_ runs: [MarkdownRun], face: FaceRole, size textSize: CGFloat, color: UIColor) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        for run in runs {
+            let bold = run.bold || face == .sansBold
+            let runFace: FaceRole = run.code ? .mono
+                : bold && run.italic ? .sansBoldItalic : bold ? .sansBold : run.italic ? .sansItalic : face
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: Fonts.ui(runFace, run.code && face != .mono ? textSize - 1.5 : textSize),
+                .foregroundColor: color,
+            ]
+            if run.code { attrs[.backgroundColor] = Palette.codeBackground }
+            if run.strike { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if let link = run.link.flatMap(URL.init(string:)) { attrs[.link] = link }
+            out.append(NSAttributedString(string: run.text, attributes: attrs))
         }
         return out
     }
 }
 
 // MARK: - Cells
-
-/// Selectable, tappable-link text that sizes to its content inside a cell.
-final class PullRequestMarkdownView: UITextView {
-    init() {
-        super.init(frame: .zero, textContainer: nil)
-        isEditable = false
-        isScrollEnabled = false
-        backgroundColor = .clear
-        textContainerInset = .zero
-        textContainer.lineFragmentPadding = 0
-        linkTextAttributes = [.foregroundColor: Palette.accent]
-        setContentCompressionResistancePriority(.required, for: .vertical)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func set(_ markdown: String, size: CGFloat = TypeScale.size(15)) {
-        attributedText = PullRequestViewController.markdown(markdown, size: size)
-    }
-}
 
 private func plainBackground(_ cell: UITableViewCell) {
     cell.backgroundColor = .clear

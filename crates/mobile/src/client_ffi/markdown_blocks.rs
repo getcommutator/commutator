@@ -1,17 +1,24 @@
-//! Markdown for native text views (a pull request's description and
-//! comments): the shared parser's tree flattened into blocks, each one
-//! paragraph with its indent, marker and styled runs. The platforms only
-//! paint it, in their own text views (selectable, links tappable).
+//! Markdown for native views (a pull request's description and comments):
+//! the shared parser's tree flattened into blocks, each a paragraph with its
+//! indent, marker and styled runs, a code block with its syntax colours, a
+//! table's cells or an image. The platforms only paint it.
 
 use commutator_markdown::{Block, InlineRun};
+
+use super::pull_request_detail::PullRequestDiffSpan;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum MarkdownBlockKind {
     Paragraph,
     Heading { level: u8 },
-    /// A fenced or indented block: its runs are the code, one run.
+    /// A fenced or indented block: its runs are the code, one run, coloured
+    /// by `spans`.
     Code,
     Rule,
+    /// `rows` holds the cells, the header row first.
+    Table,
+    /// An image on its own (markdown or an HTML `<img>`).
+    Image { url: String, alt: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -34,11 +41,16 @@ pub struct MarkdownBlock {
     /// A list item's first block: `•`, `1.`, `☐`/`☑` for tasks.
     pub marker: Option<String>,
     pub runs: Vec<MarkdownRun>,
+    /// A code block's syntax colours over its text (UTF-16 offsets).
+    pub spans: Vec<PullRequestDiffSpan>,
+    /// A table's rows of cells.
+    pub rows: Vec<Vec<Vec<MarkdownRun>>>,
 }
 
 /// `source` as blocks, GitHub comment style (a newline inside a paragraph
 /// breaks the line); HTML comments (PR templates' hints) dropped.
-// ponytail: tables read as rows of cells joined by " │ "; images by their alt text.
+// ponytail: HTML is dropped to its text, `<img>` kept as an image; GitHub's
+// sanitizer allows more (details/summary fold), shown here unfolded.
 #[uniffi::export]
 pub fn markdown_blocks(source: String) -> Vec<MarkdownBlock> {
     let mut text = source;
@@ -55,11 +67,43 @@ pub fn markdown_blocks(source: String) -> Vec<MarkdownBlock> {
 }
 
 fn flatten(block: &Block, depth: u32, quote: u32, marker: Option<String>, out: &mut Vec<MarkdownBlock>) {
-    let push = |out: &mut Vec<MarkdownBlock>, kind, runs, marker| out.push(MarkdownBlock { kind, depth, quote, marker, runs });
+    let push = |out: &mut Vec<MarkdownBlock>, kind, runs, marker| {
+        out.push(MarkdownBlock { kind, depth, quote, marker, runs, spans: Vec::new(), rows: Vec::new() })
+    };
     match block {
-        Block::Paragraph { runs } => push(out, MarkdownBlockKind::Paragraph, convert(runs), marker),
-        Block::Heading { level, runs } => push(out, MarkdownBlockKind::Heading { level: *level }, convert(runs), marker),
-        Block::CodeBlock { code, .. } => push(out, MarkdownBlockKind::Code, vec![plain(code.trim_end_matches('\n'), true)], marker),
+        Block::Paragraph { runs } => {
+            // Images stand on their own; the text around them stays paragraphs.
+            let mut marker = marker;
+            let mut text: Vec<MarkdownRun> = Vec::new();
+            for piece in convert(runs) {
+                match piece {
+                    Piece::Run(run) => text.push(run),
+                    Piece::Image { url, alt } => {
+                        if text.iter().any(|r| !r.text.trim().is_empty()) {
+                            push(out, MarkdownBlockKind::Paragraph, std::mem::take(&mut text), marker.take());
+                        }
+                        text.clear();
+                        push(out, MarkdownBlockKind::Image { url, alt }, Vec::new(), marker.take());
+                    }
+                }
+            }
+            if text.iter().any(|r| !r.text.trim().is_empty()) {
+                push(out, MarkdownBlockKind::Paragraph, trim(text), marker);
+            }
+        }
+        Block::Heading { level, runs } => push(out, MarkdownBlockKind::Heading { level: *level }, runs_only(runs), marker),
+        Block::CodeBlock { code, language } => {
+            let code = code.trim_end_matches('\n');
+            out.push(MarkdownBlock {
+                kind: MarkdownBlockKind::Code,
+                depth,
+                quote,
+                marker,
+                runs: vec![plain(code, true)],
+                spans: code_spans(code, language.as_deref()),
+                rows: Vec::new(),
+            });
+        }
         Block::Math { tex } => push(out, MarkdownBlockKind::Code, vec![plain(tex, true)], marker),
         Block::Rule => push(out, MarkdownBlockKind::Rule, Vec::new(), marker),
         Block::BlockQuote { children } => {
@@ -85,45 +129,152 @@ fn flatten(block: &Block, depth: u32, quote: u32, marker: Option<String>, out: &
                 }
             }
         }
-        Block::Table { header, rows, .. } => {
-            for (i, row) in std::iter::once(header).chain(rows).enumerate() {
-                let mut runs = Vec::new();
-                for (c, cell) in row.iter().enumerate() {
-                    if c > 0 {
-                        runs.push(plain(" │ ", false));
-                    }
-                    let mut cell = convert(cell);
-                    if i == 0 {
-                        cell.iter_mut().for_each(|r| r.bold = true);
-                    }
-                    runs.extend(cell);
-                }
-                push(out, MarkdownBlockKind::Paragraph, runs, None);
+        Block::Table { header, rows, .. } => out.push(MarkdownBlock {
+            kind: MarkdownBlockKind::Table,
+            depth,
+            quote,
+            marker,
+            runs: Vec::new(),
+            spans: Vec::new(),
+            rows: std::iter::once(header).chain(rows).map(|row| row.iter().map(|cell| runs_only(cell)).collect()).collect(),
+        }),
+    }
+}
+
+/// A code block's colours by its fence's language, as UTF-16 spans over the whole text.
+fn code_spans(code: &str, language: Option<&str>) -> Vec<PullRequestDiffSpan> {
+    let Ok(doc) = commutator_syntax::highlight(commutator_syntax::HighlightRequest { source: code, path: None, fence_tag: language }) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut base = 0u32;
+    for (line, spans) in code.split('\n').zip(&doc.lines) {
+        let utf16 = |b: usize| line.get(..b).map(|t| base + t.encode_utf16().count() as u32);
+        let mut cursor = 0;
+        for span in spans {
+            if span.range.start < cursor {
+                continue;
+            }
+            if let (Some(start), Some(end)) = (utf16(span.range.start), utf16(span.range.end)) {
+                cursor = span.range.end;
+                out.push(PullRequestDiffSpan { start, end, color: crate::layout::syntax_color(span.kind) });
             }
         }
+        base += line.encode_utf16().count() as u32 + 1;
     }
+    out
+}
+
+/// Runs for a place that takes no image block (a heading, a table cell): images by their alt.
+fn runs_only(runs: &[InlineRun]) -> Vec<MarkdownRun> {
+    trim(convert(runs).into_iter().map(|p| match p {
+        Piece::Run(run) => run,
+        Piece::Image { url, alt } => MarkdownRun { link: Some(url), ..plain(if alt.is_empty() { "image" } else { &alt }, false) },
+    }).collect())
+}
+
+/// Without the blank edges dropped HTML leaves.
+fn trim(mut runs: Vec<MarkdownRun>) -> Vec<MarkdownRun> {
+    if let Some(first) = runs.first_mut() {
+        first.text = first.text.trim_start().to_owned();
+    }
+    if let Some(last) = runs.last_mut() {
+        last.text = last.text.trim_end().to_owned();
+    }
+    runs.retain(|r| !r.text.is_empty());
+    runs
 }
 
 fn plain(text: &str, code: bool) -> MarkdownRun {
     MarkdownRun { text: text.into(), bold: false, italic: false, code, strike: false, link: None }
 }
 
-fn convert(runs: &[InlineRun]) -> Vec<MarkdownRun> {
-    runs.iter()
-        .filter(|r| r.style.task.is_none())
-        .map(|r| MarkdownRun {
-            text: match &r.style.image {
-                Some(image) if !image.alt.is_empty() => image.alt.clone(),
-                Some(_) => "image".into(),
-                None => r.text.clone(),
-            },
+enum Piece {
+    Run(MarkdownRun),
+    Image { url: String, alt: String },
+}
+
+fn convert(runs: &[InlineRun]) -> Vec<Piece> {
+    let mut out = Vec::new();
+    let runs: Vec<&InlineRun> = runs.iter().filter(|r| r.style.task.is_none()).collect();
+    let mut i = 0;
+    while i < runs.len() {
+        let r = runs[i];
+        i += 1;
+        if let Some(image) = &r.style.image {
+            out.push(Piece::Image { url: image.source.clone(), alt: image.alt.clone() });
+            continue;
+        }
+        let run = |text: String| MarkdownRun {
+            text,
             bold: r.style.bold,
             italic: r.style.italic,
             code: r.style.code || r.style.math,
             strike: r.style.strikethrough,
-            link: r.style.link.clone().or_else(|| r.style.image.as_ref().map(|i| i.source.clone())),
-        })
-        .collect()
+            link: r.style.link.clone(),
+        };
+        if r.style.code {
+            out.push(Piece::Run(run(r.text.clone())));
+            continue;
+        }
+        // Raw HTML arrives as text, split where the parser autolinked a URL
+        // inside a tag: glue the tag back first.
+        let mut whole = r.text.clone();
+        while open_tag(&whole) && i < runs.len() && !runs[i].style.code {
+            whole.push_str(&runs[i].text);
+            i += 1;
+        }
+        // Then tags dropped, `<img>` an image, `<br>` a line break.
+        let mut rest = whole.as_str();
+        let mut text = String::new();
+        while let Some(at) = rest.find('<') {
+            let tag_end = rest[at..].find('>').map(|e| at + e);
+            let looks = rest[at + 1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!');
+            let Some(end) = tag_end.filter(|_| looks) else {
+                text.push_str(&rest[..=at]);
+                rest = &rest[at + 1..];
+                continue;
+            };
+            text.push_str(&rest[..at]);
+            let tag = &rest[at + 1..end];
+            let name = tag.trim_start_matches('/').split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("").to_ascii_lowercase();
+            match name.as_str() {
+                "img" => {
+                    if let Some(url) = attr(tag, "src") {
+                        if !text.is_empty() {
+                            out.push(Piece::Run(run(std::mem::take(&mut text))));
+                        }
+                        out.push(Piece::Image { url, alt: attr(tag, "alt").unwrap_or_default() });
+                    }
+                }
+                "br" | "p" | "div" | "details" | "summary" | "tr" | "li" => text.push('\n'),
+                _ => {}
+            }
+            rest = &rest[end + 1..];
+        }
+        text.push_str(rest);
+        if !text.is_empty() {
+            out.push(Piece::Run(run(text)));
+        }
+    }
+    out
+}
+
+/// Whether `text` ends inside a tag (`<img src="` with its `>` still to come).
+fn open_tag(text: &str) -> bool {
+    text.rfind('<').is_some_and(|at| {
+        text[at + 1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!') && !text[at..].contains('>')
+    })
+}
+
+/// An HTML attribute's value, quoted either way.
+fn attr(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let at = lower.find(&format!("{name}="))? + name.len() + 1;
+    let rest = &tag[at..];
+    let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let value = &rest[1..];
+    Some(value[..value.find(quote)?].to_owned())
 }
 
 #[cfg(test)]
@@ -150,5 +301,27 @@ mod tests {
         assert!(blocks[1].runs.iter().any(|r| r.code && r.text == "a.ts"));
         assert!(blocks[2].runs.iter().any(|r| r.bold && r.text == "bold"));
         assert_eq!(blocks[4].runs[0].text, "let a = 1");
+        assert!(blocks[4].spans.iter().any(|s| (s.start, s.end) == (0, 3)), "`let` coloured");
+    }
+
+    #[test]
+    fn tables_and_images_stand_on_their_own() {
+        let blocks = markdown_blocks(
+            "| a | b |\n|---|---|\n| 1 | **2** |\n\nSee ![shot](https://x/s.png) <img width=\"300\" alt='ui' src=\"https://x/u.png\"><br>done\n".into(),
+        );
+        assert_eq!(blocks[0].kind, MarkdownBlockKind::Table);
+        assert_eq!(blocks[0].rows.len(), 2);
+        assert!(blocks[0].rows[1][1][0].bold);
+        let kinds: Vec<_> = blocks[1..].iter().map(|b| b.kind.clone()).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                MarkdownBlockKind::Paragraph,
+                MarkdownBlockKind::Image { url: "https://x/s.png".into(), alt: "shot".into() },
+                MarkdownBlockKind::Image { url: "https://x/u.png".into(), alt: "ui".into() },
+                MarkdownBlockKind::Paragraph,
+            ]
+        );
+        assert_eq!(blocks[4].runs[0].text, "done");
     }
 }

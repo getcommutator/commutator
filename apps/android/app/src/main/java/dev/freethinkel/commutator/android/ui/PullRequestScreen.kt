@@ -1,6 +1,12 @@
 package dev.freethinkel.commutator.android.ui
 
 import android.content.Context
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.border
+import uniffi.commutator_core.MarkdownRun
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.TextUnit
 import uniffi.commutator_core.MarkdownBlockKind
@@ -625,7 +631,8 @@ private fun Stat(additions: ULong, deletions: ULong) {
 
 /**
  * A description or comment as the core flattens its markdown (`markdownBlocks`): headings, lists
- * with their markers, quotes and code blocks, inline bold, italic, code, links and strikethrough.
+ * with their markers, quotes, inline bold, italic, code, links and strikethrough; code blocks in
+ * their syntax colours and tables as grids, both scrolling sideways; images loaded to the width.
  */
 @Composable
 private fun BodyText(markdown: String, style: TextStyle = MaterialTheme.typography.bodyLarge) {
@@ -633,6 +640,21 @@ private fun BodyText(markdown: String, style: TextStyle = MaterialTheme.typograp
     val linkStyle = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary))
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val palette = rememberTranscriptPalette()
+    fun runs(runs: List<MarkdownRun>, bold: Boolean = false) = buildAnnotatedString {
+        for (run in runs) {
+            val span = SpanStyle(
+                fontWeight = if (run.bold || bold) FontWeight.Bold else null,
+                fontStyle = if (run.italic) FontStyle.Italic else null,
+                fontFamily = if (run.code) IoskeleyMono else null,
+                background = if (run.code) codeBg else Color.Unspecified,
+                textDecoration = if (run.strike) TextDecoration.LineThrough else null,
+            )
+            val link = run.link
+            if (link != null) withLink(LinkAnnotation.Url(link, linkStyle)) { withStyle(span) { append(run.text) } }
+            else withStyle(span) { append(run.text) }
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (block in blocks) {
             val kind = block.kind
@@ -651,29 +673,52 @@ private fun BodyText(markdown: String, style: TextStyle = MaterialTheme.typograp
                 block.marker?.let { Text(it, style = style, color = muted, modifier = Modifier.width(18.dp)) }
                 when (kind) {
                     MarkdownBlockKind.Rule -> Box(Modifier.weight(1f).padding(vertical = 8.dp).height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
-                    MarkdownBlockKind.Code -> Text(
-                        block.runs.joinToString("") { it.text },
-                        style = blockStyle,
-                        color = color,
-                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(codeBg).padding(10.dp),
-                    )
-                    else -> Text(
-                        remember(block, linkStyle, codeBg) {
-                            buildAnnotatedString {
-                                for (run in block.runs) {
-                                    val span = SpanStyle(
-                                        fontWeight = if (run.bold) FontWeight.Bold else null,
-                                        fontStyle = if (run.italic) FontStyle.Italic else null,
-                                        fontFamily = if (run.code) IoskeleyMono else null,
-                                        background = if (run.code) codeBg else Color.Unspecified,
-                                        textDecoration = if (run.strike) TextDecoration.LineThrough else null,
-                                    )
-                                    val link = run.link
-                                    if (link != null) withLink(LinkAnnotation.Url(link, linkStyle)) { withStyle(span) { append(run.text) } }
-                                    else withStyle(span) { append(run.text) }
+                    MarkdownBlockKind.Code -> Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(codeBg).horizontalScroll(rememberScrollState())) {
+                        Text(
+                            remember(block, palette) {
+                                val code = block.runs.joinToString("") { it.text }
+                                buildAnnotatedString {
+                                    append(code)
+                                    for (sp in block.spans) {
+                                        val (a, b) = sp.start.toInt() to sp.end.toInt()
+                                        if (a < b && b <= code.length) addStyle(SpanStyle(color = Color(palette[sp.color])), a, b)
+                                    }
+                                }
+                            },
+                            style = blockStyle,
+                            color = color,
+                            softWrap = false,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                    MarkdownBlockKind.Table -> Box(
+                        Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)).horizontalScroll(rememberScrollState()),
+                    ) {
+                        // Columns by their widest cell, in characters (to a cap past which cells wrap).
+                        // ponytail: a character-count estimate, not measured text.
+                        val columns = block.rows.maxOfOrNull { it.size } ?: 0
+                        val widths = (0 until columns).map { c ->
+                            ((block.rows.maxOfOrNull { row -> row.getOrNull(c)?.sumOf { it.text.length } ?: 0 } ?: 0).coerceIn(4, 32) * 8 + 16).dp
+                        }
+                        Column {
+                            block.rows.forEachIndexed { r, row ->
+                                if (r > 0) Box(Modifier.width(widths.fold(0.dp) { a, w -> a + w }).height(0.5.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                                Row(Modifier.height(IntrinsicSize.Min).background(if (r == 0) codeBg else Color.Transparent)) {
+                                    for (c in 0 until columns) {
+                                        if (c > 0) Box(Modifier.fillMaxHeight().width(0.5.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                                        Text(
+                                            runs(row.getOrNull(c) ?: emptyList(), bold = r == 0),
+                                            style = style.copy(fontSize = style.fontSize * 0.92f),
+                                            modifier = Modifier.width(widths[c]).padding(horizontal = 8.dp, vertical = 6.dp),
+                                        )
+                                    }
                                 }
                             }
-                        },
+                        }
+                    }
+                    is MarkdownBlockKind.Image -> RemoteImage(kind.url, kind.alt, Modifier.weight(1f), linkStyle)
+                    else -> Text(
+                        remember(block, linkStyle, codeBg) { runs(block.runs) },
                         style = blockStyle,
                         color = color,
                         modifier = Modifier.weight(1f),
@@ -685,6 +730,43 @@ private fun BodyText(markdown: String, style: TextStyle = MaterialTheme.typograp
 }
 
 private val avatars = LruCache<String, ImageBitmap>(64)
+private val pictures = LruCache<String, ImageBitmap>(16)
+
+/**
+ * A markdown image, loaded once per process to the width (never wider than its pixels); its alt
+ * as a link while it loads or when it can't (a private repository's attachment wants a login).
+ */
+@Composable
+private fun RemoteImage(url: String, alt: String, modifier: Modifier, linkStyle: TextLinkStyles) {
+    val image by produceState(pictures.get(url), url) {
+        if (value != null) return@produceState
+        value = withContext(Dispatchers.IO) {
+            runCatching { URL(url).openStream().use { BitmapFactory.decodeStream(it) }?.asImageBitmap() }.getOrNull()
+        }?.also { pictures.put(url, it) }
+    }
+    val picture = image
+    if (picture == null) {
+        Text(
+            buildAnnotatedString { withLink(LinkAnnotation.Url(url, linkStyle)) { append("🖼 " + alt.ifEmpty { "Image" }) } },
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = modifier,
+        )
+    } else {
+        val natural = with(LocalDensity.current) { picture.width.toDp() }
+        Box(modifier) {
+            Image(
+                picture,
+                alt,
+                Modifier
+                    .widthIn(max = natural)
+                    .fillMaxWidth()
+                    .aspectRatio(picture.width.toFloat() / maxOf(picture.height, 1))
+                    .clip(RoundedCornerShape(8.dp)),
+                contentScale = ContentScale.Fit,
+            )
+        }
+    }
+}
 
 /** A person's picture, fetched once per process; a tinted circle until then. */
 @Composable
