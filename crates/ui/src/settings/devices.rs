@@ -906,6 +906,19 @@ impl Render for DevicesPage {
             .filter(|m| !others.iter().any(|(_, (d, _))| d.id == m.id))
             .enumerate()
             .map(|(n, machine)| {
+                // Open drives that machine's engine in this window; this
+                // machine, listed while the window is on another, brings it home.
+                let home = self.state.read(cx).is_home_device(&machine.id);
+                let target = (!home).then(|| machine.id.clone());
+                let open = widgets::text_action(&theme, widgets::ActionTone::Filled, "Open")
+                    .id(("machine-open", n))
+                    .tab_index(0)
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("Open {} in this window", machine.name))
+                    .focus_visible(|s| s.border_2().border_color(theme.accent))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        AppState::open_machine(this.state.clone(), target.clone(), cx);
+                    }));
                 let presence = if machine.online {
                     div()
                         .text_color(theme.success_muted)
@@ -925,6 +938,7 @@ impl Render for DevicesPage {
                             .child(widgets::row_title(&theme, machine.name.clone()))
                             .child(widgets::meta_line(&theme, vec![presence.into_any_element()])),
                     )
+                    .child(div().flex_none().flex().items_center().child(open))
                     .into_any_element()
             })
             .collect();
@@ -964,7 +978,17 @@ impl Render for DevicesPage {
         let card = div()
             .flex()
             .flex_col()
-            .child(widgets::section_label(&theme, "This device").mt(px(28.0)))
+            .child(
+                widgets::section_label(
+                    &theme,
+                    if self.state.read(cx).machine().is_some() {
+                        "Opened in this window"
+                    } else {
+                        "This device"
+                    },
+                )
+                .mt(px(28.0)),
+            )
             .child(local_block)
             // A local-only workspace lists no other devices, only Add a server.
             .when(show_others, |el| {

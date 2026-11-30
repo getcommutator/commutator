@@ -205,6 +205,9 @@ struct RemoteEngine {
     client: Arc<RpcClient>,
     url: String,
     lifecycle_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Another of the account's machines: the link cache its client rides,
+    /// held as long as the connection.
+    _links: Option<Arc<commutator_rpc::LinkCache>>,
 }
 
 #[async_trait]
@@ -452,6 +455,7 @@ impl EngineHandle {
                             client,
                             url,
                             lifecycle_task: tokio::sync::Mutex::new(Some(lifecycle_task)),
+                            _links: None,
                         }),
                         engine_info,
                         deferred_state: Some(state_rx),
@@ -476,6 +480,35 @@ impl EngineHandle {
         }
     }
 
+    /// The engine on `device_id`, another of the account's machines, over the
+    /// account server's relay (or a direct link once one opens), signed in as
+    /// this machine (`data_dir`'s account): as a phone drives one.
+    pub async fn machine(data_dir: PathBuf, device_id: String) -> anyhow::Result<EngineHandle> {
+        let account = commutator_engine::account::Account::load(&data_dir)
+            .ok_or_else(|| anyhow::anyhow!("sign in to reach the account's other machines"))?;
+        let links = commutator_rpc::LinkCache::new(commutator_rpc::LinkCacheConfig::new(
+            account.server_url.trim_end_matches('/'),
+            Arc::new(commutator_rpc::StaticToken(account.token)),
+        ));
+        let client = links
+            .client(&device_id)
+            .await
+            .map_err(|err| anyhow::anyhow!("couldn't reach that machine: {err}"))?;
+        let engine_info = query_engine_info(&client)
+            .await
+            .map_err(|err| anyhow::anyhow!("that machine's engine didn't answer: {err}"))?;
+        Ok(EngineHandle {
+            inner: Arc::new(RemoteEngine {
+                client,
+                url: format!("device://{device_id}"),
+                lifecycle_task: tokio::sync::Mutex::new(None),
+                _links: Some(links),
+            }),
+            engine_info,
+            deferred_state: None,
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn from_test_client(client: RpcClient) -> Self {
         Self {
@@ -483,6 +516,7 @@ impl EngineHandle {
                 client: Arc::new(client),
                 url: "memory://test".into(),
                 lifecycle_task: tokio::sync::Mutex::new(None),
+                _links: None,
             }),
             engine_info: EngineInfo { build: Default::default(),
                 device_id: "local".into(),
@@ -804,6 +838,10 @@ pub struct AppState {
     watch_tasks: Vec<Task<()>>,
     /// How the current engine was reached, kept to reconnect with.
     boot_config: Option<EngineBootConfig>,
+    /// The other machine this window drives ([`Self::open_machine`]).
+    machine: Option<String>,
+    /// This machine's engine while the window drives another's.
+    home_engine: Option<EngineHandle>,
     /// Watches the engine connection; a separate engine going away (crash,
     /// restart into an update, sign-out elsewhere) reconnects — starting it
     /// again when nothing serves the port.
@@ -928,6 +966,8 @@ impl AppState {
             engine: None,
             watch_tasks: Vec::new(),
             boot_config: None,
+            machine: None,
+            home_engine: None,
             connection_task: None,
             engine_exit_expected: false,
             engine_losses: Vec::new(),
@@ -2730,8 +2770,59 @@ impl AppState {
         })
     }
 
+    /// The other machine this window drives (Settings → Devices → Open), or
+    /// `None` on this one's own engine.
+    pub fn machine(&self) -> Option<&str> {
+        self.machine.as_deref()
+    }
+
+    /// Whether `device_id` is this machine, whose engine is set aside while
+    /// the window drives another's.
+    pub fn is_home_device(&self, device_id: &str) -> bool {
+        self.home_engine
+            .as_ref()
+            .is_some_and(|home| home.engine_info().device_id == device_id)
+    }
+
+    /// Drive another of the account's machines' engine in this window
+    /// (`Some(id)`), or this machine's own again (`None`): the window then
+    /// shows that machine's projects and chats, and new chats run there.
+    /// This machine's engine is kept, so its chats run on and coming back
+    /// is instant.
+    pub fn open_machine(state: Entity<AppState>, device_id: Option<String>, cx: &mut App) {
+        let Some(config) = state.read(cx).boot_config.clone() else {
+            return;
+        };
+        let home = state.update(cx, |s, cx| {
+            if s.machine == device_id {
+                return None;
+            }
+            // This machine's engine, set aside the first time the window
+            // leaves it.
+            if s.machine.is_none() {
+                s.home_engine = s.engine.clone();
+            }
+            s.prepare_runtime_replacement(cx);
+            s.machine = device_id.clone();
+            s.engine_losses.clear();
+            s.reconnect_task = None;
+            Some(device_id.is_none().then(|| s.home_engine.take()).flatten())
+        });
+        match home {
+            None => {}
+            Some(Some(home)) => state.update(cx, |s, cx| s.attach_engine(home, cx)),
+            Some(None) => Self::connect(state, config, cx),
+        }
+    }
+
     fn connect(state: Entity<AppState>, config: EngineBootConfig, cx: &mut App) {
-        let boot = Tokio::spawn(cx, EngineHandle::bootstrap(config));
+        let machine = state.read(cx).machine.clone();
+        let boot = match machine.clone() {
+            Some(device_id) => {
+                Tokio::spawn(cx, EngineHandle::machine(config.data_dir.clone(), device_id))
+            }
+            None => Tokio::spawn(cx, EngineHandle::bootstrap(config)),
+        };
         cx.spawn(async move |cx| {
             let outcome = match boot.await {
                 Ok(Ok(handle)) => Ok(handle),
@@ -2741,14 +2832,30 @@ impl AppState {
             // NB: at the pinned rev `Entity::update(&mut AsyncApp)` returns the
             // closure's value directly (no Result) — AsyncApp implements
             // AppContext like App does.
-            state.update(cx, |s, cx| match outcome {
-                Ok(handle) => s.attach_engine(handle, cx),
+            let back_home = state.update(cx, |s, cx| match outcome {
+                // The window moved to another machine meanwhile.
+                _ if s.machine != machine => false,
+                Ok(handle) => {
+                    s.attach_engine(handle, cx);
+                    false
+                }
+                // Another machine that can't be reached: back to this one's
+                // engine, with why, rather than a dead window.
+                Err(message) if machine.is_some() => {
+                    tracing::warn!(%message, "couldn't open another machine's engine");
+                    crate::toast::error(cx, message);
+                    true
+                }
                 Err(message) => {
                     tracing::error!(%message, "engine bootstrap failed");
                     s.connection = ConnectionStatus::Failed(message);
                     cx.notify();
+                    false
                 }
             });
+            if back_home {
+                cx.update(|cx| Self::open_machine(state, None, cx));
+            }
         })
         .detach();
     }
