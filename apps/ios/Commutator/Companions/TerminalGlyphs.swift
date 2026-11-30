@@ -1,7 +1,7 @@
 import UIKit
 
-/// Box drawing (U+2500–257F), block elements (U+2580–259F) and the `⏺`
-/// bullet, drawn instead of shaped so they meet exactly across the cell grid
+/// Box drawing (U+2500–257F), block elements (U+2580–259F), Powerline's
+/// separators (U+E0B0–E0B4, E0B6) and the `⏺` bullet, drawn instead of shaped so they meet exactly across the cell grid
 /// whatever the mono face provides. Fallback-font glyphs neither fill the
 /// roomy line height nor share the cell width: borders broke between rows and Claude Code's block-art mascot
 /// fell apart. Painted from the cell's own rect, snapped to device pixels,
@@ -9,6 +9,7 @@ import UIKit
 enum TerminalGlyphs {
     static func draws(_ scalar: Unicode.Scalar) -> Bool {
         (0x2500...0x259F).contains(scalar.value) || scalar.value == 0x23FA
+            || (0xE0B0...0xE0B4).contains(scalar.value) || scalar.value == 0xE0B6
     }
 
     /// `cell` in UIKit coordinates (y down); `baseline` and `xHeight` place
@@ -24,10 +25,39 @@ enum TerminalGlyphs {
         if v == 0x23FA {
             let d = snap(min(rect.width * 0.62, xHeight * 1.15))
             ctx.fillEllipse(in: CGRect(x: rect.midX - d / 2, y: baseline - xHeight / 2 - d / 2, width: d, height: d))
+        } else if v >= 0xE000 {
+            powerline(v, rect, ctx, scale)
         } else if v >= 0x2580 {
             block(v, rect, ctx, snap)
         } else {
             box(v, rect, ctx, snap, scale)
+        }
+    }
+
+    // MARK: Powerline
+
+    /// Solid and thin arrows and half circles, cell-high so a prompt's
+    /// segments butt against their neighbours and the next row.
+    private static func powerline(_ v: UInt32, _ r: CGRect, _ ctx: CGContext, _ scale: CGFloat) {
+        let path = CGMutablePath()
+        switch v {
+        case 0xE0B0, 0xE0B1:
+            path.addLines(between: [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.midY), CGPoint(x: r.minX, y: r.maxY)])
+        case 0xE0B2, 0xE0B3:
+            path.addLines(between: [CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.minX, y: r.midY), CGPoint(x: r.maxX, y: r.maxY)])
+        case 0xE0B4:
+            ctx.clip(to: r)
+            path.addEllipse(in: CGRect(x: r.minX - r.width, y: r.minY, width: r.width * 2, height: r.height))
+        default: // 0xE0B6
+            ctx.clip(to: r)
+            path.addEllipse(in: CGRect(x: r.minX, y: r.minY, width: r.width * 2, height: r.height))
+        }
+        ctx.addPath(path)
+        if v == 0xE0B1 || v == 0xE0B3 {
+            ctx.setLineWidth(max(1 / scale, r.width * 0.1))
+            ctx.strokePath()
+        } else {
+            ctx.fillPath()
         }
     }
 

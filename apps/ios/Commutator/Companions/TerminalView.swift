@@ -525,9 +525,9 @@ struct TerminalMetrics {
 
     init(size: CGFloat) {
         self.size = size
-        regular = Fonts.ctFont(.mono, size: Float(size))
-        bold = Fonts.ctFont(.monoSemibold, size: Float(size))
-        italic = Fonts.ctFont(.monoItalic, size: Float(size))
+        regular = Self.withNerdIcons(Fonts.ctFont(.mono, size: Float(size)))
+        bold = Self.withNerdIcons(Fonts.ctFont(.monoSemibold, size: Float(size)))
+        italic = Self.withNerdIcons(Fonts.ctFont(.monoItalic, size: Float(size)))
         var glyph = CGGlyph()
         var ch: UniChar = 0x4D // "M"
         CTFontGetGlyphsForCharacters(regular, &ch, &glyph, 1)
@@ -541,6 +541,26 @@ struct TerminalMetrics {
         let natural = CTFontGetAscent(regular) + CTFontGetDescent(regular)
         lineHeight = ((natural * 1.22) * scale).rounded() / scale
         ascent = CTFontGetAscent(regular) + (lineHeight - natural) / 2
+    }
+
+    /// Nerd Font icons (file types, git, Powerline, the prompt themes' glyphs
+    /// in the Private Use Area) come from the bundled Symbols Nerd Font Mono,
+    /// the first fallback after the mono face. A phone has no Nerd Font
+    /// installed, unlike the desktop, which finds the user's.
+    private static let nerdCascade: [CTFontDescriptor] = {
+        guard let url = Bundle.main.url(forResource: "SymbolsNerdFontMono-Regular", withExtension: "ttf"),
+              let provider = CGDataProvider(url: url as CFURL),
+              let font = CGFont(provider),
+              let name = font.postScriptName
+        else { return [] }
+        CTFontManagerRegisterGraphicsFont(font, nil)
+        return [CTFontDescriptorCreateWithNameAndSize(name, 0)]
+    }()
+
+    private static func withNerdIcons(_ font: CTFont) -> CTFont {
+        guard !nerdCascade.isEmpty else { return font }
+        let cascade = CTFontDescriptorCreateWithAttributes([kCTFontCascadeListAttribute: nerdCascade] as CFDictionary)
+        return CTFontCreateCopyWithAttributes(font, 0, nil, cascade)
     }
 }
 
