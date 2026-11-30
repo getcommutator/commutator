@@ -715,29 +715,33 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     /// (`PullRequestMarkdownView`).
     static func markdown(_ blocks: [MarkdownBlock], size: CGFloat) -> NSAttributedString {
         let out = NSMutableAttributedString()
+        let t = ChatType.scale, k = ChatType.k(size)
         // The chat's list column: room for "10.", the marker right-aligned 8pt short of the text.
-        let indentStep: CGFloat = 22
+        let indentStep: CGFloat = 22 * k
         for (i, block) in blocks.enumerated() {
             if i > 0 { out.append(NSAttributedString(string: "\n")) }
             let start = out.length
-            let lead = CGFloat(block.depth) * indentStep + CGFloat(block.quote) * 14
+            let lead = CGFloat(block.depth) * indentStep + CGFloat(block.quote) * CGFloat(t.quoteIndent) * k
             let para = NSMutableParagraphStyle()
-            // The chat's gaps: 5pt between a list's items, 10 between paragraphs.
+            // The chat's gaps: between a list's items, and between paragraphs.
             let next = i + 1 < blocks.count ? blocks[i + 1] : nil
-            para.paragraphSpacing = block.depth > 0 && (next?.depth ?? 0) > 0 ? 5 : size * 0.65
+            para.paragraphSpacing = CGFloat(block.depth > 0 && (next?.depth ?? 0) > 0 ? t.itemGap : t.paraGap) * k
             para.firstLineHeadIndent = lead
             para.headIndent = lead
             var color = block.quote > 0 ? Palette.secondary : Palette.text
             var textSize = size
+            var line = CGFloat(t.bodyLine) * k
             var face: FaceRole = .sans
             switch block.kind {
             case let .heading(level):
-                textSize = size * ([1.45, 1.3, 1.15, 1.05][min(Int(level), 4) - 1])
-                face = .sansBold
-                para.paragraphSpacingBefore = size * 0.6
+                let l = min(max(Int(level), 1), t.headings.count) - 1
+                textSize = CGFloat(t.headings[l]) * k
+                line = CGFloat(t.headingLines[l]) * k
+                face = .sansSemibold
             case .code:
                 face = .mono
-                textSize = size - 1.5
+                textSize = CGFloat(t.code) * k
+                line = CGFloat(t.codeLine) * k
             case .rule:
                 color = Palette.hairline
             case .paragraph, .table, .image:
@@ -766,7 +770,12 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
                 out.append(NSAttributedString(string: String(repeating: "─", count: 24), attributes: [.font: Fonts.ui(.sans, size), .foregroundColor: color]))
             }
             out.append(runs(block.runs, face: face, size: textSize, color: color))
-            out.addAttribute(.paragraphStyle, value: para, range: NSRange(location: start, length: out.length - start))
+            // The chat's line height, the text centred in it.
+            para.minimumLineHeight = line
+            para.maximumLineHeight = line
+            let range = NSRange(location: start, length: out.length - start)
+            out.addAttribute(.paragraphStyle, value: para, range: range)
+            out.addAttribute(.baselineOffset, value: (line - Fonts.ui(face, textSize).lineHeight) / 4, range: range)
         }
         return out
     }
@@ -775,11 +784,14 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     static func runs(_ runs: [MarkdownRun], face: FaceRole, size textSize: CGFloat, color: UIColor) -> NSAttributedString {
         let out = NSMutableAttributedString()
         for run in runs {
-            let bold = run.bold || face == .sansBold
+            let strong = face == .sansSemibold
             let runFace: FaceRole = run.code ? .mono
-                : bold && run.italic ? .sansBoldItalic : bold ? .sansBold : run.italic ? .sansItalic : face
+                : run.bold && run.italic ? .sansBoldItalic : run.bold ? .sansBold
+                : run.italic ? (strong ? .sansSemiboldItalic : .sansItalic) : face
+            // Inline code at the chat's size relative to the text around it.
+            let codeSize = textSize * CGFloat(ChatType.scale.inlineCode / ChatType.scale.body)
             var attrs: [NSAttributedString.Key: Any] = [
-                .font: Fonts.ui(runFace, run.code && face != .mono ? textSize - 1.5 : textSize),
+                .font: Fonts.ui(runFace, run.code && face != .mono ? codeSize : textSize),
                 .foregroundColor: color,
             ]
             // Inline code as the chat paints it: the theme's inline-code ink on its tint.
@@ -1053,7 +1065,7 @@ final class PullRequestEventCell: UITableViewCell {
             who.numberOfLines = 0
             who.attributedText = Self.head(reply.author.login, "replied", reply.atMs)
             let text = PullRequestMarkdownView()
-            text.set(reply.body, size: TypeScale.size(14.5))
+            text.set(reply.body)
             let column = UIStackView(arrangedSubviews: [who, text])
             column.axis = .vertical
             column.spacing = 4

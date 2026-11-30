@@ -8612,6 +8612,118 @@ public func FfiConverterTypeMarkdownRun_lower(_ value: MarkdownRun) -> RustBuffe
 }
 
 
+/**
+ * The chat's markdown rhythm (points at text scale 1), so native markdown
+ * reads as the transcript does.
+ */
+public struct MarkdownTypeScale: Equatable, Hashable {
+    public var body: Float
+    public var bodyLine: Float
+    /**
+     * Heading sizes and line heights, levels 1–4 (deeper ones as 4); semibold.
+     */
+    public var headings: [Float]
+    public var headingLines: [Float]
+    public var code: Float
+    public var codeLine: Float
+    public var inlineCode: Float
+    public var paraGap: Float
+    public var itemGap: Float
+    public var quoteIndent: Float
+    public var codePadX: Float
+    public var codeRadius: Float
+    public var cellPadX: Float
+    public var cellPadY: Float
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(body: Float, bodyLine: Float, 
+        /**
+         * Heading sizes and line heights, levels 1–4 (deeper ones as 4); semibold.
+         */headings: [Float], headingLines: [Float], code: Float, codeLine: Float, inlineCode: Float, paraGap: Float, itemGap: Float, quoteIndent: Float, codePadX: Float, codeRadius: Float, cellPadX: Float, cellPadY: Float) {
+        self.body = body
+        self.bodyLine = bodyLine
+        self.headings = headings
+        self.headingLines = headingLines
+        self.code = code
+        self.codeLine = codeLine
+        self.inlineCode = inlineCode
+        self.paraGap = paraGap
+        self.itemGap = itemGap
+        self.quoteIndent = quoteIndent
+        self.codePadX = codePadX
+        self.codeRadius = codeRadius
+        self.cellPadX = cellPadX
+        self.cellPadY = cellPadY
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MarkdownTypeScale: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMarkdownTypeScale: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MarkdownTypeScale {
+        return
+            try MarkdownTypeScale(
+                body: FfiConverterFloat.read(from: &buf), 
+                bodyLine: FfiConverterFloat.read(from: &buf), 
+                headings: FfiConverterSequenceFloat.read(from: &buf), 
+                headingLines: FfiConverterSequenceFloat.read(from: &buf), 
+                code: FfiConverterFloat.read(from: &buf), 
+                codeLine: FfiConverterFloat.read(from: &buf), 
+                inlineCode: FfiConverterFloat.read(from: &buf), 
+                paraGap: FfiConverterFloat.read(from: &buf), 
+                itemGap: FfiConverterFloat.read(from: &buf), 
+                quoteIndent: FfiConverterFloat.read(from: &buf), 
+                codePadX: FfiConverterFloat.read(from: &buf), 
+                codeRadius: FfiConverterFloat.read(from: &buf), 
+                cellPadX: FfiConverterFloat.read(from: &buf), 
+                cellPadY: FfiConverterFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MarkdownTypeScale, into buf: inout [UInt8]) {
+        FfiConverterFloat.write(value.body, into: &buf)
+        FfiConverterFloat.write(value.bodyLine, into: &buf)
+        FfiConverterSequenceFloat.write(value.headings, into: &buf)
+        FfiConverterSequenceFloat.write(value.headingLines, into: &buf)
+        FfiConverterFloat.write(value.code, into: &buf)
+        FfiConverterFloat.write(value.codeLine, into: &buf)
+        FfiConverterFloat.write(value.inlineCode, into: &buf)
+        FfiConverterFloat.write(value.paraGap, into: &buf)
+        FfiConverterFloat.write(value.itemGap, into: &buf)
+        FfiConverterFloat.write(value.quoteIndent, into: &buf)
+        FfiConverterFloat.write(value.codePadX, into: &buf)
+        FfiConverterFloat.write(value.codeRadius, into: &buf)
+        FfiConverterFloat.write(value.cellPadX, into: &buf)
+        FfiConverterFloat.write(value.cellPadY, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMarkdownTypeScale_lift(_ buf: RustBuffer) throws -> MarkdownTypeScale {
+    return try FfiConverterTypeMarkdownTypeScale.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMarkdownTypeScale_lower(_ value: MarkdownTypeScale) -> RustBuffer {
+    return FfiConverterTypeMarkdownTypeScale.lower(value)
+}
+
+
 public struct MaterialColors: Equatable, Hashable {
     public var primary: UInt32
     public var onPrimary: UInt32
@@ -22142,6 +22254,13 @@ public func markdownBlocks(source: String) -> [MarkdownBlock]  {
     )
 })
 }
+public func markdownTypeScale() -> MarkdownTypeScale  {
+    return try!  FfiConverterTypeMarkdownTypeScale_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_commutator_mobile_fn_func_markdown_type_scale(uniffiCallStatus
+    )
+})
+}
 /**
  * [`AgentLoginRules`] for `harness` (`claude-code`, `codex`, …).
  */
@@ -22360,6 +22479,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_func_markdown_blocks() != 54503) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_func_markdown_type_scale() != 31844) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_func_agent_login_rules() != 46870) {

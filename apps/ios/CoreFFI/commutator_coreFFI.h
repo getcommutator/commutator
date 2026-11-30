@@ -1468,6 +1468,12 @@ uint64_t uniffi_commutator_mobile_fn_func_server_sign_out(RustBuffer server_url,
 RustBuffer uniffi_commutator_mobile_fn_func_markdown_blocks(RustBuffer source, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_MARKDOWN_TYPE_SCALE
+#define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_MARKDOWN_TYPE_SCALE
+RustBuffer uniffi_commutator_mobile_fn_func_markdown_type_scale(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_AGENT_LOGIN_RULES
 #define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_AGENT_LOGIN_RULES
 RustBuffer uniffi_commutator_mobile_fn_func_agent_login_rules(RustBuffer harness, RustCallStatus *_Nonnull out_status
@@ -1897,6 +1903,12 @@ uint16_t uniffi_commutator_mobile_checksum_func_server_sign_out(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_MARKDOWN_BLOCKS
 #define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_MARKDOWN_BLOCKS
 uint16_t uniffi_commutator_mobile_checksum_func_markdown_blocks(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_MARKDOWN_TYPE_SCALE
+#define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_MARKDOWN_TYPE_SCALE
+uint16_t uniffi_commutator_mobile_checksum_func_markdown_type_scale(void
     
 );
 #endif

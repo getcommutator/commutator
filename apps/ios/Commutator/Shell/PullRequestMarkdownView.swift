@@ -1,5 +1,15 @@
 import UIKit
 
+/// The chat's markdown rhythm (`markdownTypeScale`) at the chat's text scale, so a pull
+/// request's markdown reads as the transcript does.
+enum ChatType {
+    static let scale = markdownTypeScale()
+    /// The transcript's own scale (TranscriptListView's), unclamped.
+    static var body: CGFloat { CGFloat(scale.body) * UIFontMetrics(forTextStyle: .body).scaledValue(for: 17) / 17 }
+    /// Points per chat point for text of `size`.
+    static func k(_ size: CGFloat) -> CGFloat { size / CGFloat(scale.body) }
+}
+
 /// A description or comment as the core flattens its markdown (`markdownBlocks`), stacked: runs
 /// of text blocks in one selectable text view (links tappable), code blocks in their syntax
 /// colours scrolling sideways, tables as grids scrolling sideways, images loaded to the width.
@@ -7,13 +17,13 @@ final class PullRequestMarkdownView: UIStackView {
     init() {
         super.init(frame: .zero)
         axis = .vertical
-        spacing = 8
+        spacing = CGFloat(ChatType.scale.paraGap)
         setContentCompressionResistancePriority(.required, for: .vertical)
     }
 
     required init(coder: NSCoder) { fatalError() }
 
-    func set(_ markdown: String, size: CGFloat = TypeScale.size(15)) {
+    func set(_ markdown: String, size: CGFloat = ChatType.body) {
         arrangedSubviews.forEach { $0.removeFromSuperview() }
         var text: [MarkdownBlock] = []
         func flushText() {
@@ -34,7 +44,8 @@ final class PullRequestMarkdownView: UIStackView {
             case let .image(url, alt): piece = MarkdownImageView(url: url, alt: alt, size: size)
             }
             flushText()
-            addArrangedSubview(indented(piece, by: CGFloat(block.depth) * 22 + CGFloat(block.quote) * 14))
+            let k = ChatType.k(size)
+            addArrangedSubview(indented(piece, by: (CGFloat(block.depth) * 22 + CGFloat(block.quote) * CGFloat(ChatType.scale.quoteIndent)) * k))
         }
         flushText()
     }
@@ -74,41 +85,49 @@ private final class MarkdownTextView: UITextView {
 private class SidewaysBox: UIScrollView {
     let content: UIView
 
-    init(_ content: UIView, inset: CGFloat) {
+    init(_ content: UIView, insetX: CGFloat, insetY: CGFloat, radius: CGFloat) {
         self.content = content
         super.init(frame: .zero)
         showsHorizontalScrollIndicator = false
         alwaysBounceHorizontal = false
-        layer.cornerRadius = 10
+        layer.cornerRadius = radius
         layer.cornerCurve = .continuous
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(content)
         NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: contentLayoutGuide.leadingAnchor, constant: inset),
-            content.trailingAnchor.constraint(equalTo: contentLayoutGuide.trailingAnchor, constant: -inset),
-            content.topAnchor.constraint(equalTo: contentLayoutGuide.topAnchor, constant: inset),
-            content.bottomAnchor.constraint(equalTo: contentLayoutGuide.bottomAnchor, constant: -inset),
-            frameLayoutGuide.heightAnchor.constraint(equalTo: content.heightAnchor, constant: inset * 2),
+            content.leadingAnchor.constraint(equalTo: contentLayoutGuide.leadingAnchor, constant: insetX),
+            content.trailingAnchor.constraint(equalTo: contentLayoutGuide.trailingAnchor, constant: -insetX),
+            content.topAnchor.constraint(equalTo: contentLayoutGuide.topAnchor, constant: insetY),
+            content.bottomAnchor.constraint(equalTo: contentLayoutGuide.bottomAnchor, constant: -insetY),
+            frameLayoutGuide.heightAnchor.constraint(equalTo: content.heightAnchor, constant: insetY * 2),
             // Narrow content fills the box instead of floating left.
-            content.widthAnchor.constraint(greaterThanOrEqualTo: frameLayoutGuide.widthAnchor, constant: -inset * 2),
+            content.widthAnchor.constraint(greaterThanOrEqualTo: frameLayoutGuide.widthAnchor, constant: -insetX * 2),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 }
 
-/// A code block in its syntax colours, unwrapped.
+/// A code block in its syntax colours, unwrapped, at the chat's code size and padding.
 private final class MarkdownCodeView: SidewaysBox {
     init(_ block: MarkdownBlock, size: CGFloat) {
+        let t = ChatType.scale, k = ChatType.k(size)
         let label = UILabel()
         label.numberOfLines = 0
         let code = block.runs.map(\.text).joined()
-        let text = NSMutableAttributedString(string: code, attributes: [.font: Fonts.ui(.mono, size - 2), .foregroundColor: Palette.text])
+        let font = Fonts.ui(.mono, CGFloat(t.code) * k)
+        let para = NSMutableParagraphStyle()
+        para.minimumLineHeight = CGFloat(t.codeLine) * k
+        para.maximumLineHeight = CGFloat(t.codeLine) * k
+        let text = NSMutableAttributedString(string: code, attributes: [
+            .font: font, .foregroundColor: Palette.text, .paragraphStyle: para,
+            .baselineOffset: (CGFloat(t.codeLine) * k - font.lineHeight) / 4,
+        ])
         for span in block.spans where span.end <= text.length && span.start < span.end {
             text.addAttribute(.foregroundColor, value: Palette.color(span.color), range: NSRange(location: Int(span.start), length: Int(span.end - span.start)))
         }
         label.attributedText = text
-        super.init(label, inset: 10)
+        super.init(label, insetX: CGFloat(t.codePadX) * k, insetY: 12 * k, radius: CGFloat(t.codeRadius))
         backgroundColor = Palette.codeBackground
     }
 
@@ -119,13 +138,14 @@ private final class MarkdownCodeView: SidewaysBox {
 /// header on the chip tone; hairlines are the gaps between cells.
 private final class MarkdownTableView: SidewaysBox {
     init(_ rows: [[[MarkdownRun]]], size: CGFloat) {
+        let t = ChatType.scale, k = ChatType.k(size)
         let columns = rows.map(\.count).max() ?? 0
         let texts = rows.enumerated().map { r, row in
             (0..<columns).map { c in
-                PullRequestViewController.runs(c < row.count ? row[c] : [], face: r == 0 ? .sansBold : .sans, size: size - 1, color: Palette.text)
+                PullRequestViewController.runs(c < row.count ? row[c] : [], face: r == 0 ? .sansSemibold : .sans, size: size, color: Palette.text)
             }
         }
-        let pad: CGFloat = 8
+        let pad = CGFloat(t.cellPadX) * k, padY = CGFloat(t.cellPadY) * k
         let widths = (0..<columns).map { c in
             min(240, max(36, texts.map { ceil($0[c].size().width) }.max() ?? 0)) + pad * 2
         }
@@ -149,8 +169,8 @@ private final class MarkdownTableView: SidewaysBox {
                     cell.widthAnchor.constraint(equalToConstant: widths[c]),
                     label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: pad),
                     label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -pad),
-                    label.topAnchor.constraint(equalTo: cell.topAnchor, constant: 6),
-                    label.bottomAnchor.constraint(lessThanOrEqualTo: cell.bottomAnchor, constant: -6),
+                    label.topAnchor.constraint(equalTo: cell.topAnchor, constant: padY),
+                    label.bottomAnchor.constraint(lessThanOrEqualTo: cell.bottomAnchor, constant: -padY),
                 ])
                 line.addArrangedSubview(cell)
             }
@@ -167,10 +187,10 @@ private final class MarkdownTableView: SidewaysBox {
             grid.trailingAnchor.constraint(lessThanOrEqualTo: holder.trailingAnchor),
             holder.widthAnchor.constraint(equalTo: grid.widthAnchor).withPriority(.defaultLow),
         ])
-        super.init(holder, inset: 0)
+        super.init(holder, insetX: 0, insetY: 0, radius: CGFloat(t.codeRadius))
         layer.borderWidth = 0.5
         layer.borderColor = Palette.hairline.cgColor
-        holder.layer.cornerRadius = 10
+        holder.layer.cornerRadius = CGFloat(t.codeRadius)
         holder.clipsToBounds = true
     }
 

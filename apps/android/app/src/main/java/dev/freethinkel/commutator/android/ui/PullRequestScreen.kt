@@ -1,6 +1,8 @@
 package dev.freethinkel.commutator.android.ui
 
 import android.content.Context
+import androidx.compose.ui.unit.em
+import uniffi.commutator_core.markdownTypeScale
 import uniffi.commutator_core.ColorRole
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.widthIn
@@ -636,8 +638,11 @@ private fun Stat(additions: ULong, deletions: ULong) {
  * their syntax colours and tables as grids, both scrolling sideways; images loaded to the width.
  */
 @Composable
-private fun BodyText(markdown: String, style: TextStyle = MaterialTheme.typography.bodyLarge) {
+private fun BodyText(markdown: String) {
     val blocks = remember(markdown) { markdownBlocks(markdown) }
+    // The chat's markdown rhythm (sp follows the font scale, as the transcript's text does).
+    val t = remember { markdownTypeScale() }
+    val style = MaterialTheme.typography.bodyLarge.copy(fontSize = t.body.sp, lineHeight = t.bodyLine.sp)
     val linkStyle = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary))
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -645,9 +650,11 @@ private fun BodyText(markdown: String, style: TextStyle = MaterialTheme.typograp
     fun runs(runs: List<MarkdownRun>, bold: Boolean = false) = buildAnnotatedString {
         for (run in runs) {
             val span = SpanStyle(
-                fontWeight = if (run.bold || bold) FontWeight.Bold else null,
+                fontWeight = if (run.bold) FontWeight.Bold else if (bold) FontWeight.SemiBold else null,
                 fontStyle = if (run.italic) FontStyle.Italic else null,
                 fontFamily = if (run.code) IoskeleyMono else null,
+                // Inline code at the chat's size relative to the text around it.
+                fontSize = if (run.code) (t.inlineCode / t.body).em else TextUnit.Unspecified,
                 // Inline code as the chat paints it: the theme's inline-code ink on its tint.
                 color = if (run.code) Color(palette[ColorRole.INLINE_CODE_TEXT]) else Color.Unspecified,
                 background = if (run.code) Color(palette[ColorRole.INLINE_CODE_BACKGROUND]) else Color.Unspecified,
@@ -660,21 +667,20 @@ private fun BodyText(markdown: String, style: TextStyle = MaterialTheme.typograp
     }
     Column {
         blocks.forEachIndexed { i, block ->
-            // The chat's gaps: 5dp between a list's items, 10 between paragraphs.
-            if (i > 0) Spacer(Modifier.height(if (block.depth > 0u && blocks[i - 1].depth > 0u) 5.dp else 10.dp))
+            // The chat's gaps: between a list's items, and between paragraphs.
+            if (i > 0) Spacer(Modifier.height((if (block.depth > 0u && blocks[i - 1].depth > 0u) t.itemGap else t.paraGap).dp))
             val kind = block.kind
-            val lead = (maxOf(block.depth.toInt() - 1, 0) * 22 + block.quote.toInt() * 14).dp
+            val lead = (maxOf(block.depth.toInt() - 1, 0) * 22 + block.quote.toInt() * t.quoteIndent).dp
             val blockStyle = when (kind) {
-                is MarkdownBlockKind.Heading -> style.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontSize = style.fontSize * listOf(1.45f, 1.3f, 1.15f, 1.05f)[minOf(kind.level.toInt(), 4) - 1],
-                    lineHeight = TextUnit.Unspecified,
-                )
-                MarkdownBlockKind.Code -> style.copy(fontFamily = IoskeleyMono, fontSize = style.fontSize * 0.88f)
+                is MarkdownBlockKind.Heading -> {
+                    val l = (kind.level.toInt().coerceIn(1, t.headings.size)) - 1
+                    style.copy(fontWeight = FontWeight.SemiBold, fontSize = t.headings[l].sp, lineHeight = t.headingLines[l].sp)
+                }
+                MarkdownBlockKind.Code -> style.copy(fontFamily = IoskeleyMono, fontSize = t.code.sp, lineHeight = t.codeLine.sp)
                 else -> style
             }
             val color = if (block.quote > 0u) muted else MaterialTheme.colorScheme.onSurface
-            Row(Modifier.padding(start = lead, top = if (kind is MarkdownBlockKind.Heading) 6.dp else 0.dp)) {
+            Row(Modifier.padding(start = lead)) {
                 // The chat's list column: the marker right-aligned 8dp short of the text, so
                 // "9." and "10." line up; a task's box instead.
                 val task = block.task
@@ -693,7 +699,7 @@ private fun BodyText(markdown: String, style: TextStyle = MaterialTheme.typograp
                 }
                 when (kind) {
                     MarkdownBlockKind.Rule -> Box(Modifier.weight(1f).padding(vertical = 8.dp).height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
-                    MarkdownBlockKind.Code -> Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(codeBg).horizontalScroll(rememberScrollState())) {
+                    MarkdownBlockKind.Code -> Box(Modifier.weight(1f).clip(RoundedCornerShape(t.codeRadius.dp)).background(codeBg).horizontalScroll(rememberScrollState())) {
                         Text(
                             remember(block, palette) {
                                 val code = block.runs.joinToString("") { it.text }
@@ -708,17 +714,17 @@ private fun BodyText(markdown: String, style: TextStyle = MaterialTheme.typograp
                             style = blockStyle,
                             color = color,
                             softWrap = false,
-                            modifier = Modifier.padding(10.dp),
+                            modifier = Modifier.padding(horizontal = t.codePadX.dp, vertical = 12.dp),
                         )
                     }
                     MarkdownBlockKind.Table -> Box(
-                        Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)).horizontalScroll(rememberScrollState()),
+                        Modifier.weight(1f).clip(RoundedCornerShape(t.codeRadius.dp)).border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(t.codeRadius.dp)).horizontalScroll(rememberScrollState()),
                     ) {
                         // Columns by their widest cell, in characters (to a cap past which cells wrap).
                         // ponytail: a character-count estimate, not measured text.
                         val columns = block.rows.maxOfOrNull { it.size } ?: 0
                         val widths = (0 until columns).map { c ->
-                            ((block.rows.maxOfOrNull { row -> row.getOrNull(c)?.sumOf { it.text.length } ?: 0 } ?: 0).coerceIn(4, 32) * 8 + 16).dp
+                            ((block.rows.maxOfOrNull { row -> row.getOrNull(c)?.sumOf { it.text.length } ?: 0 } ?: 0).coerceIn(4, 32) * 9 + 2 * t.cellPadX.toInt()).dp
                         }
                         Column {
                             block.rows.forEachIndexed { r, row ->
@@ -728,8 +734,8 @@ private fun BodyText(markdown: String, style: TextStyle = MaterialTheme.typograp
                                         if (c > 0) Box(Modifier.fillMaxHeight().width(0.5.dp).background(MaterialTheme.colorScheme.outlineVariant))
                                         Text(
                                             runs(row.getOrNull(c) ?: emptyList(), bold = r == 0),
-                                            style = style.copy(fontSize = style.fontSize * 0.92f),
-                                            modifier = Modifier.width(widths[c]).padding(horizontal = 8.dp, vertical = 6.dp),
+                                            style = style,
+                                            modifier = Modifier.width(widths[c]).padding(horizontal = t.cellPadX.dp, vertical = t.cellPadY.dp),
                                         )
                                     }
                                 }
@@ -867,7 +873,7 @@ private fun Event(e: PullRequestEvent) {
                     }
                     if (e.body.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
-                        BodyText(e.body, MaterialTheme.typography.bodyMedium)
+                        BodyText(e.body)
                     }
                     for (reply in e.replies) {
                         Column(Modifier.padding(start = 12.dp, top = 10.dp)) {
@@ -878,7 +884,7 @@ private fun Event(e: PullRequestEvent) {
                                 Text(relativeTimeLabel(reply.atMs, now), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
                             }
                             Spacer(Modifier.height(4.dp))
-                            BodyText(reply.body, MaterialTheme.typography.bodyMedium)
+                            BodyText(reply.body)
                         }
                     }
                 }

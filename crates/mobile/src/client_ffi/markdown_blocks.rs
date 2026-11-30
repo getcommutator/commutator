@@ -50,6 +50,49 @@ pub struct MarkdownBlock {
     pub rows: Vec<Vec<Vec<MarkdownRun>>>,
 }
 
+/// The chat's markdown rhythm (points at text scale 1), so native markdown
+/// reads as the transcript does.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct MarkdownTypeScale {
+    pub body: f32,
+    pub body_line: f32,
+    /// Heading sizes and line heights, levels 1–4 (deeper ones as 4); semibold.
+    pub headings: Vec<f32>,
+    pub heading_lines: Vec<f32>,
+    pub code: f32,
+    pub code_line: f32,
+    pub inline_code: f32,
+    pub para_gap: f32,
+    pub item_gap: f32,
+    pub quote_indent: f32,
+    pub code_pad_x: f32,
+    pub code_radius: f32,
+    pub cell_pad_x: f32,
+    pub cell_pad_y: f32,
+}
+
+#[uniffi::export]
+pub fn markdown_type_scale() -> MarkdownTypeScale {
+    use crate::layout::geom;
+    let t = crate::layout::style::TYPE;
+    MarkdownTypeScale {
+        body: t.body.0,
+        body_line: t.body.1,
+        headings: t.h.iter().map(|h| h.0).collect(),
+        heading_lines: t.h.iter().map(|h| h.1).collect(),
+        code: t.code.0,
+        code_line: t.code.1,
+        inline_code: t.inline_code,
+        para_gap: geom::PARA_GAP,
+        item_gap: geom::ITEM_GAP,
+        quote_indent: geom::QUOTE_INDENT,
+        code_pad_x: geom::CODE_PAD_X,
+        code_radius: geom::CODE_RADIUS,
+        cell_pad_x: geom::CELL_PAD_X,
+        cell_pad_y: geom::CELL_PAD_Y,
+    }
+}
+
 /// `source` as blocks, GitHub comment style (a newline inside a paragraph
 /// breaks the line); HTML comments (PR templates' hints) dropped.
 // ponytail: HTML is dropped to its text, `<img>` kept as an image; GitHub's
