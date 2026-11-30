@@ -11,6 +11,7 @@ publish.workspace = true
 # this crate stays usable from any frontend (iOS, Android, tests, CLIs).
 
 [dependencies]
+base64 = "0.22"
 commutator-proto.workspace = true
 commutator-doc.workspace = true
 commutator-sync.workspace = true

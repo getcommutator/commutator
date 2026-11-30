@@ -403,6 +403,12 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
                     onOpenWeb = { openUrl(context, d.url) },
                     // GitHub takes comments on a diff's lines; GitLab's aren't wired.
                     onLine = if (d.actions.comment && d.provider != "gitlab") ({ file, line -> lineComment = file to line }) else null,
+                    // A deleted image as it was, any other as it is now.
+                    imageOf = { f ->
+                        val c = client
+                        val rev = if (f.status == PullRequestFileStatus.DELETED) d.baseRefOid else d.headRefOid
+                        c?.let { DiffImageSource("$url|${f.path}|$rev") { it.pullRequestFile(deviceId, url, f.path, rev) } }
+                    },
                 )
                 PrTab.CHECKS -> checks(d.checks, onOpen = { openUrl(context, it) })
             }
@@ -1052,6 +1058,8 @@ private fun LazyListScope.code(
     onOpenWeb: () -> Unit,
     /** A tapped line, for a review comment; null where lines take none. */
     onLine: ((PullRequestDiffFile, PullRequestDiffLine) -> Unit)? = null,
+    /** Where an image file's preview comes from; null for none. */
+    imageOf: (PullRequestDiffFile) -> DiffImageSource? = { null },
 ) {
     when {
         failure != null && diff == null -> item("diff-error") {
@@ -1064,7 +1072,39 @@ private fun LazyListScope.code(
             Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
         }
         diff.isEmpty() -> item("diff-empty") { EmptyTab("No changes.") }
-        else -> for (file in diff) diffFile(file, layout, style, charWidth, shift, file.path in viewed, { onViewed(file.path) }, onOpenWeb, onLine)
+        else -> for (file in diff) diffFile(file, layout, style, charWidth, shift, file.path in viewed, { onViewed(file.path) }, onOpenWeb, onLine, imageOf(file))
+    }
+}
+
+/** An image file's preview: its cache key and how to read its bytes. */
+class DiffImageSource(val key: String, val load: suspend () -> ByteArray)
+
+private val diffImages = LruCache<String, ImageBitmap>(16)
+
+/** An image file's preview, fitted to the width and never wider than its pixels. */
+@Composable
+private fun DiffImage(source: DiffImageSource) {
+    val image by produceState<Result<ImageBitmap>?>(diffImages.get(source.key)?.let { Result.success(it) }, source.key) {
+        if (value != null) return@produceState
+        value = runCatching {
+            val bytes = source.load()
+            withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() } ?: error("not an image")
+        }.onSuccess { diffImages.put(source.key, it) }
+    }
+    val result = image
+    when {
+        result == null -> Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
+        result.isFailure -> Text("Couldn't load the image.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        else -> {
+            val picture = result.getOrThrow()
+            val natural = with(LocalDensity.current) { picture.width.toDp() }
+            Image(
+                picture,
+                null,
+                Modifier.padding(vertical = 6.dp).widthIn(max = natural).fillMaxWidth().aspectRatio(picture.width.toFloat() / maxOf(picture.height, 1)).clip(RoundedCornerShape(8.dp)),
+                contentScale = ContentScale.Fit,
+            )
+        }
     }
 }
 
@@ -1084,6 +1124,7 @@ private fun LazyListScope.diffFile(
     onViewed: () -> Unit,
     onOpenWeb: () -> Unit,
     onLine: ((PullRequestDiffFile, PullRequestDiffLine) -> Unit)?,
+    image: DiffImageSource?,
 ) {
     val key = file.path
     stickyHeader("diff-h-$key") {
@@ -1133,7 +1174,8 @@ private fun LazyListScope.diffFile(
                 .padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
             val muted = MaterialTheme.colorScheme.onSurfaceVariant
-            if (file.binary) Text("Binary file not shown", style = MaterialTheme.typography.bodyMedium, color = muted)
+            if (file.image && image != null) DiffImage(image)
+            else if (file.binary) Text("Binary file not shown", style = MaterialTheme.typography.bodyMedium, color = muted)
             else if (file.lines.isEmpty()) Text("No changes to show", style = MaterialTheme.typography.bodyMedium, color = muted)
             if (file.truncated) {
                 Text("Too long to show here; the rest is on the web.", style = MaterialTheme.typography.bodyMedium, color = muted)
@@ -1309,7 +1351,18 @@ fun ChatChangesScreen(model: AppModel, chatId: String, onBack: () -> Unit) {
                     )
                 }
             } else {
-                code(files, layout, failure, codeStyle, charWidth, sideways.shift, viewed, ::toggleViewed, onRetry = { scope.launch { load() } }, onOpenWeb = {})
+                code(
+                    files, layout, failure, codeStyle, charWidth, sideways.shift, viewed, ::toggleViewed,
+                    onRetry = { scope.launch { load() } },
+                    onOpenWeb = {},
+                    // An image as it is now; a deleted one is gone from the checkout.
+                    imageOf = { f ->
+                        val c = client
+                        val checkout = changes?.checkoutId
+                        if (c == null || checkout == null || f.status == PullRequestFileStatus.DELETED) null
+                        else DiffImageSource("$chatId|$checkout|${f.path}|${f.additions}-${f.deletions}") { c.chatChangesImage(chatId, checkout, f.path) }
+                    },
+                )
             }
             if (changes?.truncated == true) item("cut") { Notice("The host cut this diff at its size limit.", MaterialTheme.colorScheme.onSurfaceVariant) }
         }

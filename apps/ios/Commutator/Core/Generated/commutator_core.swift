@@ -1172,6 +1172,12 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func chatChanges(chatId: String, scope: ChatChangesScope) async throws  -> ChatChanges
     
     /**
+     * An image in a chat's checkout as it is now (its diff's new side), by
+     * the `checkout_id` its [`ChatChanges`] named.
+     */
+    func chatChangesImage(chatId: String, checkoutId: String, path: String) async throws  -> Data
+    
+    /**
      * A comment on the conversation.
      */
     func commentOnPullRequest(deviceId: String, url: String, body: String) async throws 
@@ -1192,6 +1198,12 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
      * The patch between the detail's two revisions, file by file.
      */
     func pullRequestDiff(deviceId: String, url: String, baseRefOid: String, headRefOid: String, refresh: Bool) async throws  -> [PullRequestDiffFile]
+    
+    /**
+     * One file of the pull request at `rev` (its head for a new image, its
+     * base for a deleted one), raw: an image's preview in the diff.
+     */
+    func pullRequestFile(deviceId: String, url: String, path: String, rev: String) async throws  -> Data
     
     /**
      * Pull requests across every project repository. `refresh` asks GitHub;
@@ -2202,6 +2214,26 @@ open func chatChanges(chatId: String, scope: ChatChangesScope)async throws  -> C
 }
     
     /**
+     * An image in a chat's checkout as it is now (its diff's new side), by
+     * the `checkout_id` its [`ChatChanges`] named.
+     */
+open func chatChangesImage(chatId: String, checkoutId: String, path: String)async throws  -> Data  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_chat_changes_image(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(chatId),FfiConverterString.lower(checkoutId),FfiConverterString.lower(path)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterData.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
      * A comment on the conversation.
      */
 open func commentOnPullRequest(deviceId: String, url: String, body: String)async throws   {
@@ -2275,6 +2307,26 @@ open func pullRequestDiff(deviceId: String, url: String, baseRefOid: String, hea
             completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
             freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
             liftFunc: FfiConverterSequenceTypePullRequestDiffFile.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * One file of the pull request at `rev` (its head for a new image, its
+     * base for a deleted one), raw: an image's preview in the diff.
+     */
+open func pullRequestFile(deviceId: String, url: String, path: String, rev: String)async throws  -> Data  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_pull_request_file(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(url),FfiConverterString.lower(path),FfiConverterString.lower(rev)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterData.lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -6228,6 +6280,10 @@ public struct ChatChanges: Equatable, Hashable {
      * Branch changes: the branch compared with.
      */
     public var base: String?
+    /**
+     * The checkout the diff was read from, for [`CoreClient::chat_changes_image`].
+     */
+    public var checkoutId: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6237,12 +6293,16 @@ public struct ChatChanges: Equatable, Hashable {
          */truncated: Bool, 
         /**
          * Branch changes: the branch compared with.
-         */base: String?) {
+         */base: String?, 
+        /**
+         * The checkout the diff was read from, for [`CoreClient::chat_changes_image`].
+         */checkoutId: String) {
         self.files = files
         self.additions = additions
         self.deletions = deletions
         self.truncated = truncated
         self.base = base
+        self.checkoutId = checkoutId
     }
 
     
@@ -6265,7 +6325,8 @@ public struct FfiConverterTypeChatChanges: FfiConverterRustBuffer {
                 additions: FfiConverterUInt32.read(from: &buf), 
                 deletions: FfiConverterUInt32.read(from: &buf), 
                 truncated: FfiConverterBool.read(from: &buf), 
-                base: FfiConverterOptionString.read(from: &buf)
+                base: FfiConverterOptionString.read(from: &buf), 
+                checkoutId: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -6275,6 +6336,7 @@ public struct FfiConverterTypeChatChanges: FfiConverterRustBuffer {
         FfiConverterUInt32.write(value.deletions, into: &buf)
         FfiConverterBool.write(value.truncated, into: &buf)
         FfiConverterOptionString.write(value.base, into: &buf)
+        FfiConverterString.write(value.checkoutId, into: &buf)
     }
 }
 
@@ -10142,6 +10204,10 @@ public struct PullRequestDiffFile: Equatable, Hashable {
     public var additions: UInt64
     public var deletions: UInt64
     public var binary: Bool
+    /**
+     * A picture the phone can draw (by its extension): previewed instead of its lines.
+     */
+    public var image: Bool
     public var lines: [PullRequestDiffLine]
     /**
      * Lines past [`MAX_FILE_LINES`] were left out.
@@ -10153,7 +10219,10 @@ public struct PullRequestDiffFile: Equatable, Hashable {
     public init(path: String, 
         /**
          * The name before a rename; empty otherwise.
-         */oldPath: String, status: PullRequestFileStatus, additions: UInt64, deletions: UInt64, binary: Bool, lines: [PullRequestDiffLine], 
+         */oldPath: String, status: PullRequestFileStatus, additions: UInt64, deletions: UInt64, binary: Bool, 
+        /**
+         * A picture the phone can draw (by its extension): previewed instead of its lines.
+         */image: Bool, lines: [PullRequestDiffLine], 
         /**
          * Lines past [`MAX_FILE_LINES`] were left out.
          */truncated: Bool) {
@@ -10163,6 +10232,7 @@ public struct PullRequestDiffFile: Equatable, Hashable {
         self.additions = additions
         self.deletions = deletions
         self.binary = binary
+        self.image = image
         self.lines = lines
         self.truncated = truncated
     }
@@ -10189,6 +10259,7 @@ public struct FfiConverterTypePullRequestDiffFile: FfiConverterRustBuffer {
                 additions: FfiConverterUInt64.read(from: &buf), 
                 deletions: FfiConverterUInt64.read(from: &buf), 
                 binary: FfiConverterBool.read(from: &buf), 
+                image: FfiConverterBool.read(from: &buf), 
                 lines: FfiConverterSequenceTypePullRequestDiffLine.read(from: &buf), 
                 truncated: FfiConverterBool.read(from: &buf)
         )
@@ -10201,6 +10272,7 @@ public struct FfiConverterTypePullRequestDiffFile: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.additions, into: &buf)
         FfiConverterUInt64.write(value.deletions, into: &buf)
         FfiConverterBool.write(value.binary, into: &buf)
+        FfiConverterBool.write(value.image, into: &buf)
         FfiConverterSequenceTypePullRequestDiffLine.write(value.lines, into: &buf)
         FfiConverterBool.write(value.truncated, into: &buf)
     }
@@ -22896,6 +22968,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_commutator_mobile_checksum_method_coreclient_chat_changes() != 41311) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_chat_changes_image() != 36318) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_commutator_mobile_checksum_method_coreclient_comment_on_pull_request() != 64046) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22906,6 +22981,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_pull_request_diff() != 15611) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_pull_request_file() != 24967) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_list_pull_requests() != 55201) {

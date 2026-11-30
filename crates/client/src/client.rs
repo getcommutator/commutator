@@ -1289,6 +1289,43 @@ impl Client {
         serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))
     }
 
+    /// An image of a chat's checkout (`ReadWorkspaceImage`, chunk by chunk):
+    /// `path` from the checkout's root, `checkout_id` the one its diff named.
+    pub async fn checkout_image(&self, device_id: &str, chat_id: &str, checkout_id: &str, path: &str) -> Result<Vec<u8>> {
+        if self.inner.is_demo() {
+            return Err(ClientError::Unsupported("images in Demo mode".into()));
+        }
+        use base64::Engine as _;
+        let mut bytes = Vec::new();
+        let mut offset = 0usize;
+        let mut hash: Option<String> = None;
+        loop {
+            let value = self
+                .inner
+                .host_rpc(
+                    device_id,
+                    commutator_rpc::methods::READ_WORKSPACE_IMAGE,
+                    serde_json::json!({
+                        "chatId": chat_id, "path": path, "expectedCheckoutId": checkout_id,
+                        "offset": offset, "expectedContentHash": hash, "targetDeviceId": device_id,
+                    }),
+                )
+                .await?;
+            let chunk: commutator_proto::WorkspaceImageChunk =
+                serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))?;
+            bytes.extend(
+                base64::engine::general_purpose::STANDARD
+                    .decode(&chunk.data)
+                    .map_err(|e| ClientError::HostError(e.to_string()))?,
+            );
+            if chunk.done || chunk.next_offset <= offset {
+                return Ok(bytes);
+            }
+            offset = chunk.next_offset;
+            hash = Some(chunk.content_hash);
+        }
+    }
+
     /// `repo_path`'s local branches on its host (`ListBranches`), the
     /// repository's default branch first.
     pub async fn list_branches(&self, device_id: &str, repo_path: &str) -> Result<Vec<String>> {

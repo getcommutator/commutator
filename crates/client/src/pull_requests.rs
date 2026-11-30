@@ -177,6 +177,19 @@ impl Client {
         serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))
     }
 
+    /// `GetChangeRequestFile`: one file of the request at `rev`, raw (an
+    /// image's preview in the diff).
+    pub async fn pull_request_file(&self, device_id: &str, url: &str, path: &str, rev: &str) -> Result<Vec<u8>, ClientError> {
+        let value = self
+            .change_request_call(device_id, methods::GET_CHANGE_REQUEST_FILE, serde_json::json!({ "url": url, "path": path, "ref": rev }))
+            .await?;
+        use base64::Engine as _;
+        let data = value["data"].as_str().ok_or_else(|| ClientError::HostError("no file data".into()))?;
+        base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|e| ClientError::HostError(e.to_string()))
+    }
+
     /// `ActOnChangeRequest`: `{action, method?, auto?}` (approve, merge,
     /// ready, close, reopen, disableAutoMerge).
     pub async fn act_on_pull_request(

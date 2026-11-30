@@ -52,6 +52,7 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
         table.estimatedRowHeight = PullRequestDiffLineCell.height
         table.refreshControl = UIRefreshControl(frame: .zero, primaryAction: UIAction { [weak self] _ in self?.load() })
         table.register(PullRequestDiffLineCell.self, forCellReuseIdentifier: "line")
+        table.register(DiffImageCell.self, forCellReuseIdentifier: "image")
         table.register(UITableViewCell.self, forCellReuseIdentifier: "note")
         table.register(PullRequestFileHeaderView.self, forHeaderFooterViewReuseIdentifier: "file")
         table.frame = view.bounds
@@ -173,13 +174,15 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
     private enum Row {
         case line(Int)
         case note(String)
+        case image
     }
 
     private func rows(_ i: Int) -> [Row] {
         guard !collapsed.contains(i) else { return [] }
         let file = files[i]
         var out: [Row] = []
-        if file.binary { out.append(.note("Binary file not shown.")) }
+        // An image as it is now; a deleted one is gone from the checkout.
+        if file.image, file.status != .deleted { out.append(.image) } else if file.binary { out.append(.note("Binary file not shown.")) }
         out += file.lines.indices.map(Row.line)
         if file.truncated { out.append(.note("The rest of this file is too long for here.")) }
         if i == files.count - 1, changes?.truncated == true { out.append(.note("The host cut this diff at its size limit.")) }
@@ -241,6 +244,16 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
             let cell = tableView.dequeueReusableCell(withIdentifier: "line", for: indexPath) as! PullRequestDiffLineCell
             cell.configure(files[indexPath.section].lines[l])
             cell.shift = sideways.offset
+            return cell
+        case .image:
+            let cell = tableView.dequeueReusableCell(withIdentifier: "image", for: indexPath) as! DiffImageCell
+            guard let client = app.client, let checkout = changes?.checkoutId else { return cell }
+            let id = chatId, path = files[indexPath.section].path
+            // Keyed by the diff's numbers too, so an edited image reads again.
+            let stamp = "\(files[indexPath.section].additions)-\(files[indexPath.section].deletions)"
+            cell.configure(key: "\(id)|\(checkout)|\(path)|\(stamp)", in: tableView) {
+                try await client.chatChangesImage(chatId: id, checkoutId: checkout, path: path)
+            }
             return cell
         case let .note(text):
             let cell = tableView.dequeueReusableCell(withIdentifier: "note", for: indexPath)

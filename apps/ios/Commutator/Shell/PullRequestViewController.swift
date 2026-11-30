@@ -27,6 +27,8 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         case event(PullRequestEvent)
         case compose
         case diffLine(Int, Int)
+        /// An image file's preview.
+        case diffImage(Int)
         /// Tap to load the patch again.
         case diffRetry(String)
         case check(PullRequestCheck)
@@ -89,6 +91,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         table.register(PullRequestMarkdownCell.self, forCellReuseIdentifier: "markdown")
         table.register(PullRequestEventCell.self, forCellReuseIdentifier: "event")
         table.register(PullRequestDiffLineCell.self, forCellReuseIdentifier: "line")
+        table.register(DiffImageCell.self, forCellReuseIdentifier: "image")
         table.register(PullRequestFileHeaderView.self, forHeaderFooterViewReuseIdentifier: "file")
         table.register(UITableViewCell.self, forCellReuseIdentifier: "plain")
         table.frame = view.bounds
@@ -303,6 +306,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
 
     private func rows(file i: Int) -> [Row] {
         guard let file = diff?[i], !collapsed.contains(i) else { return [] }
+        if file.image { return [.diffImage(i)] }
         var out: [Row] = []
         if file.binary { out.append(.note("Binary file not shown.")) }
         out += file.lines.indices.map { Row.diffLine(i, $0) }
@@ -407,6 +411,16 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             let cell = tableView.dequeueReusableCell(withIdentifier: "line", for: indexPath) as! PullRequestDiffLineCell
             if let line = diff?[f].lines[l] { cell.configure(line) }
             cell.shift = sideways.offset
+            return cell
+        case let .diffImage(f):
+            let cell = tableView.dequeueReusableCell(withIdentifier: "image", for: indexPath) as! DiffImageCell
+            guard let file = diff?[f], let d = detail, let client = app.client else { return cell }
+            // A deleted image as it was, any other as it is now.
+            let rev = file.status == .deleted ? d.baseRefOid : d.headRefOid
+            let device = item.deviceId, url = item.url, path = file.path
+            cell.configure(key: "\(url)|\(path)|\(rev)", in: tableView) {
+                try await client.pullRequestFile(deviceId: device, url: url, path: path, rev: rev)
+            }
             return cell
         default:
             let cell = tableView.dequeueReusableCell(withIdentifier: "plain", for: indexPath)
@@ -1038,6 +1052,103 @@ final class SidewaysScroll: NSObject, UIScrollViewDelegate {
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         for case let cell as PullRequestDiffLineCell in table.visibleCells { cell.shift = offset }
+    }
+}
+
+/// An image file's preview in a diff: loaded once (cached by `key`), fitted to the width and
+/// never wider than its own pixels; the table relaid when it arrives.
+final class DiffImageCell: UITableViewCell {
+    private static let cache = NSCache<NSString, UIImage>()
+    private let picture = UIImageView()
+    private let note = UILabel()
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private var ratio: NSLayoutConstraint?
+    private var widthCap: NSLayoutConstraint?
+    private var key = ""
+    private var task: Task<Void, Never>?
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        plainBackground(self)
+        picture.contentMode = .scaleAspectFit
+        picture.layer.cornerRadius = 8
+        picture.clipsToBounds = true
+        note.font = Fonts.ui(.sans, TypeScale.size(14))
+        note.textColor = Palette.secondary
+        note.numberOfLines = 0
+        for v in [picture, note, spinner] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(v)
+        }
+        let fill = picture.widthAnchor.constraint(equalTo: contentView.layoutMarginsGuide.widthAnchor)
+        fill.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            fill,
+            picture.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
+            picture.trailingAnchor.constraint(lessThanOrEqualTo: contentView.layoutMarginsGuide.trailingAnchor),
+            picture.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+            picture.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+            picture.heightAnchor.constraint(lessThanOrEqualToConstant: 420),
+            note.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
+            note.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
+            note.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            spinner.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+        ])
+        fit(width: 1, height: 1, fixed: 120)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        task?.cancel()
+    }
+
+    func configure(key: String, in table: UITableView, load: @escaping () async throws -> Data) {
+        self.key = key
+        note.isHidden = true
+        if let image = Self.cache.object(forKey: key as NSString) {
+            spinner.stopAnimating()
+            show(image)
+            return
+        }
+        picture.image = nil
+        fit(width: 1, height: 1, fixed: 120)
+        spinner.startAnimating()
+        task = Task { @MainActor [weak self, weak table] in
+            let image = (try? await load()).flatMap(UIImage.init(data:))
+            guard !Task.isCancelled, let self, self.key == key else { return }
+            self.spinner.stopAnimating()
+            if let image {
+                Self.cache.setObject(image, forKey: key as NSString)
+                self.show(image)
+            } else {
+                self.note.text = "Couldn't load the image."
+                self.note.isHidden = false
+            }
+            UIView.performWithoutAnimation { table?.performBatchUpdates(nil) }
+        }
+    }
+
+    private func show(_ image: UIImage) {
+        picture.image = image
+        let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 3
+        fit(width: image.size.width * image.scale / scale, height: image.size.height * image.scale / scale, fixed: nil)
+    }
+
+    /// Height from the width by the image's ratio (or `fixed` while it loads); at most its own width.
+    private func fit(width: CGFloat, height: CGFloat, fixed: CGFloat?) {
+        ratio?.isActive = false
+        widthCap?.isActive = false
+        ratio = fixed.map { picture.heightAnchor.constraint(equalToConstant: $0) }
+            ?? picture.heightAnchor.constraint(equalTo: picture.widthAnchor, multiplier: height / max(width, 1))
+        ratio?.priority = .init(999)
+        ratio?.isActive = true
+        if fixed == nil {
+            widthCap = picture.widthAnchor.constraint(lessThanOrEqualToConstant: width)
+            widthCap?.isActive = true
+        }
     }
 }
 

@@ -236,6 +236,8 @@ pub struct PullRequestDiffFile {
     pub additions: u64,
     pub deletions: u64,
     pub binary: bool,
+    /// A picture the phone can draw (by its extension): previewed instead of its lines.
+    pub image: bool,
     pub lines: Vec<PullRequestDiffLine>,
     /// Lines past [`MAX_FILE_LINES`] were left out.
     pub truncated: bool,
@@ -251,6 +253,8 @@ pub struct ChatChanges {
     pub truncated: bool,
     /// Branch changes: the branch compared with.
     pub base: Option<String>,
+    /// The checkout the diff was read from, for [`CoreClient::chat_changes_image`].
+    pub checkout_id: String,
 }
 
 /// The desktop Changes panel's scopes a phone offers.
@@ -357,6 +361,7 @@ impl CoreClient {
                 deletions: diff.deletions,
                 truncated: diff.truncated,
                 base,
+                checkout_id: diff.checkout_id,
             })
         })
         .await
@@ -385,6 +390,27 @@ impl CoreClient {
         let client = self.client.clone();
         on_runtime(async move { client.comment_on_pull_request(&device_id, &url, &body).await })
             .await
+    }
+
+    /// One file of the pull request at `rev` (its head for a new image, its
+    /// base for a deleted one), raw: an image's preview in the diff.
+    pub async fn pull_request_file(&self, device_id: String, url: String, path: String, rev: String) -> CoreResult<Vec<u8>> {
+        let client = self.client.clone();
+        on_runtime(async move { client.pull_request_file(&device_id, &url, &path, &rev).await }).await
+    }
+
+    /// An image in a chat's checkout as it is now (its diff's new side), by
+    /// the `checkout_id` its [`ChatChanges`] named.
+    pub async fn chat_changes_image(&self, chat_id: String, checkout_id: String, path: String) -> CoreResult<Vec<u8>> {
+        let workspace = self.client.workspace();
+        let device_id = workspace
+            .session(&chat_id)
+            .ok_or_else(|| CoreError::NotFound { message: "This chat is gone.".into() })?
+            .device_id
+            .clone();
+        drop(workspace);
+        let client = self.client.clone();
+        on_runtime(async move { client.checkout_image(&device_id, &chat_id, &checkout_id, &path).await }).await
     }
 
     /// A review comment on one line of `path` in the patch read at
@@ -713,6 +739,7 @@ fn parse_patch(patch: &str) -> Vec<PullRequestDiffFile> {
                 additions: 0,
                 deletions: 0,
                 binary: false,
+                image: false,
                 lines: Vec::new(),
                 truncated: false,
             });
@@ -770,6 +797,10 @@ fn parse_patch(patch: &str) -> Vec<PullRequestDiffFile> {
                 new_no += 1;
             }
         }
+    }
+    for file in &mut files {
+        let ext = file.path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        file.image = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "ico" | "tif" | "tiff");
     }
     files
 }
@@ -877,7 +908,8 @@ Binary files /dev/null and b/img.png differ
         assert_eq!(a.lines[4].text, "-- not a header");
         assert_eq!(files[1].status, PullRequestFileStatus::Renamed);
         assert_eq!((files[1].old_path.as_str(), files[1].path.as_str()), ("old.txt", "new.txt"));
-        assert!(files[2].binary);
+        assert!(files[2].binary && files[2].image);
+        assert!(!files[0].image);
         assert_eq!(files[2].status, PullRequestFileStatus::Added);
     }
 
