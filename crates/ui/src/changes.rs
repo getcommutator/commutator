@@ -1715,6 +1715,7 @@ pub struct Changes {
     menu_commits: Vec<GitHistoryCommit>,
     menu_commits_task: Option<Task<()>>,
     commits_sub_open: bool,
+    commits_scroll: crate::settings::widgets::PageScroll,
     /// Pinned turn for a [`DiffScope::Turn`] pane.
     checkpoint: Option<CheckpointPin>,
     /// File to bring into view once the diff is parsed.
@@ -1824,6 +1825,7 @@ impl Changes {
             menu_commits: Vec::new(),
             menu_commits_task: None,
             commits_sub_open: false,
+            commits_scroll: Default::default(),
             checkpoint: None,
             focus_path: None,
             _observe: observe,
@@ -4175,6 +4177,7 @@ impl Changes {
                     this.scope_menu.open(());
                     this.commits_sub_open = false;
                     this.load_menu_commits(cx);
+                    this.commits_scroll.reset();
                 }
                 cx.notify();
             }))
@@ -4399,6 +4402,14 @@ impl Changes {
     fn render_commits_sub(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let now = chrono::Utc::now();
         let picked = self.picked_commit.as_ref().map(|c| c.sha.clone());
+        let list_scroll = self.commits_scroll.scroll.clone();
+        let rail = crate::settings::widgets::rail(
+            &mut self.commits_scroll,
+            "changes-commits-scrollbar",
+            theme,
+            cx,
+            |changes| &mut changes.commits_scroll,
+        );
         let rows = self.menu_commits.iter().enumerate().map(|(ix, commit)| {
             let when = chrono::DateTime::parse_from_rfc3339(&commit.authored_at)
                 .map(|at| crate::pull_requests::ago(at.with_timezone(&chrono::Utc), now))
@@ -4436,13 +4447,8 @@ impl Changes {
                     .child(SharedString::from(short)),
             )
         });
-        popover::popover_card(theme)
-            .w(px(420.0))
-            .child(
-                div()
-                    .id("changes-commits-list")
+        let list = popover::menu_scroll_list("changes-commits-list", &list_scroll)
                     .max_h(px(360.0))
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
@@ -4455,7 +4461,18 @@ impl Changes {
                                 .child("Loading…"),
                         )
                     })
-                    .children(rows),
+                    .children(rows);
+        popover::popover_card(theme)
+            .w(px(420.0))
+            .child(
+                popover::menu_scroll_host("changes-commits-list-host")
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if this.commits_scroll.set_list_hovered(*hovered) {
+                            cx.notify();
+                        }
+                    }))
+                    .child(popover::faded_menu_list(&list_scroll, list))
+                    .children(rail),
             )
             .into_any_element()
     }
