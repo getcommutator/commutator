@@ -588,6 +588,20 @@ final class TerminalCanvas: UIView {
         )
     }
 
+    /// Whether a row's edge colors may run into the margins — Ghostty's
+    /// rule: not when any cell shows the terminal's own background (that
+    /// already matches the margin) nor in a row with Powerline glyphs (a
+    /// status line's segments would stretch into slabs).
+    private static func extends(_ line: TerminalLine, cols: Int) -> Bool {
+        var covered = 0
+        for run in line.runs {
+            if run.bg == 0 { return false }
+            if run.text.unicodeScalars.contains(where: { (0xE0B0...0xE0D4).contains($0.value) }) { return false }
+            covered += Int(run.cells)
+        }
+        return covered >= cols
+    }
+
     /// The scalar `TerminalGlyphs` paints for `ch`, if it does.
     private static func drawn(_ ch: Character) -> Unicode.Scalar? {
         guard ch.unicodeScalars.count == 1, let scalar = ch.unicodeScalars.first, TerminalGlyphs.draws(scalar) else { return nil }
@@ -612,6 +626,7 @@ final class TerminalCanvas: UIView {
             let y = inset.top + CGFloat(r) * m.lineHeight + dy
             guard y < rect.maxY, y + m.lineHeight > rect.minY else { continue }
             let top = snap(y), bottom = snap(y + m.lineHeight)
+            let extend = Self.extends(line, cols: Int(frame.cols))
             for run in line.runs {
                 let x0 = snap(inset.left + CGFloat(run.col) * m.cellWidth)
                 let x1 = snap(inset.left + CGFloat(Int(run.col) + Int(run.cells)) * m.cellWidth)
@@ -619,10 +634,10 @@ final class TerminalCanvas: UIView {
                     // The edge cells' color runs on into the margins (as
                     // Ghostty's padding "extend"): a full-screen program's
                     // background reaches the edges, not a frame of ours.
-                    let left = run.col == 0 ? 0 : x0
-                    let right = Int(run.col) + Int(run.cells) >= Int(frame.cols) ? bounds.width : x1
-                    let up = r == 0 && dy == 0 ? 0 : top
-                    let down = r == lastRow ? bounds.height : bottom
+                    let left = extend && run.col == 0 ? 0 : x0
+                    let right = extend && Int(run.col) + Int(run.cells) >= Int(frame.cols) ? bounds.width : x1
+                    let up = extend && r == 0 && dy == 0 ? 0 : top
+                    let down = extend && r == lastRow ? bounds.height : bottom
                     ctx.setFillColor(Self.color(run.bg).cgColor)
                     ctx.fill(CGRect(x: left, y: up, width: right - left, height: down - up))
                 }
