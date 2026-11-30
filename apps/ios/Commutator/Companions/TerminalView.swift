@@ -25,6 +25,8 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits, UIScrollV
     /// Selected text to put in the chat's draft.
     var onAddToMessage: ((String) -> Void)?
     var onFirstResponderChange: ((Bool) -> Void)?
+    /// A new text size, by pinch or shortcut.
+    var onFontSizeChange: ((CGFloat) -> Void)?
     private lazy var editMenu = UIEditMenuInteraction(delegate: self)
 
     static let fontSizeKey = "terminalFontSize"
@@ -368,6 +370,7 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits, UIScrollV
         canvas.metrics = metrics
         canvas.setNeedsDisplay()
         setNeedsLayout()
+        onFontSizeChange?(size)
     }
 
     // MARK: Keyboard (UIKeyInput)

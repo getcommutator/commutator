@@ -12,6 +12,10 @@ final class TerminalViewController: UIViewController {
     private let keys = TerminalKeyBar()
     private let status = TerminalStatusPill()
     private let loader = StatusGlyph(.spinner)
+    /// The text size while it changes, mid-screen; gone a moment after.
+    private let sizeBadge = Glass.surface()
+    private let sizeLabel = UILabel()
+    private var sizeBadgeHide: DispatchWorkItem?
     private var tabToken: AnyObject?
     private var storeToken: AnyObject?
     /// A screenshot script to type once the shell is up (DEBUG launch arg).
@@ -52,6 +56,15 @@ final class TerminalViewController: UIViewController {
         status.onAction = { [weak self] in self?.statusAction() }
         view.addSubview(status)
 
+        sizeLabel.font = Fonts.ui(.monoMedium, 15)
+        sizeLabel.textColor = Palette.text
+        sizeLabel.translatesAutoresizingMaskIntoConstraints = false
+        sizeBadge.contentView.addSubview(sizeLabel)
+        sizeBadge.translatesAutoresizingMaskIntoConstraints = false
+        sizeBadge.isUserInteractionEnabled = false
+        Glass.setVisible(sizeBadge, false, content: sizeLabel, animated: false)
+        view.addSubview(sizeBadge)
+
         // The key bar stays: on the keyboard when it's up, above the home
         // indicator when it's away.
         keys.translatesAutoresizingMaskIntoConstraints = false
@@ -62,6 +75,12 @@ final class TerminalViewController: UIViewController {
             loader.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor, constant: -40),
             loader.widthAnchor.constraint(equalToConstant: 12),
             loader.heightAnchor.constraint(equalToConstant: 12),
+            sizeBadge.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            sizeBadge.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor, constant: -40),
+            sizeLabel.leadingAnchor.constraint(equalTo: sizeBadge.contentView.leadingAnchor, constant: 18),
+            sizeLabel.trailingAnchor.constraint(equalTo: sizeBadge.contentView.trailingAnchor, constant: -18),
+            sizeLabel.topAnchor.constraint(equalTo: sizeBadge.contentView.topAnchor, constant: 10),
+            sizeLabel.bottomAnchor.constraint(equalTo: sizeBadge.contentView.bottomAnchor, constant: -10),
             status.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             status.bottomAnchor.constraint(equalTo: keys.topAnchor, constant: -12),
             keys.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -156,6 +175,7 @@ final class TerminalViewController: UIViewController {
         t.onCommand = { [weak self] key in self?.command(key) }
         t.onAddToMessage = { [weak self] text in self?.addToMessage(text) }
         t.onFirstResponderChange = { [weak self] focused in self?.keys.keyboardShown = focused }
+        t.onFontSizeChange = { [weak self] size in self?.showSize(size) }
         view.insertSubview(t, at: 0)
         NSLayoutConstraint.activate([
             t.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
@@ -252,6 +272,18 @@ final class TerminalViewController: UIViewController {
             UIKeyCommand(title: "Bigger", action: #selector(biggerCommand), input: "+", modifierFlags: .command),
             UIKeyCommand(title: "Smaller", action: #selector(smallerCommand), input: "-", modifierFlags: .command),
         ]
+    }
+
+    private func showSize(_ size: CGFloat) {
+        sizeLabel.text = String(format: "%g pt", Double(size))
+        sizeBadgeHide?.cancel()
+        Glass.setVisible(sizeBadge, true, content: sizeLabel)
+        let hide = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            Glass.setVisible(self.sizeBadge, false, content: self.sizeLabel)
+        }
+        sizeBadgeHide = hide
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: hide)
     }
 
     /// The key bar's Cmd and a typed key: the same shortcuts a hardware
