@@ -1,13 +1,12 @@
 import UIKit
 
-/// The keys a phone keyboard lacks, on glass above it: Esc, Tab, sticky Ctrl
-/// and Alt (tap for the next key, double-tap to lock), a joystick for the
-/// arrows, the shell's usual punctuation, paste, and putting the
-/// keyboard away.
+/// The keys a phone keyboard lacks, on glass above it: Esc, Tab, a sticky
+/// modifier (Ctrl by default; touch and hold for Alt or Shift. Tap for the
+/// next key, tap again to lock), paste, putting the keyboard away, and a
+/// round joystick for the arrows pinned at the trailing edge.
 final class TerminalKeyBar: UIInputView {
     enum Action {
         case key(TerminalKey)
-        case text(String)
         case paste
         case dismiss
     }
@@ -15,15 +14,36 @@ final class TerminalKeyBar: UIInputView {
     var onAction: ((Action) -> Void)?
 
     enum Latch { case off, once, locked }
-    private(set) var ctrl: Latch = .off { didSet { style(ctrlButton, ctrl) } }
-    private(set) var alt: Latch = .off { didSet { style(altButton, alt) } }
 
-    var modifiers: KeyModifiers { KeyModifiers(ctrl: ctrl != .off, alt: alt != .off, shift: false) }
+    enum Modifier: CaseIterable {
+        case ctrl, alt, shift
+        var title: String {
+            switch self {
+            case .ctrl: "ctrl"
+            case .alt: "alt"
+            case .shift: "shift"
+            }
+        }
+        var label: String {
+            switch self {
+            case .ctrl: "Control"
+            case .alt: "Option"
+            case .shift: "Shift"
+            }
+        }
+    }
 
-    /// A key went out: one-shot modifiers let go.
+    private(set) var modifier: Modifier = .ctrl { didSet { styleModifier() } }
+    private(set) var latch: Latch = .off { didSet { styleModifier() } }
+
+    var modifiers: KeyModifiers {
+        let on = latch != .off
+        return KeyModifiers(ctrl: on && modifier == .ctrl, alt: on && modifier == .alt, shift: on && modifier == .shift)
+    }
+
+    /// A key went out: a one-shot modifier lets go.
     func consume() {
-        if ctrl == .once { ctrl = .off }
-        if alt == .once { alt = .off }
+        if latch == .once { latch = .off }
     }
 
     /// Holds the fade: a scroll view's own layer moves with its content, so a
@@ -31,10 +51,9 @@ final class TerminalKeyBar: UIInputView {
     private let edge = UIView()
     private let scroller = UIScrollView()
     private let stack = UIStackView()
-    private var ctrlButton: UIButton!
-    private var altButton: UIButton!
+    private let modifierButton = UIButton(configuration: .glass())
+    private let joystick = TerminalJoystick()
     private let fade = CAGradientLayer()
-    private var repeatTimer: Timer?
 
     init() {
         super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 52), inputViewStyle: .keyboard)
@@ -56,20 +75,22 @@ final class TerminalKeyBar: UIInputView {
         scroller.addSubview(stack)
 
         let dismiss = key(symbol: "keyboard.chevron.compact.down", label: "Hide keyboard") { [weak self] in self?.onAction?(.dismiss) }
-        dismiss.translatesAutoresizingMaskIntoConstraints = false
         addSubview(dismiss)
 
-        ctrlButton = key(title: "ctrl", label: "Control") { [weak self] in self?.toggle(\.ctrl) }
-        altButton = key(title: "alt", label: "Option") { [weak self] in self?.toggle(\.alt) }
+        joystick.translatesAutoresizingMaskIntoConstraints = false
+        joystick.onArrow = { [weak self] k in self?.onAction?(.key(k)) }
+        addSubview(joystick)
+
+        // Tap: arm the modifier. Touch and hold: the menu of the others.
+        modifierButton.addAction(UIAction { [weak self] _ in self?.toggle() }, for: .primaryActionTriggered)
+        modifierButton.translatesAutoresizingMaskIntoConstraints = false
+        modifierButton.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        styleModifier()
+
         let keys: [UIView] = [
             key(title: "esc", label: "Escape") { [weak self] in self?.send(.key(.escape)) },
-            ctrlButton,
+            modifierButton,
             key(title: "tab", label: "Tab") { [weak self] in self?.send(.key(.tab)) },
-            joystick(),
-            altButton,
-            divider(),
-            text("~"), text("/"), text("-"), text("|"), text("*"), text("$"), text("`"),
-            divider(),
             key(symbol: "doc.on.clipboard", label: "Paste") { [weak self] in self?.onAction?(.paste) },
         ]
         keys.forEach(stack.addArrangedSubview)
@@ -84,8 +105,12 @@ final class TerminalKeyBar: UIInputView {
             scroller.trailingAnchor.constraint(equalTo: edge.trailingAnchor),
             scroller.topAnchor.constraint(equalTo: edge.topAnchor),
             scroller.bottomAnchor.constraint(equalTo: edge.bottomAnchor),
-            dismiss.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            dismiss.trailingAnchor.constraint(equalTo: joystick.leadingAnchor, constant: -8),
             dismiss.centerYAnchor.constraint(equalTo: centerYAnchor),
+            joystick.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            joystick.centerYAnchor.constraint(equalTo: centerYAnchor),
+            joystick.widthAnchor.constraint(equalToConstant: 48),
+            joystick.heightAnchor.constraint(equalToConstant: 48),
             stack.leadingAnchor.constraint(equalTo: scroller.contentLayoutGuide.leadingAnchor, constant: 8),
             stack.trailingAnchor.constraint(equalTo: scroller.contentLayoutGuide.trailingAnchor, constant: -8),
             stack.centerYAnchor.constraint(equalTo: scroller.frameLayoutGuide.centerYAnchor),
@@ -115,35 +140,48 @@ final class TerminalKeyBar: UIInputView {
     }
 
     /// Tap: for the next key. Tap again while armed: locked. Again: off.
-    private func toggle(_ latch: ReferenceWritableKeyPath<TerminalKeyBar, Latch>) {
+    private func toggle() {
         UISelectionFeedbackGenerator().selectionChanged()
-        self[keyPath: latch] = switch self[keyPath: latch] {
+        latch = switch latch {
         case .off: .once
         case .once: .locked
         case .locked: .off
         }
     }
 
-    private func style(_ button: UIButton, _ latch: Latch) {
-        var c = button.configuration ?? .glass()
+    private func styleModifier() {
+        var c: UIButton.Configuration
         switch latch {
         case .off:
-            c = UIButton.Configuration.glass()
+            c = .glass()
             c.baseForegroundColor = Palette.text
         case .once:
-            c = UIButton.Configuration.prominentGlass()
+            c = .prominentGlass()
             c.baseBackgroundColor = Palette.accent.withAlphaComponent(0.75)
             c.baseForegroundColor = Palette.onAccent
         case .locked:
-            c = UIButton.Configuration.prominentGlass()
+            c = .prominentGlass()
             c.baseBackgroundColor = Palette.accent
             c.baseForegroundColor = Palette.onAccent
         }
-        c.title = button.configuration?.title
+        c.cornerStyle = .capsule
+        c.title = modifier.title
         c.titleTextAttributesTransformer = Self.titleFont
-        c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
-        button.configuration = c
-        button.accessibilityValue = latch == .off ? nil : latch == .locked ? "Locked" : "On"
+        c.image = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .bold))
+        c.imagePlacement = .trailing
+        c.imagePadding = 5
+        c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 10)
+        modifierButton.configuration = c
+        // Picking one arms it: holding for Alt means Alt is wanted now.
+        modifierButton.menu = UIMenu(title: "Modifier", children: Modifier.allCases.map { m in
+            UIAction(title: m.label, state: m == modifier ? .on : .off) { [weak self] _ in
+                self?.modifier = m
+                self?.latch = .once
+            }
+        })
+        modifierButton.accessibilityLabel = modifier.label
+        modifierButton.accessibilityHint = "Touch and hold to choose another modifier"
+        modifierButton.accessibilityValue = latch == .off ? nil : latch == .locked ? "Locked" : "On"
     }
 
     private static let titleFont = UIConfigurationTextAttributesTransformer { a in
@@ -173,89 +211,119 @@ final class TerminalKeyBar: UIInputView {
         ])
         return b
     }
-
-    private func text(_ t: String) -> UIButton {
-        key(title: t, label: t) { [weak self] in self?.send(.text(t)) }
-    }
-
-    private var stickOrigin: CGPoint = .zero
-    private var stickReach: CGFloat = 0
-    private var stickDirection: TerminalKey?
-
-    /// All four arrows on one key: hold it and drag toward one. One step on
-    /// entering a direction, then it repeats, faster the farther the thumb goes.
-    /// Holding begins at once, so the drag steers instead of scrolling the bar.
-    private func joystick() -> UIButton {
-        let b = key(symbol: "dpad", label: "Arrows") {}
-        let hold = UILongPressGestureRecognizer(target: self, action: #selector(steer(_:)))
-        hold.minimumPressDuration = 0
-        b.addGestureRecognizer(hold)
-        b.accessibilityCustomActions = [("Up", TerminalKey.up), ("Down", .down), ("Left", .left), ("Right", .right)].map { name, k in
-            UIAccessibilityCustomAction(name: name) { [weak self] _ in self?.send(.key(k)); return true }
-        }
-        return b
-    }
-
-    @objc private func steer(_ g: UILongPressGestureRecognizer) {
-        guard let b = g.view as? UIButton else { return }
-        let p = g.location(in: b)
-        switch g.state {
-        case .began:
-            stickOrigin = p
-        case .changed:
-            let dx = p.x - stickOrigin.x, dy = p.y - stickOrigin.y
-            stickReach = max(abs(dx), abs(dy))
-            let direction: TerminalKey? = stickReach < 10 ? nil
-                : abs(dx) > abs(dy) ? (dx > 0 ? .right : .left)
-                : (dy > 0 ? .down : .up)
-            guard direction != stickDirection else { return }
-            stickDirection = direction
-            repeatTimer?.invalidate()
-            showStick(b, direction)
-            if let direction {
-                UISelectionFeedbackGenerator().selectionChanged()
-                send(.key(direction))
-                repeatStick(after: 0.35)
-            }
-        default:
-            stickDirection = nil
-            repeatTimer?.invalidate()
-            showStick(b, nil)
-        }
-    }
-
-    private func repeatStick(after delay: TimeInterval) {
-        repeatTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-            guard let self, let direction = self.stickDirection else { return }
-            self.onAction?(.key(direction))
-            // 10pt out ≈ 8 a second, 40pt and beyond ≈ 30.
-            self.repeatStick(after: max(0.033, 0.12 - Double(self.stickReach - 10) * 0.003))
-        }
-    }
-
-    private func showStick(_ b: UIButton, _ direction: TerminalKey?) {
-        let symbol = switch direction {
-        case .up: "dpad.up.filled"
-        case .down: "dpad.down.filled"
-        case .left: "dpad.left.filled"
-        case .right: "dpad.right.filled"
-        default: "dpad"
-        }
-        b.configuration?.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
-    }
-
-    private func divider() -> UIView {
-        let v = UIView()
-        v.backgroundColor = Palette.hairline
-        v.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            v.widthAnchor.constraint(equalToConstant: 1),
-            v.heightAnchor.constraint(equalToConstant: 22),
-        ])
-        return v
-    }
 }
 
 extension TerminalKeyBar: UIInputViewAudioFeedback {
     var enableInputClicksWhenVisible: Bool { true }
+}
+
+/// A round d-pad on glass: four segments around a hub. Touch a segment for
+/// its arrow and hold to repeat; slide onto another to turn, and out past the
+/// rim to repeat faster.
+final class TerminalJoystick: UIView {
+    var onArrow: ((TerminalKey) -> Void)?
+
+    private let face = Face()
+    private var reach: CGFloat = 0
+    private var timer: Timer?
+
+    init() {
+        super.init(frame: .zero)
+        let glass = Glass.surface()
+        glass.isUserInteractionEnabled = false
+        face.isUserInteractionEnabled = false
+        for v in [glass, face] {
+            v.frame = bounds
+            v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            addSubview(v)
+        }
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
+        hold.minimumPressDuration = 0
+        addGestureRecognizer(hold)
+
+        isAccessibilityElement = true
+        accessibilityLabel = "Arrows"
+        accessibilityCustomActions = [("Up", TerminalKey.up), ("Down", .down), ("Left", .left), ("Right", .right)].map { name, k in
+            UIAccessibilityCustomAction(name: name) { [weak self] _ in self?.onArrow?(k); return true }
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func held(_ g: UILongPressGestureRecognizer) {
+        let dx = g.location(in: self).x - bounds.midX
+        let dy = g.location(in: self).y - bounds.midY
+        reach = hypot(dx, dy)
+        switch g.state {
+        case .began, .changed:
+            // The hub is a dead zone: resting there sends nothing.
+            let next: TerminalKey? = reach < bounds.width * 0.17 ? nil
+                : abs(dx) > abs(dy) ? (dx > 0 ? .right : .left)
+                : (dy > 0 ? .down : .up)
+            guard next != face.direction else { return }
+            face.direction = next
+            timer?.invalidate()
+            guard let next else { return }
+            UIDevice.current.playInputClick()
+            UISelectionFeedbackGenerator().selectionChanged()
+            onArrow?(next)
+            repeatArrow(after: 0.35)
+        default:
+            face.direction = nil
+            timer?.invalidate()
+        }
+    }
+
+    private func repeatArrow(after delay: TimeInterval) {
+        timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            guard let self, let direction = self.face.direction else { return }
+            self.onArrow?(direction)
+            // Inside the rim ≈ 12 a second; 40pt beyond it ≈ 30.
+            let past = max(0, self.reach - self.bounds.width / 2)
+            self.repeatArrow(after: max(0.033, 0.08 - Double(past) * 0.0012))
+        }
+    }
+
+    private final class Face: UIView {
+        var direction: TerminalKey? { didSet { if direction != oldValue { setNeedsDisplay() } } }
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isOpaque = false
+            backgroundColor = .clear
+            contentMode = .redraw
+            registerForTraitChanges(Palette.colorTraits) { (v: Face, _) in v.setNeedsDisplay() }
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func draw(_ rect: CGRect) {
+            let c = CGPoint(x: bounds.midX, y: bounds.midY)
+            let outer = min(bounds.width, bounds.height) / 2 - 3
+            let inner = outer * 0.38
+            let gap = CGFloat.pi / 28
+            let segments: [(TerminalKey, CGFloat, String)] = [
+                (.right, 0, "chevron.right"),
+                (.down, .pi / 2, "chevron.down"),
+                (.left, .pi, "chevron.left"),
+                (.up, -.pi / 2, "chevron.up"),
+            ]
+            for (key, angle, symbol) in segments {
+                let on = key == direction
+                let a0 = angle - .pi / 4 + gap, a1 = angle + .pi / 4 - gap
+                let wedge = UIBezierPath(arcCenter: c, radius: outer, startAngle: a0, endAngle: a1, clockwise: true)
+                wedge.addArc(withCenter: c, radius: inner, startAngle: a1, endAngle: a0, clockwise: false)
+                wedge.close()
+                (on ? Palette.accent : Palette.text.withAlphaComponent(0.07)).setFill()
+                wedge.fill()
+                let mid = (outer + inner) / 2
+                guard let glyph = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 7, weight: .heavy))?
+                    .withTintColor(on ? Palette.onAccent : Palette.secondary, renderingMode: .alwaysOriginal) else { continue }
+                glyph.draw(at: CGPoint(x: c.x + cos(angle) * mid - glyph.size.width / 2,
+                                       y: c.y + sin(angle) * mid - glyph.size.height / 2))
+            }
+            Palette.text.withAlphaComponent(0.12).setFill()
+            UIBezierPath(arcCenter: c, radius: inner * 0.4, startAngle: 0, endAngle: 2 * .pi, clockwise: true).fill()
+        }
+    }
 }

@@ -42,7 +42,8 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits, UIScrollV
         alwaysBounceVertical = true
         showsHorizontalScrollIndicator = false
         contentInsetAdjustmentBehavior = .never
-        keyboardDismissMode = .none
+        // Drag the scrollback down into the keyboard to put it away.
+        keyboardDismissMode = .interactive
         delaysContentTouches = false
         canvas.isUserInteractionEnabled = false
         addSubview(canvas)

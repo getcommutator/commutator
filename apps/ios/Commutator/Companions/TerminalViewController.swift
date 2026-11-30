@@ -250,7 +250,6 @@ final class TerminalViewController: UIViewController {
         guard let terminal else { return }
         switch action {
         case let .key(k): terminal.press(k)
-        case let .text(t): terminal.insertText(t)
         case .paste: terminal.pasteFromClipboard()
         case .dismiss: _ = terminal.resignFirstResponder()
         }
