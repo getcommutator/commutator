@@ -101,30 +101,40 @@ fn info_row(theme: &Theme, glyph: AnyElement, label: SharedString) -> gpui::Div 
         .child(div().flex_1().min_w_0().truncate().child(label))
 }
 
-/// The card's status chip: what needs doing first, else the lifecycle state.
+/// The card's status glyph (tooltip label, tint, icon; `None` = spinner):
+/// what needs doing first, else the lifecycle state.
 fn pull_request_status(
     pr: &commutator_proto::ChangeRequestSummary,
     theme: &Theme,
-) -> (&'static str, gpui::Hsla) {
+) -> (&'static str, gpui::Hsla, Option<&'static str>) {
     use commutator_proto::{
         ChangeRequestReviewDecision as Review, ChangeRequestState as State,
         change_request_assessment::CiState,
     };
+    let open = ("Open", theme.success, Some(icons::LUCIDE_CIRCLE_DOT));
     match pr.state {
-        State::Merged => return ("Merged", crate::change_requests::merged_color(theme)),
-        State::Closed => return ("Closed", theme.danger),
+        State::Merged => {
+            return (
+                "Merged",
+                crate::change_requests::merged_color(theme),
+                Some(icons::LUCIDE_GIT_MERGE),
+            );
+        }
+        State::Closed => return ("Closed", theme.danger, Some(icons::LUCIDE_CIRCLE_SLASH)),
         State::Open => {}
     }
     let Some(signals) = &pr.signals else {
-        return ("Open", theme.success);
+        return open;
     };
     match (signals.ci, signals.review_decision) {
-        (CiState::Failed, _) => ("Checks failing", theme.danger),
-        (_, Review::ChangesRequested) => ("Changes requested", theme.warning),
-        (CiState::Pending, _) => ("Checks running", theme.warning),
-        (_, Review::Approved) => ("Approved", theme.success),
-        (_, Review::ReviewRequired) => ("Review required", theme.text_muted),
-        _ => ("Open", theme.success),
+        (CiState::Failed, _) => ("Checks failing", theme.danger, Some(icons::LUCIDE_CIRCLE_X)),
+        (_, Review::ChangesRequested) => {
+            ("Changes requested", theme.warning, Some(icons::DANGER_TRIANGLE))
+        }
+        (CiState::Pending, _) => ("Checks running", theme.warning, None),
+        (_, Review::Approved) => ("Approved", theme.success, Some(icons::LUCIDE_CIRCLE_CHECK)),
+        (_, Review::ReviewRequired) => ("Review required", theme.text_muted, Some(icons::EYE)),
+        _ => open,
     }
 }
 
@@ -433,7 +443,7 @@ impl Shell {
             .change_request_for_chat(&chat)
             .cloned()
             .map(|pr| {
-                let (label, tone) = pull_request_status(&pr, &theme);
+                let (label, tone, status_icon) = pull_request_status(&pr, &theme);
                 let glyph = crate::change_requests::ChangeRequestBadgeModel::from_summary(&pr)
                     .tone
                     .color(&theme);
@@ -442,10 +452,10 @@ impl Shell {
                     .id("session-info-pull-request")
                     .debug_selector(|| "session-info-pull-request".into())
                     .flex()
-                    .items_start()
+                    .items_center()
                     .gap(px(8.0))
+                    .min_h(px(popover::PICKER_ROW_HEIGHT))
                     .px(px(9.0))
-                    .py(px(5.0))
                     .rounded(px(popover::MENU_ITEM_RADIUS))
                     .text_size(crate::typography::ui_rems(13.0))
                     .text_color(theme.text)
@@ -468,47 +478,43 @@ impl Shell {
                     ))
                     .child(
                         div()
+                            .flex_none()
+                            .text_size(px(12.0))
+                            .font_family(theme.font_mono.clone())
+                            .text_color(theme.text_muted)
+                            .child(format!(
+                                "{}{}",
+                                if pr.provider == "gitlab" { "!" } else { "#" },
+                                pr.number
+                            )),
+                    )
+                    .child(
+                        div()
                             .flex_1()
                             .min_w_0()
+                            .truncate()
+                            .child(SharedString::from(pr.title.replace(['\r', '\n'], " "))),
+                    )
+                    // Where it stands, as a glyph; hover names it.
+                    .child(
+                        div()
+                            .id("session-info-pull-request-status")
+                            .flex_none()
                             .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(SharedString::from(pr.title.replace(['\r', '\n'], " "))),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .font_family(theme.font_mono.clone())
-                                            .text_color(theme.text_muted)
-                                            .child(format!(
-                                                "{}{}",
-                                                if pr.provider == "gitlab" { "!" } else { "#" },
-                                                pr.number
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .px(px(7.0))
-                                            .py(px(2.0))
-                                            .rounded(px(5.0))
-                                            .bg(tone.opacity(0.12))
-                                            .text_size(px(11.0))
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(tone)
-                                            .child(label),
-                                    ),
-                            ),
+                            .items_center()
+                            .child(match status_icon {
+                                Some(path) => icon(path)
+                                    .size(px(14.0))
+                                    .text_color(tone)
+                                    .into_any_element(),
+                                None => crate::loaders::ring_spinner(
+                                    "session-info-pull-request-status",
+                                    12.0,
+                                    tone,
+                                )
+                                .into_any_element(),
+                            })
+                            .tooltip(crate::settings::widgets::text_tooltip(label)),
                     )
             });
 

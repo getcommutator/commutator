@@ -1082,8 +1082,8 @@ mod tests {
             assert_eq!(redact_output(url), kept);
         }
         assert_eq!(
-            redact_output("https://github.com/zeronsh/commutator"),
-            "https://github.com/zeronsh/commutator"
+            redact_output("https://github.com/getcommutator/commutator"),
+            "https://github.com/getcommutator/commutator"
         );
     }
 

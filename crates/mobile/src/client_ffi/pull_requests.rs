@@ -107,6 +107,8 @@ pub struct PullRequestItem {
     pub author_avatar_url: Option<String>,
     /// The source branch; empty from older engines.
     pub branch: String,
+    /// The computer that listed it: the one to ask for its detail.
+    pub device_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -167,7 +169,14 @@ impl CoreClient {
         .await
         .unwrap_or_default();
         PullRequestList {
-            items: listing.items.iter().map(item).collect(),
+            items: listing
+                .items
+                .iter()
+                .map(|p| PullRequestItem {
+                    device_id: listing.devices.get(&p.url).cloned().unwrap_or_default(),
+                    ..item(p)
+                })
+                .collect(),
             failures: listing
                 .failures
                 .into_iter()
@@ -262,6 +271,7 @@ fn item(p: &ChangeRequestListItem) -> PullRequestItem {
             .collect(),
         author_avatar_url: p.author.avatar(&p.provider),
         branch: p.head_ref_name.clone(),
+        device_id: String::new(),
     }
 }
 

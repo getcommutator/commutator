@@ -18,8 +18,7 @@
 //!   one ordered outbox, so a chat exists before its first message; every other
 //!   host call (`ListHarnesses`, queue leases, …) is forwarded as is.
 //!
-//! This is how Zeron's desktop (zgx) read a local engine: JSON watches, not doc
-//! sync — the engine serves no Loro updates over IPC.
+//! A local engine is read through JSON watches, not doc sync — the engine serves no Loro updates over IPC.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

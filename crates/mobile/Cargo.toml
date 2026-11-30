@@ -26,6 +26,7 @@ commutator-proto.workspace = true
 commutator-rpc.workspace = true
 commutator-client.workspace = true
 commutator-account.workspace = true
+chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 similar.workspace = true

@@ -1,6 +1,9 @@
 package dev.freethinkel.commutator.android.design
 
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import uniffi.commutator_core.ColorRole
@@ -37,6 +40,16 @@ class TranscriptPalette(dark: Boolean, scheme: ColorScheme, theme: PhonePalette,
             }
         }
     }
+}
+
+/** The current theme's [TranscriptPalette], outside the transcript (a diff's syntax colours). */
+@Composable
+fun rememberTranscriptPalette(): TranscriptPalette {
+    val scheme = MaterialTheme.colorScheme
+    val dark = LocalDarkTheme.current
+    val theme = LocalPhonePalette.current
+    val dynamic = LocalDynamicColor.current
+    return remember(scheme, dark, theme, dynamic) { TranscriptPalette(dark, scheme, theme, dynamic) }
 }
 
 /** Project tones — the desktop's monogram palette, by `project_color_index`. */

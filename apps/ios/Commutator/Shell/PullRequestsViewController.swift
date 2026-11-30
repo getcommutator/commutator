@@ -5,8 +5,7 @@ import UIKit
 /// pull-requests extension): grouped into Authored, Reviewing and Others, with a row of
 /// filters under the title that scrolls away with the list, sorts, and a search that takes
 /// `author:`, `repo:` and `is:draft|approved|mine` beside plain words. A row opens the pull
-/// request on GitHub.
-// ponytail: rows open GitHub; the in-app pull request screen comes later.
+/// request's own screen (`PullRequestViewController`), or the web when no device listed it.
 // ponytail: State (merged/closed) and Labels need the engine to read them; open only, no labels.
 final class PullRequestsViewController: UIViewController, UICollectionViewDelegate, UISearchResultsUpdating {
     private enum Section: Hashable { case filters, group(Group) }
@@ -441,6 +440,11 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: true)
         guard let id = dataSource.itemIdentifier(for: indexPath), id != Self.filtersItem, let url = URL(string: id) else { return }
+        // An older engine names no device to ask for the detail: the web, as before.
+        if let pr = items[id], !pr.deviceId.isEmpty {
+            navigationController?.pushViewController(PullRequestViewController(app: app, item: pr), animated: true)
+            return
+        }
         let safari = SFSafariViewController(url: url)
         safari.preferredControlTintColor = Palette.accent
         present(safari, animated: true)
@@ -740,7 +744,7 @@ final class PullRequestCell: UICollectionViewListCell {
     }
 
     /// A label in its own colour, t3code's (without the dot): a faint wash, the name lifted to read.
-    private static func chip(_ label: PullRequestLabel) -> UIView {
+    static func chip(_ label: PullRequestLabel) -> UIView {
         let text = UILabel()
         text.text = label.name
         text.font = chipFont
@@ -775,26 +779,26 @@ final class PullRequestCell: UICollectionViewListCell {
     }
 }
 
-/// An author's picture, 18 pt round; their initial until it loads, or when it
+/// An author's picture, round (18 pt unless asked); their initial until it loads, or when it
 /// can't (a private GitLab serves avatars to a signed-in browser only). Kept for the session.
 final class AvatarView: UIImageView {
     private static let cache = NSCache<NSString, UIImage>()
     private var url: String?
     private let letter = UILabel()
 
-    init() {
+    init(side: CGFloat = 18) {
         super.init(frame: .zero)
         contentMode = .scaleAspectFill
         clipsToBounds = true
-        layer.cornerRadius = 9
+        layer.cornerRadius = side / 2
         backgroundColor = Palette.chip
-        letter.font = Fonts.ui(.sans, 10.5)
+        letter.font = Fonts.ui(.sans, side * 0.58)
         letter.textColor = Palette.secondary
         letter.textAlignment = .center
-        letter.frame = CGRect(x: 0, y: 0, width: 18, height: 18)
+        letter.frame = CGRect(x: 0, y: 0, width: side, height: side)
         addSubview(letter)
         translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 18), heightAnchor.constraint(equalToConstant: 18)])
+        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: side), heightAnchor.constraint(equalToConstant: side)])
     }
 
     required init?(coder: NSCoder) { fatalError() }

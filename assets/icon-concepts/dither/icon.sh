@@ -1,5 +1,5 @@
 #!/bin/sh
-# scheme-svg.png (the drawing, transparent) -> centred, dithered, on the Zeron plates.
+# scheme-svg.png (the drawing, transparent) -> centred, dithered, on the plates.
 #   sh icon.sh [dot=4] [fill=800] [src=scheme-svg.png]
 set -e
 cd "$(dirname "$0")"
@@ -10,8 +10,8 @@ magick "$SRC" -colorspace gray -colorspace sRGB -trim +repage -resize ${FILL}x${
   -background none -gravity center -extent 1024x1024 scheme-centered.png
 python3 dither.py scheme-centered.png ink.png "$DOT" '#ffffff'
 # light: black ink on the cream plate; dark: the same ink inverted, light on the dark plate
-magick zeron-plate.png ink.png -compose multiply -composite icon-light.png
-magick zeron-plate-dark.png \( ink.png -negate \) -compose screen -composite icon-dark.png
+magick plate.png ink.png -compose multiply -composite icon-light.png
+magick plate-dark.png \( ink.png -negate \) -compose screen -composite icon-dark.png
 python3 - <<'EOF'
 from PIL import Image
 B, G = 460, 24

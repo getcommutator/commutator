@@ -690,6 +690,7 @@ impl Shell {
                 };
                 let (open_id, menu_id, close_id, middle_id) =
                     (id.clone(), id.clone(), id.clone(), id.clone());
+                let full_title = title.clone();
                 crate::surface_chrome::tab_chip(
                     crate::surface_chrome::TabChip {
                         id: "project-chat-tab",
@@ -705,6 +706,8 @@ impl Shell {
                     cx.listener(move |this, _, _, cx| this.archive_chat(close_id.clone(), cx)),
                 )
                 .aria_label("Chat tab")
+                // Titles truncate in the strip; hover shows the whole one.
+                .tooltip(crate::settings::widgets::text_tooltip(full_title))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_chat(open_id.clone(), cx);
                 }))

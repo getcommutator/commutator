@@ -2310,6 +2310,7 @@ fn forwardable(method: &str) -> bool {
             | methods::GET_CHANGE_REQUEST_REPOSITORY
             | methods::GET_CHANGE_REQUEST
             | methods::GET_CHANGE_REQUEST_DIFF
+            | methods::GET_CHANGE_REQUEST_FILE
             | methods::POST_CHANGE_REQUEST_COMMENT
             | methods::ACT_ON_CHANGE_REQUEST
             | methods::POST_CHANGE_REQUEST_REVIEW_COMMENT
@@ -4284,6 +4285,22 @@ impl RpcService for EngineRpc {
                     .await
                     .map_err(change_request_rpc_error)?;
                 RpcReply::value(&value)
+            }
+            methods::GET_CHANGE_REQUEST_FILE => {
+                #[derive(Deserialize)]
+                struct P {
+                    url: String,
+                    path: String,
+                    r#ref: String,
+                }
+                let p: P = parse_params(params)?;
+                let bytes = self
+                    .github
+                    .file_at(&p.url, &p.path, &p.r#ref)
+                    .await
+                    .map_err(change_request_rpc_error)?;
+                use base64::Engine as _;
+                RpcReply::value(&serde_json::json!({ "data": base64::engine::general_purpose::STANDARD.encode(bytes) }))
             }
             // One-shot scoped capture for the Changes pane: `branch` diffs the
             // working tree against merge-base(baseRef, HEAD); `turn` diffs the

@@ -479,7 +479,7 @@ pub const EASE_TAILWIND: CubicBezier = CubicBezier::new(0.4, 0.0, 0.2, 1.0);
 /// CSS `transition-colors` default: 150ms over [`EASE_TAILWIND`] — the temporal
 /// blend every interactive hover wash rides in the original.
 pub const HOVER_FADE: MotionSpec = MotionSpec::new(150, EASE_TAILWIND);
-/// Commutator Icons (icons.zeron.sh) state morph: `--zi-duration: 280ms` over
+/// Commutator Icons state morph: `--zi-duration: 280ms` over
 /// `cubic-bezier(.22, 1, .36, 1)` — the sidebar glyph's panel open ↔ closed.
 pub const GLYPH_STATE: MotionSpec = MotionSpec::new(280, EASE_OUT_QUINT);
 /// CSS `cubic-bezier(0.2, 0, 0, 1)` — fast start, long soft landing.

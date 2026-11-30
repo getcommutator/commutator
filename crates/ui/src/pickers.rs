@@ -4079,7 +4079,7 @@ impl Pickers {
             .selected_space_row()
             .is_some_and(|space| space.git_detected);
         let theme = Theme::of(cx).clone();
-        // The access mode leads the row, git or not (Zeron's layout).
+        // The access mode leads the row, git or not.
         let access_chip = self.access_chip(&theme, false, cx);
         if !git {
             return access_chip.map(|chip| workspace_footer_row().child(chip).into_any_element());
@@ -4159,17 +4159,14 @@ impl Pickers {
         // right after send mints it) still renders the DRAFT footer — the
         // values are identical, so the toolbar never blinks through a
         // half-empty locked state.
-        let (space, session, change_request) = {
+        let (space, session) = {
             let state = self.state.read(cx);
             let space = state.selected_space_row().cloned();
             let session = state
                 .selected_chat
                 .as_ref()
                 .and_then(|_| state.selected_chat_row().cloned());
-            let change_request = session
-                .as_ref()
-                .and_then(|chat| state.change_request_for_chat(chat).cloned());
-            (space, session, change_request)
+            (space, session)
         };
         let row = || {
             // The composer owns the row's animated reveal and negative bottom
@@ -4226,25 +4223,13 @@ impl Pickers {
                         .unwrap_or_else(|| SharedString::from("No ref")),
                     &theme,
                 ));
-            // Checkout + branch stay together. PR and usage form the trailing
-            // status group, independently of the branch label's length.
+            // Checkout + branch stay together. The PR lives in session details.
             return Some(
                 row()
                     .pr_0()
                     .child(left)
                     .child(right)
                     .child(div().flex_1().min_w_0())
-                    .when_some(change_request, |el, summary| {
-                        el.child(div().flex_none().child(
-                            crate::change_requests::pull_request_badge(
-                                "composer-pull-request".into(),
-                                summary,
-                                crate::change_requests::ChangeRequestBadgeSurface::Composer,
-                                Some(chat.device_id.clone()),
-                                &theme,
-                            ),
-                        ))
-                    })
                     .into_any_element(),
             );
         }

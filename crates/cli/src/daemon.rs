@@ -13,7 +13,7 @@ use std::process::Command;
 use anyhow::{Context, bail};
 
 const LAUNCHD_LABEL: &str = "sh.commutator.app";
-/// Same unit name the curl|sh installer (`edge/src/install.sh`) writes, so
+/// The unit the curl|sh installer (`scripts/install.sh`) has this write, so
 /// `commutator daemon …` manages that installation rather than a competing copy.
 const SYSTEMD_UNIT: &str = "commutator.service";
 
@@ -402,12 +402,11 @@ mod tests {
     fn curl_installer_always_starts_the_local_capable_service() {
         // Git for Windows can check out this source fixture with CRLF. These
         // assertions cover the installer directives, not checkout line endings.
-        let installer = include_str!("../../../edge/src/install.sh").replace("\r\n", "\n");
+        // The installer leaves the unit to `commutator daemon install` (whose
+        // unit the test above pins) rather than writing one of its own.
+        let installer = include_str!("../../../scripts/install.sh").replace("\r\n", "\n");
         assert!(!installer.contains("session.json"));
-        assert!(installer.contains("StartLimitIntervalSec=60\n"));
-        assert!(installer.contains("StartLimitBurst=5\n"));
-        assert!(installer.contains("systemctl --user enable commutator"));
-        assert!(installer.contains("systemctl --user restart commutator"));
+        assert!(installer.contains("commutator\" daemon install"));
     }
 
     #[test]

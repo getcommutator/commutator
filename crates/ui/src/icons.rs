@@ -88,7 +88,7 @@ icon_assets![
     (FOLDER_TREE, "folder-tree"),
     // Hand-drawn floppy disk in the Solar Linear style. Workspace editor save.
     (FLOPPY_DISK, "floppy-disk"),
-    // Commutator Icons (icons.zeron.sh): 24px canvas, 1.75px round strokes. The
+    // Commutator Icons: 24px canvas, 1.75px round strokes. The
     // git family shares rails at x=6/18 and 2.25-radius nodes; the carets
     // and arrows are the site's one path pre-rotated per direction.
     (FOLDER, "folder"),
@@ -344,8 +344,7 @@ pub fn icon(path: &'static str) -> Svg {
     svg().path(path).flex_none()
 }
 
-/// The Commutator Icons sidebar glyph (icons.zeron.sh "Sidebar" / "Right
-/// sidebar"): a rounded frame holding a panel whose width morphs 5.5 → 1.75
+/// The Commutator Icons sidebar glyph ("Sidebar" / "Right sidebar"): a rounded frame holding a panel whose width morphs 5.5 → 1.75
 /// as the sidebar closes. gpui SVGs are static, so it is drawn from quads in
 /// the source's 24-unit space, scaled to `size`. `open` is the morph progress
 /// (1 = open; drive it with [`crate::motion::state_t`]); `right` mirrors it.

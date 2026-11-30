@@ -337,6 +337,9 @@ pub mod methods {
     /// opened again.
     pub const RESOLVE_CHANGE_REQUEST_THREAD: &str = "ResolveChangeRequestThread";
     pub const GET_CHANGE_REQUEST_DIFF: &str = "GetChangeRequestDiff";
+    /// One file of a pull request at a revision, base64 (`{url, path, ref}`):
+    /// an image's preview in the diff.
+    pub const GET_CHANGE_REQUEST_FILE: &str = "GetChangeRequestFile";
     /// `{url, action: "approve" | "merge" | "disableAutoMerge" | "ready" |
     /// "close" | "reopen", method?: "squash" | "merge" | "rebase", auto?}` →
     /// `{}`. A refusal is `Failed` with GitHub's reason.

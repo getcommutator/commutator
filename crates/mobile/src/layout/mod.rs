@@ -10,6 +10,7 @@
 
 pub mod display;
 mod markdown;
+pub(crate) use markdown::{geom, syntax_color};
 mod file_icons;
 mod rows;
 pub(crate) mod style;

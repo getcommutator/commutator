@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use commutator_proto::{
-    ChangeRequestFilter, ChangeRequestListItem, ChangeRequestPage, ChangeRequestStateFilter,
+    ChangeRequestDetail, ChangeRequestFilter, ChangeRequestListItem, ChangeRequestPage, ChangeRequestStateFilter,
 };
 use commutator_rpc::methods;
 
@@ -24,6 +24,8 @@ pub struct PullRequestFailure {
 pub struct PullRequestListing {
     /// Every repository's first page, most recently updated first.
     pub items: Vec<ChangeRequestListItem>,
+    /// The device that listed each item, by its url: the one to ask for its detail.
+    pub devices: std::collections::HashMap<String, String>,
     pub failures: Vec<PullRequestFailure>,
     /// No project repository on an online device that GitHub or GitLab knows.
     pub no_repositories: bool,
@@ -91,6 +93,9 @@ impl Client {
             let error = match page {
                 Ok(page) => {
                     listing.no_repositories = false;
+                    for item in &page.items {
+                        listing.devices.insert(item.url.clone(), device_id.clone());
+                    }
                     listing.items.extend(page.items);
                     continue;
                 }
@@ -114,6 +119,133 @@ impl Client {
             .items
             .sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         listing
+    }
+}
+
+impl Client {
+    async fn change_request_call(
+        &self,
+        device_id: &str,
+        method: &str,
+        mut params: serde_json::Value,
+    ) -> Result<serde_json::Value, ClientError> {
+        if self.inner.is_demo() {
+            return Err(ClientError::Unsupported("pull requests in Demo mode".into()));
+        }
+        params["targetDeviceId"] = device_id.into();
+        self.inner.host_rpc(device_id, method, params).await
+    }
+
+    /// `GetChangeRequest`: one pull request with its description, activity,
+    /// files and checks, read by `device_id`.
+    pub async fn pull_request(
+        &self,
+        device_id: &str,
+        url: &str,
+        refresh: bool,
+    ) -> Result<ChangeRequestDetail, ClientError> {
+        let value = self
+            .change_request_call(
+                device_id,
+                methods::GET_CHANGE_REQUEST,
+                serde_json::json!({ "url": url, "refresh": refresh }),
+            )
+            .await?;
+        serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))
+    }
+
+    /// `GetChangeRequestDiff`: the unified patch between the two revisions
+    /// the detail named.
+    pub async fn pull_request_diff(
+        &self,
+        device_id: &str,
+        url: &str,
+        base_ref_oid: &str,
+        head_ref_oid: &str,
+        refresh: bool,
+    ) -> Result<String, ClientError> {
+        let mut params = serde_json::json!({ "url": url, "refresh": refresh });
+        if !base_ref_oid.is_empty() {
+            params["baseRefOid"] = base_ref_oid.into();
+        }
+        if !head_ref_oid.is_empty() {
+            params["headRefOid"] = head_ref_oid.into();
+        }
+        let value = self
+            .change_request_call(device_id, methods::GET_CHANGE_REQUEST_DIFF, params)
+            .await?;
+        serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))
+    }
+
+    /// `GetChangeRequestFile`: one file of the request at `rev`, raw (an
+    /// image's preview in the diff).
+    pub async fn pull_request_file(&self, device_id: &str, url: &str, path: &str, rev: &str) -> Result<Vec<u8>, ClientError> {
+        let value = self
+            .change_request_call(device_id, methods::GET_CHANGE_REQUEST_FILE, serde_json::json!({ "url": url, "path": path, "ref": rev }))
+            .await
+            // An engine from before the call: say what fixes it.
+            .map_err(|e| match e {
+                ClientError::Unsupported(_) => ClientError::Unsupported(
+                    "Update Commutator on the computer that reads this pull request to preview its images.".into(),
+                ),
+                e => e,
+            })?;
+        use base64::Engine as _;
+        let data = value["data"].as_str().ok_or_else(|| ClientError::HostError("no file data".into()))?;
+        base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|e| ClientError::HostError(e.to_string()))
+    }
+
+    /// `ActOnChangeRequest`: `{action, method?, auto?}` (approve, merge,
+    /// ready, close, reopen, disableAutoMerge).
+    pub async fn act_on_pull_request(
+        &self,
+        device_id: &str,
+        url: &str,
+        mut action: serde_json::Value,
+    ) -> Result<(), ClientError> {
+        action["url"] = url.into();
+        self.change_request_call(device_id, methods::ACT_ON_CHANGE_REQUEST, action)
+            .await
+            .map(|_| ())
+    }
+
+    /// `PostChangeRequestComment`: a comment on the conversation.
+    pub async fn comment_on_pull_request(
+        &self,
+        device_id: &str,
+        url: &str,
+        body: &str,
+    ) -> Result<(), ClientError> {
+        self.change_request_call(
+            device_id,
+            methods::POST_CHANGE_REQUEST_COMMENT,
+            serde_json::json!({ "url": url, "body": body }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// `PostChangeRequestReviewComment`: a comment on one line of the diff
+    /// at `commit_id`, posted at once (GitHub; no pending review).
+    pub async fn comment_on_pull_request_line(
+        &self,
+        device_id: &str,
+        url: &str,
+        commit_id: &str,
+        path: &str,
+        line: u32,
+        side: &str,
+        body: &str,
+    ) -> Result<(), ClientError> {
+        self.change_request_call(
+            device_id,
+            methods::POST_CHANGE_REQUEST_REVIEW_COMMENT,
+            serde_json::json!({ "url": url, "commitId": commit_id, "path": path, "line": line, "side": side, "body": body }),
+        )
+        .await
+        .map(|_| ())
     }
 }
 

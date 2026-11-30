@@ -266,7 +266,7 @@ async fn repository_identity_spans_worktrees_and_clones() {
     assert_eq!(repos.repository_identity(&linked).await.unwrap(), identity);
     git(
         &repo,
-        &["remote", "add", "origin", "git@github-alias:zeronsh/old-name.git"],
+        &["remote", "add", "origin", "git@github-alias:acme/old-name.git"],
     )
     .await;
     let clone = temp.path().join("clone");
@@ -277,7 +277,7 @@ async fn repository_identity_spans_worktrees_and_clones() {
     .await;
     git(
         &clone,
-        &["remote", "set-url", "origin", "https://github.com/zeronsh/new-name"],
+        &["remote", "set-url", "origin", "https://github.com/acme/new-name"],
     )
     .await;
     assert_eq!(repos.repository_identity(&repo).await.unwrap(), identity);
@@ -351,12 +351,12 @@ async fn repository_identity_spans_worktrees_and_clones() {
     .await;
     git(
         &shallow,
-        &["remote", "set-url", "origin", "https://GitHub.com/ZeronSH/Commutator.git"],
+        &["remote", "set-url", "origin", "https://GitHub.com/GetCommutator/Commutator.git"],
     )
     .await;
     assert_eq!(
         repos.repository_identity(&shallow).await.unwrap(),
-        "github.com/zeronsh/commutator"
+        "github.com/getcommutator/commutator"
     );
 
     // No commits yet: the remote (origin, else the first), then a

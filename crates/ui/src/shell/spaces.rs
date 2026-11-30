@@ -6295,7 +6295,11 @@ impl Shell {
             subline,
             Some(status),
             fold,
-        );
+        )
+        // A worktree's name truncates in the sidebar; hover shows it whole.
+        .when(nested, |row| {
+            row.tooltip(crate::settings::widgets::text_tooltip(label.to_string()))
+        });
         let header = if deleting_worktree {
             // Inert while its folder goes.
             header.opacity(0.45)
@@ -6559,6 +6563,7 @@ impl Shell {
             deleting_spinner.or(merged_delete),
         )
         .opacity(if deleting { 0.35 } else { 0.6 })
+        .tooltip(crate::settings::widgets::text_tooltip(menu_label.clone()))
         .when_some(cleanup.filter(|_| !deleting), |row, target| {
             let menu = super::worktree_cleanup::RowMenu {
                 space_id: space_id.clone(),

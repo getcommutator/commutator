@@ -34,6 +34,8 @@ const SSH_CONFIG_TIMEOUT: Duration = Duration::from_secs(3);
 const GITHUB_REPOSITORY_QUERY: &str =
     "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner } }";
 const GITHUB_OUTPUT_LIMIT: usize = 1024 * 1024;
+/// A pull request file read for its preview (an image), at most.
+const FILE_LIMIT: usize = 8 * 1024 * 1024;
 const GITHUB_RESULT_LIMIT: &str = "20";
 const GITHUB_JSON_FIELDS: &str = "number,title,url,state,baseRefName,headRefName,updatedAt,isCrossRepository,headRepositoryOwner";
 const GITHUB_SEARCH_QUERY: &str = "query($search: String!, $owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { nameWithOwner } search(query: $search, type: ISSUE, first: 50, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { author { login avatarUrl } headRefName labels(first: 20) { nodes { name color } } headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } number title url state isDraft mergeable reviewDecision createdAt updatedAt additions deletions repository { nameWithOwner } } } } }";
@@ -683,6 +685,62 @@ impl GitHubCli {
         rest_comment(&value)
     }
 
+    /// One file of the request's repository at `rev` (a 40-hex commit), raw:
+    /// GitHub's contents API, GitLab's repository files. Capped at
+    /// [`FILE_LIMIT`]; past it, or for a path that isn't one, `Decode`.
+    pub async fn file_at(&self, url: &str, path: &str, rev: &str) -> Result<Vec<u8>, ChangeRequestError> {
+        if !commutator_proto::change_request_assessment::valid_head_oid(rev)
+            || path.is_empty()
+            || path.starts_with('/')
+            || path.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+        {
+            return Err(ChangeRequestError::Decode);
+        }
+        let encode = |s: &str| {
+            s.bytes()
+                .map(|b| match b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+                    _ => format!("%{b:02X}"),
+                })
+                .collect::<String>()
+        };
+        let (program, args, env) = if let Some((project, _)) = gitlab::merge_request_url(url) {
+            let endpoint = format!(
+                "projects/{}/repository/files/{}/raw?ref={rev}",
+                project.path.replace('/', "%2F"),
+                encode(path)
+            );
+            ("glab", vec!["api".into(), "--hostname".into(), project.host, endpoint], vec![("NO_PROMPT".to_string(), "1".to_string())])
+        } else {
+            let url = validated_pull_request_url(url)?;
+            let parsed = reqwest::Url::parse(&url).map_err(|_| ChangeRequestError::Decode)?;
+            let parts: Vec<_> = parsed.path().trim_matches('/').split('/').collect();
+            let path: Vec<_> = path.split('/').map(encode).collect();
+            let endpoint = format!("repos/{}/{}/contents/{}?ref={rev}", parts[0], parts[1], path.join("/"));
+            ("gh", vec!["api".into(), "-H".into(), "Accept: application/vnd.github.raw".into(), endpoint], github_request().env)
+        };
+        let output = self
+            .runner
+            .run(ProcessRequest {
+                program: program.into(),
+                args,
+                stdin: None,
+                cwd: None,
+                env,
+                timeout: GITHUB_TIMEOUT,
+                output_limit: FILE_LIMIT,
+            })
+            .await
+            .map_err(classify_run_error)?;
+        if !output.success {
+            return Err(classify_github_failure(&output.stderr));
+        }
+        if output.stdout_truncated {
+            return Err(ChangeRequestError::Decode);
+        }
+        Ok(output.stdout)
+    }
+
     /// A reply in a review thread (GitHub's
     /// `addPullRequestReviewThreadReply`, by the thread's id).
     pub async fn reply_to_thread(
@@ -815,7 +873,7 @@ impl GitHubCli {
         if diff {
             args.push("--color=never".into());
         } else {
-            args.extend(["--json".into(), "title,body,url,number,author,baseRefName,headRefName,headRefOid,baseRefOid,state,isDraft,reviewDecision,mergeable,additions,deletions,comments,reviews,files,statusCheckRollup,labels,reviewRequests,commits,createdAt,updatedAt,mergedAt,closedAt,autoMergeRequest".into()]);
+            args.extend(["--json".into(), "title,body,url,number,author,baseRefName,headRefName,headRefOid,baseRefOid,state,isDraft,reviewDecision,mergeable,additions,deletions,comments,reviews,files,statusCheckRollup,labels,reviewRequests,assignees,commits,createdAt,updatedAt,mergedAt,closedAt,autoMergeRequest".into()]);
         }
         let output = self
             .runner
@@ -4810,6 +4868,21 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
 
         let (result, _) = resolve_with(&source, command_success(json)).await;
         assert_eq!(result.unwrap().unwrap().number, 97);
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_file_reads_raw_at_its_revision() {
+        let runner = FakeProcessRunner::with_responses([command_success(b"PNG".to_vec())]);
+        let github = GitHubCli::with_runner(runner.clone());
+        let rev = "a".repeat(40);
+        let bytes = github.file_at("https://github.com/o/r/pull/7", "docs/my shot.png", &rev).await.unwrap();
+        assert_eq!(bytes, b"PNG");
+        let args = &runner.requests()[0].args;
+        assert_eq!(args.last().unwrap(), &format!("repos/o/r/contents/docs/my%20shot.png?ref={rev}"));
+        // Nothing outside the repository, nothing but a commit.
+        assert!(github.file_at("https://github.com/o/r/pull/7", "../x.png", &rev).await.is_err());
+        assert!(github.file_at("https://github.com/o/r/pull/7", "x.png", "main").await.is_err());
+        assert_eq!(runner.requests().len(), 1);
     }
 
     #[tokio::test]

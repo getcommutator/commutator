@@ -4,7 +4,7 @@
 //! the profile used by the next engine start without mutating a live runtime.
 //!
 //! The command line is `commutator_cli`'s (shared with the engine helper). With
-//! no subcommand it opens the desktop window (`commutator_ui`, Zeron 0.2's GPUI
+//! no subcommand it opens the desktop window (`commutator_ui`, the GPUI
 //! interface), which connects to a running engine or embeds one.
 
 use commutator_cli::{Engines, Launch};

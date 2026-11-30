@@ -1,4 +1,4 @@
-//! Settings › Browser › History (Zeron's `settings/browser_history`): one card
+//! Settings › Browser › History: one card
 //! for what's kept (whether, and clearing a span of it); under it the pages
 //! themselves, searched from one field and laid out by day, as a browser's
 //! history is read. Each row is the site's initial, the page's title and

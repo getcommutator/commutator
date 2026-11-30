@@ -111,7 +111,7 @@ private fun CoroutineScope.run(model: AppModel, failure: String, work: suspend (
 }
 
 @Composable
-private fun ConfirmDialog(title: String, message: String, action: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+internal fun ConfirmDialog(title: String, message: String, action: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
