@@ -368,10 +368,6 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits, UIScrollV
 
     // MARK: Keyboard (UIKeyInput)
 
-    /// The key bar, above the software keyboard.
-    var accessory: UIView?
-    override var inputAccessoryView: UIView? { accessory }
-
     override var canBecomeFirstResponder: Bool { true }
 
     override func becomeFirstResponder() -> Bool {

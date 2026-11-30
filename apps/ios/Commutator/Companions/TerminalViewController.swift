@@ -2,7 +2,7 @@ import UIKit
 
 /// A chat's terminal: a shell on the chat's host, in its folder. The title
 /// menu switches between the chat's terminals (and opens another); the key
-/// bar rides the keyboard; connection, exit and reconnect states show on a
+/// bar sits under it, on the keyboard when that's up; connection, exit and reconnect states show on a
 /// glass pill at the bottom.
 final class TerminalViewController: UIViewController {
     private let app: AppModel
@@ -11,7 +11,6 @@ final class TerminalViewController: UIViewController {
     private var terminal: TerminalView?
     private let keys = TerminalKeyBar()
     private let status = TerminalStatusPill()
-    private let keyboardButton = Glass.circleButton(symbol: "keyboard", size: 48, pointSize: 18)
     private let loader = StatusGlyph(.spinner)
     private var tabToken: AnyObject?
     private var storeToken: AnyObject?
@@ -53,22 +52,21 @@ final class TerminalViewController: UIViewController {
         status.onAction = { [weak self] in self?.statusAction() }
         view.addSubview(status)
 
-        keyboardButton.addAction(UIAction { [weak self] _ in _ = self?.terminal?.becomeFirstResponder() }, for: .touchUpInside)
-        keyboardButton.accessibilityLabel = "Show keyboard"
-        keyboardButton.accessibilityIdentifier = "terminal-keyboard"
-        view.addSubview(keyboardButton)
+        // The key bar stays: on the keyboard when it's up, above the home
+        // indicator when it's away.
+        keys.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(keys)
 
-        view.keyboardLayoutGuide.usesBottomSafeArea = false
         NSLayoutConstraint.activate([
             loader.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             loader.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor, constant: -40),
             loader.widthAnchor.constraint(equalToConstant: 12),
             loader.heightAnchor.constraint(equalToConstant: 12),
             status.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            status.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
-            status.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
-            keyboardButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            keyboardButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            status.bottomAnchor.constraint(equalTo: keys.topAnchor, constant: -12),
+            keys.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            keys.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            keys.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
         ])
         status.isHidden = true
         storeToken = app.terminals.observe { [weak self] chat in
@@ -155,21 +153,20 @@ final class TerminalViewController: UIViewController {
         t.modifiers = { [weak self] in self?.keys.modifiers ?? KeyModifiers(ctrl: false, alt: false, shift: false) }
         t.consumeModifiers = { [weak self] in self?.keys.consume() }
         t.onAddToMessage = { [weak self] text in self?.addToMessage(text) }
-        t.onFirstResponderChange = { [weak self] focused in self?.setKeyboardButtonVisible(!focused) }
+        t.onFirstResponderChange = { [weak self] focused in self?.keys.keyboardShown = focused }
         view.insertSubview(t, at: 0)
         NSLayoutConstraint.activate([
             t.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             t.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             t.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-            t.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            t.bottomAnchor.constraint(equalTo: keys.topAnchor),
         ])
-        t.accessory = keys
         terminal = t
         tabToken = tab.observe { [weak self] in self?.syncState() }
         syncTitle()
         syncState()
         if wasFocused { _ = t.becomeFirstResponder() }
-        setKeyboardButtonVisible(!t.isFirstResponder)
+        keys.keyboardShown = t.isFirstResponder
     }
 
     private func tabsMenu() -> UIMenu {
@@ -235,15 +232,6 @@ final class TerminalViewController: UIViewController {
         }
     }
 
-    private func setKeyboardButtonVisible(_ visible: Bool) {
-        let ended = current.map { !$0.isLive } ?? false
-        let show = visible && !ended
-        UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.keyboardButton.alpha = show ? 1 : 0
-            self.keyboardButton.transform = show ? .identity : CGAffineTransform(scaleX: 0.6, y: 0.6)
-        }
-    }
-
     // MARK: Keys
 
     private func perform(_ action: TerminalKeyBar.Action) {
@@ -251,7 +239,7 @@ final class TerminalViewController: UIViewController {
         switch action {
         case let .key(k): terminal.press(k)
         case .paste: terminal.pasteFromClipboard()
-        case .dismiss: _ = terminal.resignFirstResponder()
+        case .keyboard: _ = terminal.isFirstResponder ? terminal.resignFirstResponder() : terminal.becomeFirstResponder()
         }
     }
 
