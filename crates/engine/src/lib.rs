@@ -59,6 +59,7 @@ pub mod keep_running;
 pub mod heap;
 pub mod managed;
 pub mod mcp_servers;
+pub mod peer_mirror;
 mod model_catalogs;
 pub mod profile;
 pub mod project_actions;
@@ -643,6 +644,8 @@ pub struct Engine {
 pub struct EngineRuntime {
     core: EngineCore,
     host_relay: std::sync::Mutex<Option<commutator_rpc::HostRelay>>,
+    /// The account's other machines' rows, mirrored into the lists clients see.
+    peer_mirror: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Desktop banners for this engine's sessions (desktop engines only).
     notifier: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -690,6 +693,15 @@ impl EngineRuntime {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
+        if let Some(mirror) = self
+            .peer_mirror
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            mirror.abort();
+        }
+        self.core.workspace.clear_peers();
         self.core.disconnect_edge();
     }
 
@@ -914,13 +926,16 @@ impl Engine {
         // this one through its relay, and it reaches theirs.
         let host_relay = auth.account().map(|account| {
             commutator_sync::net_path::spawn_path_monitor();
-            core.set_links(commutator_rpc::LinkCache::new(commutator_rpc::LinkCacheConfig::new(
+            let links = commutator_rpc::LinkCache::new(commutator_rpc::LinkCacheConfig::new(
                 account.server_url.clone(),
                 account.token_source(),
-            )));
+            ));
+            core.set_links(links.clone());
             tracing::info!(server = %account.server_url, "hosting this machine's device room");
-            core.start_account_relay(&account)
+            let mirror = peer_mirror::spawn(core.workspace.clone(), links, account.clone());
+            (core.start_account_relay(&account), mirror)
         });
+        let (host_relay, peer_mirror) = host_relay.unzip();
 
         // Desktops show banners; any machine signed in to a server also
         // notifies the account's phones.
@@ -929,6 +944,7 @@ impl Engine {
         Ok(EngineRuntime {
             core,
             host_relay: std::sync::Mutex::new(host_relay),
+            peer_mirror: std::sync::Mutex::new(peer_mirror),
             notifier: std::sync::Mutex::new(notifier),
         })
     }

@@ -116,7 +116,7 @@ const ATTACHMENT_WAIT_RECHECK: std::time::Duration = std::time::Duration::from_s
 
 /// Transfer attempt outcome: transient failures retry (the link may heal),
 /// permanent ones stop (the host actively refused, or the bytes are gone).
-enum TransferError {
+pub(crate) enum TransferError {
     Transient(String),
     Permanent(String),
 }
@@ -3661,7 +3661,7 @@ impl DocHost {
     /// new engines interoperate). Timeouts mark the link suspect —
     /// `invalidate` drops the cached socket so the retry dials fresh instead
     /// of feeding a zombie pipe forever (2026-08-19 incident).
-    async fn push_attachments(
+    pub(crate) async fn push_attachments(
         &self,
         target: &str,
         transfers: &[crate::uploads::AttachmentTransfer],

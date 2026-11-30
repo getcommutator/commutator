@@ -120,39 +120,8 @@ impl PairDialog {
     }
 }
 
-/// One of the account's machines, as its server lists them
-/// (ListAccountDevices): what Other devices shows, the servers Add a server
-/// paired among them. The workspace's own registry holds this device alone.
-#[derive(Clone, PartialEq, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AccountMachine {
-    id: String,
-    name: String,
-    /// `machine` (runs an engine) or `client` (a phone).
-    kind: String,
-    online: bool,
-    /// Epoch seconds.
-    last_seen: i64,
-    /// This device.
-    current: bool,
-}
-
-/// The machines Other devices lists from ListAccountDevices' reply: the
-/// account's engines but this one. Pure.
-fn other_machines(reply: &serde_json::Value) -> Vec<AccountMachine> {
-    let devices: Vec<AccountMachine> =
-        serde_json::from_value(reply["devices"].clone()).unwrap_or_default();
-    devices
-        .into_iter()
-        .filter(|d| d.kind == "machine" && !d.current)
-        .collect()
-}
-
 pub struct DevicesPage {
     state: Entity<AppState>,
-    /// The account's other machines, re-read while the page is open.
-    machines: Vec<AccountMachine>,
-    _machines_poll: Option<Task<()>>,
     scroll: widgets::PageScroll,
     rename: Option<RenameDialog>,
     /// Add a server: a minted pair code, and the minting task while one runs.
@@ -179,8 +148,6 @@ impl DevicesPage {
         let observe = cx.observe(&state, |_, _, cx| cx.notify());
         let mut page = Self {
             state,
-            machines: Vec::new(),
-            _machines_poll: None,
             scroll: widgets::PageScroll::default(),
             rename: None,
             pair: None,
@@ -195,38 +162,7 @@ impl DevicesPage {
             _observe: observe,
         };
         page.check_engine(cx);
-        page.poll_machines(cx);
         page
-    }
-
-    /// Reads the account's machines now and every 15 s while the page lives
-    /// (presence moves at the engines' heartbeat), so a server Add a server
-    /// paired shows up once its engine signs in. An engine that doesn't
-    /// answer, or no account, lists none.
-    fn poll_machines(&mut self, cx: &mut Context<Self>) {
-        let state = self.state.clone();
-        self._machines_poll = Some(cx.spawn(async move |this, cx| {
-            loop {
-                let engine = state.read_with(cx, |s, _| s.engine().cloned());
-                if let Some(engine) = engine {
-                    let reply = engine
-                        .client()
-                        .call(methods::LIST_ACCOUNT_DEVICES, serde_json::json!({}))
-                        .await;
-                    let machines = reply.map(|r| other_machines(&r)).unwrap_or_default();
-                    let alive = this.update(cx, |page, cx| {
-                        if page.machines != machines {
-                            page.machines = machines;
-                            cx.notify();
-                        }
-                    });
-                    if alive.is_err() {
-                        return;
-                    }
-                }
-                cx.background_executor().timer(Duration::from_secs(15)).await;
-            }
-        }));
     }
 
     /// One read per visit. Engines that don't answer it (older, headless)
@@ -898,50 +834,6 @@ impl Render for DevicesPage {
                     .into_any_element()
             },
         );
-        // The account's machines the registry doesn't hold (a local workspace
-        // holds none): name and presence, from the account's server.
-        let machine_rows: Vec<AnyElement> = self
-            .machines
-            .iter()
-            .filter(|m| !others.iter().any(|(_, (d, _))| d.id == m.id))
-            .enumerate()
-            .map(|(n, machine)| {
-                // Open drives that machine's engine in this window; this
-                // machine, listed while the window is on another, brings it home.
-                let home = self.state.read(cx).is_home_device(&machine.id);
-                let target = (!home).then(|| machine.id.clone());
-                let open = widgets::text_action(&theme, widgets::ActionTone::Filled, "Open")
-                    .id(("machine-open", n))
-                    .tab_index(0)
-                    .role(gpui::Role::Button)
-                    .aria_label(format!("Open {} in this window", machine.name))
-                    .focus_visible(|s| s.border_2().border_color(theme.accent))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        AppState::open_machine(this.state.clone(), target.clone(), cx);
-                    }));
-                let presence = if machine.online {
-                    div()
-                        .text_color(theme.success_muted)
-                        .child(SharedString::from("Online"))
-                } else {
-                    let seen = DateTime::from_timestamp(machine.last_seen, 0);
-                    div().child(SharedString::from(format!(
-                        "Last seen {}",
-                        format_last_seen(seen, now)
-                    )))
-                };
-                widgets::card_row(&theme, n == 0 && add_server_row.is_none() && others.is_empty())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(160.0))
-                            .child(widgets::row_title(&theme, machine.name.clone()))
-                            .child(widgets::meta_line(&theme, vec![presence.into_any_element()])),
-                    )
-                    .child(div().flex_none().flex().items_center().child(open))
-                    .into_any_element()
-            })
-            .collect();
         let others_block = {
             let mut block = widgets::section_card(&theme).mt(px(8.0));
             let mut first = true;
@@ -949,14 +841,7 @@ impl Render for DevicesPage {
                 block = block.child(row);
                 first = false;
             }
-            let no_machines = machine_rows.is_empty();
-            block = block.children(machine_rows);
-            if !no_machines {
-                first = false;
-            }
-            if local_scope {
-                block
-            } else if others.is_empty() && no_machines {
+            if others.is_empty() {
                 block.child(
                     widgets::card_row(&theme, first).child(
                         div()
@@ -978,17 +863,7 @@ impl Render for DevicesPage {
         let card = div()
             .flex()
             .flex_col()
-            .child(
-                widgets::section_label(
-                    &theme,
-                    if self.state.read(cx).machine().is_some() {
-                        "Opened in this window"
-                    } else {
-                        "This device"
-                    },
-                )
-                .mt(px(28.0)),
-            )
+            .child(widgets::section_label(&theme, "This device").mt(px(28.0)))
             .child(local_block)
             // A local-only workspace lists no other devices, only Add a server.
             .when(show_others, |el| {
@@ -1080,18 +955,6 @@ mod tests {
         let copy = devices_subtitle(Some(WorkspaceScope::Local));
         assert!(copy.contains("local workspace"));
         assert!(!copy.contains("synced"));
-    }
-
-    #[test]
-    fn other_machines_are_the_accounts_engines_but_this_one() {
-        let reply = serde_json::json!({ "devices": [
-            { "id": "mac", "name": "Mac", "kind": "machine", "online": true, "lastSeen": 1, "current": true },
-            { "id": "vps", "name": "vps", "kind": "machine", "online": false, "lastSeen": 2, "current": false },
-            { "id": "phone", "name": "iPhone", "kind": "client", "online": false, "lastSeen": 3, "current": false },
-        ]});
-        let ids: Vec<_> = other_machines(&reply).into_iter().map(|m| m.id).collect();
-        assert_eq!(ids, ["vps"]);
-        assert!(other_machines(&serde_json::json!({})).is_empty());
     }
 
     #[test]

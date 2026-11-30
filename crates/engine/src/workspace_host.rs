@@ -137,6 +137,14 @@ struct WorkspaceHostInner {
     devices_tx: watch::Sender<Vec<Device>>,
     sessions_tx: watch::Sender<Vec<Session>>,
     spaces_tx: watch::Sender<Vec<Space>>,
+    /// The account's other machines' own rows, mirrored over the relay
+    /// (`peer_mirror`): shown to clients beside this registry's, never written
+    /// into it, so nothing here (sync, saves, local consumers) takes them for
+    /// this device's.
+    peers_tx: watch::Sender<Peers>,
+    /// Chats created on another machine from here, by id, before the
+    /// machine's own row comes back through the mirror.
+    peer_routes: Mutex<std::collections::HashMap<String, String>>,
     sidebar_preferences_tx: watch::Sender<SidebarPreferencesState>,
     room: Mutex<Option<Arc<RegistryClient>>>,
     /// [`WorkspaceHost::registry_synced`], published when it changes so
@@ -370,6 +378,8 @@ impl WorkspaceHost {
                 devices_tx,
                 sessions_tx,
                 spaces_tx,
+                peers_tx: watch::Sender::new(Peers::default()),
+                peer_routes: Mutex::default(),
                 sidebar_preferences_tx,
                 room: Mutex::new(None),
                 registry_synced_tx: watch::Sender::new(true),
@@ -641,6 +651,83 @@ impl WorkspaceHost {
         let doc = lock(&self.inner.reg);
         self.inner.publish_sidebar_preferences(&doc, synced);
         self.inner.sidebar_preferences_tx.borrow().clone()
+    }
+
+    // ── the account's other machines (peer_mirror) ─────────────────────────
+
+    /// Replace what machine `device_id` showed of itself, or add it.
+    pub fn set_peer(&self, device_id: &str, update: impl FnOnce(&mut PeerRows)) {
+        self.inner.peers_tx.send_modify(|peers| {
+            update(peers.entry(device_id.to_owned()).or_default());
+        });
+    }
+
+    /// Forget machine `device_id` (it left the account).
+    pub fn drop_peer(&self, device_id: &str) {
+        self.inner.peers_tx.send_if_modified(|peers| peers.remove(device_id).is_some());
+    }
+
+    /// Forget every machine (signed out).
+    pub fn clear_peers(&self) {
+        self.inner.peers_tx.send_if_modified(|peers| {
+            let had = !peers.is_empty();
+            peers.clear();
+            had
+        });
+    }
+
+    /// The machine hosting chat `chat_id`, when it's another of the account's.
+    pub fn peer_chat_host(&self, chat_id: &str) -> Option<String> {
+        let peers = self.inner.peers_tx.borrow();
+        peers
+            .iter()
+            .find(|(_, p)| p.chats.iter().any(|c| c.id == chat_id))
+            .map(|(id, _)| id.clone())
+            .or_else(|| lock(&self.inner.peer_routes).get(chat_id).cloned())
+    }
+
+    /// Chat `chat_id` was just created on machine `device_id`: calls about it
+    /// go there before its row comes back through the mirror.
+    // ponytail: kept for the process's life, a few ids per chat created
+    pub fn route_peer_chat(&self, chat_id: &str, device_id: &str) {
+        lock(&self.inner.peer_routes).insert(chat_id.to_owned(), device_id.to_owned());
+    }
+
+    /// The machine holding project `space_id`, when it's another of the account's.
+    pub fn peer_space_host(&self, space_id: &str) -> Option<String> {
+        let peers = self.inner.peers_tx.borrow();
+        peers.iter().find(|(_, p)| p.spaces.iter().any(|s| s.id == space_id)).map(|(id, _)| id.clone())
+    }
+
+    /// Whether `device_id` is another of the account's machines mirrored here.
+    pub fn is_peer(&self, device_id: &str) -> bool {
+        self.inner.peers_tx.borrow().contains_key(device_id)
+    }
+
+    /// What clients see of the chats: this registry's and the other machines'.
+    pub fn watch_chats_view(&self) -> watch::Receiver<Vec<Chat>> {
+        merged_view(self.watch_chats(), self.inner.peers_tx.subscribe(), |p| &p.chats, |c| &c.device_id)
+    }
+
+    /// What clients see of the projects: this registry's and the other machines'.
+    pub fn watch_spaces_view(&self) -> watch::Receiver<Vec<Space>> {
+        merged_view(self.watch_spaces(), self.inner.peers_tx.subscribe(), |p| &p.spaces, |s| &s.device_id)
+    }
+
+    /// What clients see of the devices: this registry's and the other machines'.
+    pub fn watch_devices_view(&self) -> watch::Receiver<Vec<Device>> {
+        merged_view(
+            self.watch_devices(),
+            self.inner.peers_tx.subscribe(),
+            |p| p.device.as_slice(),
+            |d| &d.id,
+        )
+    }
+
+    /// What clients see of the sessions: [`Self::merged_sessions_watch`]'s and
+    /// the other machines'.
+    pub fn sessions_view(&self, local: watch::Receiver<Vec<Session>>) -> watch::Receiver<Vec<Session>> {
+        merged_view(self.merged_sessions_watch(local), self.inner.peers_tx.subscribe(), |p| &p.sessions, |s| &s.device_id)
     }
 
     /// WatchSessions source: remote devices' rows from the registry merged with
@@ -1684,6 +1771,51 @@ async fn workspace_task(weak: Weak<WorkspaceHostInner>, mut changed_rx: watch::R
     }
 }
 
+/// The account's other machines' own rows, by their device id.
+pub type Peers = std::collections::BTreeMap<String, PeerRows>;
+
+/// What one of the account's other machines shows of itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PeerRows {
+    /// Its device row, once known.
+    pub device: Option<Device>,
+    pub spaces: Vec<Space>,
+    pub chats: Vec<Chat>,
+    pub sessions: Vec<Session>,
+}
+
+/// A client's view of one kind of row: `local`'s, but those of a mirrored
+/// machine (a stale copy in this registry; the machine's own win), then each
+/// machine's (`rows`), kept current as either side changes. Ends with its
+/// last receiver.
+fn merged_view<T: Clone + PartialEq + Send + Sync + 'static>(
+    mut local: watch::Receiver<Vec<T>>,
+    mut peers: watch::Receiver<Peers>,
+    rows: fn(&PeerRows) -> &[T],
+    device_of: fn(&T) -> &str,
+) -> watch::Receiver<Vec<T>> {
+    let merge = move |local: &[T], peers: &Peers| -> Vec<T> {
+        let mut out: Vec<T> = local.iter().filter(|row| !peers.contains_key(device_of(row))).cloned().collect();
+        for peer in peers.values() {
+            out.extend(rows(peer).iter().cloned());
+        }
+        out
+    };
+    let (tx, rx) = watch::channel(merge(&local.borrow(), &peers.borrow()));
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                changed = local.changed() => if changed.is_err() { break },
+                changed = peers.changed() => if changed.is_err() { break },
+                () = tx.closed() => break,
+            }
+            let merged = merge(&local.borrow_and_update(), &peers.borrow_and_update());
+            publish_if_changed(&tx, merged);
+        }
+    });
+    rx
+}
+
 fn publish_if_changed<T: PartialEq>(sender: &watch::Sender<T>, value: T) {
     sender.send_if_modified(|current| {
         if *current == value {
@@ -1709,6 +1841,45 @@ fn device_name_on_boot(existing_name: Option<&str>, detected_name: &str) -> Stri
 mod tests {
 
     use super::{device_name_on_boot, linked_worktree_root};
+
+    /// Another machine's mirrored rows show in the views clients watch, its
+    /// own over a stale copy in this registry, and never in the registry's
+    /// lists this engine's own consumers read; calls about them find it.
+    #[tokio::test]
+    async fn peers_show_in_the_views_only() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let host = WorkspaceHost::open(
+            Arc::new(DocsStore::open(dir.path()).unwrap()),
+            WorkspaceHostConfig {
+                device_id: "mac".into(),
+                device_name: "Mac".into(),
+                platform: "macos".into(),
+                org_id: "o".into(),
+                user_id: "u".into(),
+                local_only: true,
+            },
+        )
+        .unwrap();
+        host.create_space("mine", "mac", "/m", None, false).unwrap();
+        host.create_space("stale", "dev", "/old", None, false).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let mut theirs = host.watch_spaces().borrow().iter().find(|s| s.id == "stale").unwrap().clone();
+        theirs.id = "theirs".into();
+        let spaces = host.watch_spaces_view();
+        host.set_peer("dev", |peer| peer.spaces = vec![theirs]);
+        host.route_peer_chat("new-chat", "dev");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let ids = |rows: &[Space]| rows.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&spaces.borrow()), ["mine", "theirs"]);
+        assert_eq!(ids(&host.watch_spaces().borrow()), ["mine", "stale"]);
+        assert_eq!(host.peer_space_host("theirs").as_deref(), Some("dev"));
+        assert_eq!(host.peer_space_host("mine"), None);
+        assert_eq!(host.peer_chat_host("new-chat").as_deref(), Some("dev"));
+        host.drop_peer("dev");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(ids(&spaces.borrow()), ["mine", "stale"]);
+    }
 
     /// A crash loses nothing local: what is on disk 1.5 s after a local
     /// write holds it, even while server changes keep arriving (their long

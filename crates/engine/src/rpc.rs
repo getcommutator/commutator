@@ -1545,6 +1545,80 @@ impl EngineRpc {
         self.forward(target, methods::APPLY_UPDATE, params).await
     }
 
+    /// The other machine a call is about, when it names a chat or project
+    /// mirrored from one (or, creating one, a machine) and doesn't name its
+    /// device already (a forwarded call does, so forwards cannot loop).
+    fn peer_target(&self, method: &str, params: &serde_json::Value) -> Option<String> {
+        if params.get("targetDeviceId").is_some() || !(forwardable(method) || peer_routed(method)) {
+            return None;
+        }
+        let workspace = &self.workspace;
+        let peer_device = |key: &str| params[key].as_str().filter(|id| workspace.is_peer(id)).map(str::to_owned);
+        if method == methods::MUTATE {
+            match params["op"].as_str() {
+                // This device's own sidebar, and what only the account or
+                // the chat's own host may change.
+                Some("changeSidebarPin" | "removeDevice" | "setChatHost") => return None,
+                Some("createChat") => {
+                    return match params["spaceId"].as_str() {
+                        Some(space) => workspace.peer_space_host(space),
+                        None => peer_device("deviceId"),
+                    };
+                }
+                Some("createSpace" | "renameDevice") => return peer_device("deviceId"),
+                _ => {}
+            }
+        }
+        // A tool blob's ref starts with its chat's id.
+        let blob_chat = params["blobRef"].as_str().and_then(|r| r.split('/').next());
+        params["chatId"]
+            .as_str()
+            .or(blob_chat)
+            .and_then(|chat| workspace.peer_chat_host(chat))
+            .or_else(|| params["spaceId"].as_str().and_then(|space| workspace.peer_space_host(space)))
+    }
+
+    /// Forward a call about another machine's chat or project there: a sent
+    /// message's attachments go first, and a chat created there is routed
+    /// there from then on, before its row comes back through the mirror.
+    async fn forward_to_peer(
+        &self,
+        target: &str,
+        method: &str,
+        mut params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        if commutator_rpc::peer_refused(method, &params) {
+            return Err(RpcError::Failed(format!(
+                "{method}: only that device's own window can do that. It's waiting for you there."
+            )));
+        }
+        if method == methods::QUEUE_COMMAND
+            && let Some(transfers) = params.as_object_mut().and_then(|p| p.remove("transfers"))
+        {
+            let transfers: Vec<crate::uploads::AttachmentTransfer> =
+                serde_json::from_value(transfers).map_err(|e| RpcError::BadParams(e.to_string()))?;
+            // ponytail: bytes before the command, one attempt; Zeron's
+            // durable retry needed the chat doc synced here
+            self.doc_host
+                .push_attachments(target, &transfers)
+                .await
+                .map_err(|e| {
+                    let (crate::doc_host::TransferError::Transient(why)
+                    | crate::doc_host::TransferError::Permanent(why)) = e;
+                    RpcError::Failed(format!("the attachments didn't reach that machine: {why}"))
+                })?;
+        }
+        let created = (method == methods::MUTATE && params["op"] == "createChat")
+            .then(|| params["chatId"].as_str().map(str::to_owned))
+            .flatten();
+        params["targetDeviceId"] = target.into();
+        let reply = self.forward(target, method, params).await?;
+        if let Some(chat) = created {
+            self.workspace.route_peer_chat(&chat, target);
+        }
+        Ok(reply)
+    }
+
     async fn forward(
         &self,
         target: &str,
@@ -2218,6 +2292,38 @@ fn warm_signed_out(
             .any(|account| account.harness == harness && account.active)
 }
 
+/// Calls about one chat or project that aren't [`forwardable`] by a named
+/// device, but go to the machine holding it when that's another of the
+/// account's (`EngineRpc::peer_target`).
+fn peer_routed(method: &str) -> bool {
+    matches!(
+        method,
+        methods::MUTATE
+            | methods::RETRY_DELIVERY
+            | methods::FOCUS_CHAT
+            | methods::FETCH_TOOL_BLOB
+            | methods::READ_TOOL_OUTPUT
+            | methods::READ_CHAT_IMAGE_CHUNK
+            | methods::GET_CHECKOUT_DIFF
+            | methods::GET_CHECKOUT_FILE_DIFF_TEXT
+            | methods::WATCH_CHECKOUT_DIFFS
+            | methods::LIST_CHECKPOINTS
+            | methods::GET_CHECKPOINT_DIFF
+            | methods::ROLLBACK_TO_CHECKPOINT
+            | methods::DISCARD_WORKING_TREE
+            | methods::LIST_BACKGROUND_COMMANDS
+            | methods::WATCH_BACKGROUND_COMMANDS
+            | methods::READ_BACKGROUND_TASK_OUTPUT
+            | methods::STOP_BACKGROUND_TASK
+            | methods::WATCH_WAITING_MESSAGES
+            | methods::REMOVE_HELD_SEND
+            | methods::WATCH_PREVIEWS
+            | methods::WATCH_WORKSPACE_GIT_STATUS
+            | methods::RUN_PROJECT_ACTION
+            | methods::RESOLVE_CHANGE_REQUEST_THREAD
+    )
+}
+
 fn forwardable(method: &str) -> bool {
     matches!(
         method,
@@ -2413,6 +2519,11 @@ where
 
 /// Whether a watch asked for changes only (`{"changes": true}`): opt-in,
 /// so older viewports keep the whole list on every change.
+/// A watch asked by another machine mirroring this one: this one's own rows.
+fn own_only(params: &serde_json::Value) -> bool {
+    params.get("ownOnly").and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
 fn wants_changes(params: &serde_json::Value) -> bool {
     params.get("changes").and_then(|v| v.as_bool()).unwrap_or(false)
 }
@@ -2904,6 +3015,15 @@ impl RpcService for EngineRpc {
         // account's devices with its own deadline and error words.
         if method == methods::DEVICE_STATS {
             return self.device_stats(params).await;
+        }
+        // A chat or project on another of the account's machines (mirrored
+        // here by peer_mirror) is that machine's to answer for, named or not.
+        let mut params = params;
+        if let Some(target) = self.peer_target(method, &params) {
+            if !forwardable(method) || method == methods::QUEUE_COMMAND {
+                return self.forward_to_peer(&target, method, params).await;
+            }
+            params["targetDeviceId"] = target.into();
         }
         // Device-addressed routing: forward calls that target another device over its
         // relay. The target compares the id to its own, so forwards cannot loop.
@@ -3876,29 +3996,43 @@ impl RpcService for EngineRpc {
                 );
                 Ok(RpcReply::Stream(Box::pin(stream)))
             }
-            methods::WATCH_CHATS if wants_changes(&params) => Ok(RpcReply::Stream(
-                keyed_changes_stream(self.workspace.watch_chats(), "id"),
-            )),
+            // A client sees the account's other machines' rows too; another
+            // machine mirroring this one asks for this one's own (`ownOnly`),
+            // so rows never echo back to where they came from.
             methods::WATCH_CHATS => {
-                Ok(RpcReply::Stream(watch_stream(self.workspace.watch_chats())))
+                let chats = match own_only(&params) {
+                    true => self.workspace.watch_chats(),
+                    false => self.workspace.watch_chats_view(),
+                };
+                if wants_changes(&params) {
+                    return Ok(RpcReply::Stream(keyed_changes_stream(chats, "id")));
+                }
+                Ok(RpcReply::Stream(watch_stream(chats)))
             }
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),
             ))),
-            methods::WATCH_DEVICES if wants_changes(&params) => Ok(RpcReply::Stream(
-                keyed_changes_stream(self.workspace.watch_devices(), "id"),
-            )),
-            methods::WATCH_DEVICES => Ok(RpcReply::Stream(watch_stream(
-                self.workspace.watch_devices(),
-            ))),
-            methods::WATCH_SPACES => Ok(RpcReply::Stream(watch_stream(
-                self.workspace.watch_spaces(),
-            ))),
+            methods::WATCH_DEVICES => {
+                let devices = match own_only(&params) {
+                    true => self.workspace.watch_devices(),
+                    false => self.workspace.watch_devices_view(),
+                };
+                if wants_changes(&params) {
+                    return Ok(RpcReply::Stream(keyed_changes_stream(devices, "id")));
+                }
+                Ok(RpcReply::Stream(watch_stream(devices)))
+            }
+            methods::WATCH_SPACES => Ok(RpcReply::Stream(watch_stream(match own_only(&params) {
+                true => self.workspace.watch_spaces(),
+                false => self.workspace.watch_spaces_view(),
+            }))),
             methods::WATCH_SESSIONS => {
                 // Local live statuses merged with remote devices' workspace rows.
-                let merged = self
-                    .workspace
-                    .merged_sessions_watch(self.sessions.watch_sessions());
+                let local = self.sessions.watch_sessions();
+                let merged = match own_only(&params) {
+                    true => self.workspace.merged_sessions_watch(local),
+                    false => self.workspace.sessions_view(local),
+                };
                 if wants_changes(&params) {
                     return Ok(RpcReply::Stream(keyed_changes_stream(merged, "chatId")));
                 }
