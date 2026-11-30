@@ -3426,7 +3426,49 @@ impl Changes {
 
     // ---- rendering ----
 
+    /// Code text scrolls its file's plane only while it is under the pointer;
+    /// this keeps the same horizontal gesture working over gutters, headers
+    /// and empty split cells. Moved text stops propagation, so no double step.
     fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let content = self.render_row_content(ix, window, cx);
+        let handle = (!self.wrap_lines)
+            .then(|| {
+                let file = self.rows.get(ix)?.file();
+                Some(self.parsed.as_ref()?.horizontal.get(file)?.scroll.clone())
+            })
+            .flatten();
+        let Some(handle) = handle else {
+            return content;
+        };
+        div()
+            .w_full()
+            .on_scroll_wheel(move |event: &gpui::ScrollWheelEvent, window, cx| {
+                let delta = event.delta.pixel_delta(px(DIFF_LINE_HEIGHT));
+                let amount = if event.modifiers.shift && delta.x == px(0.0) {
+                    delta.y
+                } else if delta.x.abs() > delta.y.abs() {
+                    delta.x
+                } else {
+                    return;
+                };
+                let offset = handle.offset();
+                let x = (offset.x + amount).clamp(-handle.max_offset().x, px(0.0));
+                if x != offset.x {
+                    handle.set_offset(gpui::point(x, offset.y));
+                    window.refresh();
+                    cx.stop_propagation();
+                }
+            })
+            .child(content)
+            .into_any_element()
+    }
+
+    fn render_row_content(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(parsed) = &self.parsed else {
             return gpui::Empty.into_any_element();
         };
