@@ -182,7 +182,14 @@ impl Client {
     pub async fn pull_request_file(&self, device_id: &str, url: &str, path: &str, rev: &str) -> Result<Vec<u8>, ClientError> {
         let value = self
             .change_request_call(device_id, methods::GET_CHANGE_REQUEST_FILE, serde_json::json!({ "url": url, "path": path, "ref": rev }))
-            .await?;
+            .await
+            // An engine from before the call: say what fixes it.
+            .map_err(|e| match e {
+                ClientError::Unsupported(_) => ClientError::Unsupported(
+                    "Update Commutator on the computer that reads this pull request to preview its images.".into(),
+                ),
+                e => e,
+            })?;
         use base64::Engine as _;
         let data = value["data"].as_str().ok_or_else(|| ClientError::HostError("no file data".into()))?;
         base64::engine::general_purpose::STANDARD

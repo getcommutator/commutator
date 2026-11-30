@@ -68,27 +68,55 @@ final class PullRequestMarkdownView: UIStackView {
 extension NSAttributedString.Key {
     /// Inline code's tint, drawn as the chat's rounded chip by `ChipLayoutManager`.
     static let inlineCodeChip = NSAttributedString.Key("commutator.inlineCodeChip")
+    /// A paragraph's baseline from its line's top, as the chat places it.
+    static let chatBaseline = NSAttributedString.Key("commutator.chatBaseline")
 }
 
-/// Draws `.inlineCodeChip` runs as the chat does: a rounded chip around the code's glyphs, 2pt
-/// above their ascent and below their descent (not the line's height), a little wider than them.
-private final class ChipLayoutManager: NSLayoutManager {
+/// Lays lines out as the chat does (each line's baseline at its `.chatBaseline`) and draws
+/// `.inlineCodeChip` runs as the chat does: a rounded chip from 2pt above the code's ascent to
+/// 2pt below its descent on that baseline, over the code and its 4pt kerned either side.
+private final class ChipLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
+    override init() {
+        super.init()
+        delegate = self
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func layoutManager(
+        _ layoutManager: NSLayoutManager,
+        shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<CGRect>,
+        lineFragmentUsedRect: UnsafeMutablePointer<CGRect>,
+        baselineOffset: UnsafeMutablePointer<CGFloat>,
+        in textContainer: NSTextContainer,
+        forGlyphRange glyphRange: NSRange
+    ) -> Bool {
+        let at = characterIndexForGlyph(at: glyphRange.location)
+        guard let storage = textStorage, at < storage.length,
+              let base = storage.attribute(.chatBaseline, at: at, effectiveRange: nil) as? CGFloat else { return false }
+        baselineOffset.pointee = base
+        return true
+    }
+
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
         guard let storage = textStorage else { return }
         let characters = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
         storage.enumerateAttribute(.inlineCodeChip, in: characters) { value, range, _ in
             guard let tint = value as? UIColor, let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? UIFont else { return }
-            let lift = storage.attribute(.baselineOffset, at: range.location, effectiveRange: nil) as? CGFloat ?? 0
+            let pad = 4 * ChatType.k(font.pointSize * CGFloat(ChatType.scale.body / ChatType.scale.inlineCode))
             let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
             enumerateLineFragments(forGlyphRange: glyphs) { line, _, container, lineGlyphs, _ in
                 let part = NSIntersectionRange(glyphs, lineGlyphs)
                 guard part.length > 0 else { return }
                 var chip = self.boundingRect(forGlyphRange: part, in: container)
-                let baseline = line.minY + self.location(forGlyphAt: part.location).y - lift
+                let baseline = line.minY + self.location(forGlyphAt: part.location).y
                 chip.origin.y = baseline - font.ascender - 2
                 chip.size.height = font.ascender - font.descender + 4
-                chip = chip.insetBy(dx: -3, dy: 0).offsetBy(dx: origin.x, dy: origin.y)
+                // The glyphs' rect holds the kern after them; the pad before is the glyph's before.
+                chip.origin.x -= pad
+                chip.size.width += pad
+                chip = chip.offsetBy(dx: origin.x, dy: origin.y)
                 tint.setFill()
                 UIBezierPath(roundedRect: chip, cornerRadius: 5).fill()
             }
@@ -111,7 +139,8 @@ private final class MarkdownTextView: UITextView {
         backgroundColor = .clear
         textContainerInset = .zero
         textContainer.lineFragmentPadding = 0
-        linkTextAttributes = [.foregroundColor: Palette.accent]
+        // The runs carry the chat's link look (its colour, medium, underlined).
+        linkTextAttributes = [.foregroundColor: Palette.color(.link)]
         setContentCompressionResistancePriority(.required, for: .vertical)
     }
 

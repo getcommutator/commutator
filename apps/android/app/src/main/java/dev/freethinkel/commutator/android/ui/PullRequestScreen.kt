@@ -1,6 +1,7 @@
 package dev.freethinkel.commutator.android.ui
 
 import android.content.Context
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.TextLayoutResult
@@ -582,6 +583,12 @@ private const val CODE_CHIP = "code-chip"
 private fun ChipText(text: AnnotatedString, style: TextStyle, color: Color, chip: Color, chipSize: TextUnit, modifier: Modifier) {
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val chips = remember(text) { text.getStringAnnotations(CODE_CHIP, 0, text.length) }
+    // The code face's own ascent and descent at its size, as the chat's chip measures them.
+    val measurer = rememberTextMeasurer()
+    val code = remember(measurer, chipSize) {
+        val m = measurer.measure("x", TextStyle(fontFamily = IoskeleyMono, fontSize = chipSize))
+        m.firstBaseline to (m.size.height - m.firstBaseline)
+    }
     Text(
         text,
         style = style,
@@ -589,7 +596,7 @@ private fun ChipText(text: AnnotatedString, style: TextStyle, color: Color, chip
         onTextLayout = { layout = it },
         modifier = modifier.drawBehind {
             val l = layout ?: return@drawBehind
-            val size = chipSize.toPx()
+            val (ascent, descent) = code
             val (pad, radius) = 2.dp.toPx() to 5.dp.toPx()
             for (c in chips) {
                 for (line in l.getLineForOffset(c.start)..l.getLineForOffset(maxOf(c.end - 1, c.start))) {
@@ -601,8 +608,8 @@ private fun ChipText(text: AnnotatedString, style: TextStyle, color: Color, chip
                     val baseline = l.getLineBaseline(line)
                     drawRoundRect(
                         chip,
-                        topLeft = Offset(minOf(x0, x1) - 3.dp.toPx(), baseline - size * 0.93f - pad),
-                        size = Size(kotlin.math.abs(x1 - x0) + 6.dp.toPx(), size * 1.18f + 2 * pad),
+                        topLeft = Offset(minOf(x0, x1), baseline - ascent - pad),
+                        size = Size(kotlin.math.abs(x1 - x0), ascent + descent + 2 * pad),
                         cornerRadius = CornerRadius(radius),
                     )
                 }
@@ -768,16 +775,22 @@ private fun BodyText(markdown: String) {
     val blocks = remember(markdown) { markdownBlocks(markdown) }
     // The chat's markdown rhythm (sp follows the font scale, as the transcript's text does).
     val t = remember { markdownTypeScale() }
-    val style = MaterialTheme.typography.bodyLarge.copy(fontSize = t.body.sp, lineHeight = t.bodyLine.sp)
-    val linkStyle = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary))
+    // The chat's line box: the text centred in it, nothing trimmed.
+    val style = MaterialTheme.typography.bodyLarge.copy(
+        fontSize = t.body.sp,
+        lineHeight = t.bodyLine.sp,
+        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+    )
+    val palette = rememberTranscriptPalette()
+    val linkStyle = TextLinkStyles(SpanStyle(color = Color(palette[ColorRole.LINK])))
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    val palette = rememberTranscriptPalette()
     // `chips`: inline code tagged CODE_CHIP for ChipText's rounded chips, else a plain background.
     fun runs(runs: List<MarkdownRun>, bold: Boolean = false, chips: Boolean = false) = buildAnnotatedString {
         for (run in runs) {
+            // The chat's weights: bold is semibold, a link medium (and underlined, in the link colour).
             val span = SpanStyle(
-                fontWeight = if (run.bold) FontWeight.Bold else if (bold) FontWeight.SemiBold else null,
+                fontWeight = if (run.bold || bold) FontWeight.SemiBold else if (run.link != null && !run.code) FontWeight.Medium else null,
                 fontStyle = if (run.italic) FontStyle.Italic else null,
                 fontFamily = if (run.code) IoskeleyMono else null,
                 // Inline code at the chat's size relative to the text around it.
@@ -785,12 +798,14 @@ private fun BodyText(markdown: String) {
                 // Inline code as the chat paints it: the theme's inline-code ink on its tint.
                 color = if (run.code) Color(palette[ColorRole.INLINE_CODE_TEXT]) else Color.Unspecified,
                 background = if (run.code && !chips) Color(palette[ColorRole.INLINE_CODE_BACKGROUND]) else Color.Unspecified,
-                textDecoration = if (run.strike) TextDecoration.LineThrough else null,
+                textDecoration = if (run.strike) TextDecoration.LineThrough else if (run.link != null && !run.code) TextDecoration.Underline else null,
             )
             val link = run.link
             val start = length
-            if (link != null) withLink(LinkAnnotation.Url(link, linkStyle)) { withStyle(span) { append(run.text) } }
-            else withStyle(span) { append(run.text) }
+            // The chat's pad either side of a chip, as a thin space inside it.
+            val shown = if (run.code && chips) "\u2009${run.text}\u2009" else run.text
+            if (link != null) withLink(LinkAnnotation.Url(link, linkStyle)) { withStyle(span) { append(shown) } }
+            else withStyle(span) { append(shown) }
             if (run.code && chips) addStringAnnotation(CODE_CHIP, "", start, length)
         }
     }
@@ -1141,7 +1156,11 @@ private fun DiffImage(source: DiffImageSource) {
     val result = image
     when {
         result == null -> Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
-        result.isFailure -> Text("Couldn't load the image.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        result.isFailure -> Text(
+            "Couldn't load the image. " + ((result.exceptionOrNull() as? CoreException)?.reason() ?: "It isn't an image this phone can draw."),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         else -> {
             val picture = result.getOrThrow()
             val natural = with(LocalDensity.current) { picture.width.toDp() }

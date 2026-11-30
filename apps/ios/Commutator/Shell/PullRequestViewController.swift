@@ -727,12 +727,14 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
                 out.append(NSAttributedString(string: String(repeating: "─", count: 24), attributes: [.font: Fonts.ui(.sans, size), .foregroundColor: color]))
             }
             out.append(runs(block.runs, face: face, size: textSize, color: color, chips: true))
-            // The chat's line height, the text centred in it.
+            // The chat's line box, its baseline where the chat's (`style::baseline`): the base
+            // font's ascent and descent centred in it. `ChipLayoutManager` places each line by it.
             para.minimumLineHeight = line
             para.maximumLineHeight = line
+            let base = Fonts.ui(face, textSize)
             let range = NSRange(location: start, length: out.length - start)
             out.addAttribute(.paragraphStyle, value: para, range: range)
-            out.addAttribute(.baselineOffset, value: (line - Fonts.ui(face, textSize).lineHeight) / 4, range: range)
+            out.addAttribute(.chatBaseline, value: (line - (base.ascender - base.descender)) / 2 + base.ascender, range: range)
         }
         return out
     }
@@ -742,11 +744,17 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     /// `MarkdownTextView`), else a plain background (a label's).
     static func runs(_ runs: [MarkdownRun], face: FaceRole, size textSize: CGFloat, color: UIColor, chips: Bool = false) -> NSAttributedString {
         let out = NSMutableAttributedString()
-        for run in runs {
-            let strong = face == .sansSemibold
+        let strong = face == .sansSemibold
+        // The chat's 4pt either side of a chip, as advance: kerning on the glyph before it and
+        // on its own last glyph.
+        let chipPad = 4 * ChatType.k(textSize)
+        for run in runs where !run.text.isEmpty {
+            // The chat's weights: bold is semibold, a link medium (and underlined).
+            let link = run.link.flatMap(URL.init(string:))
             let runFace: FaceRole = run.code ? .mono
-                : run.bold && run.italic ? .sansBoldItalic : run.bold ? .sansBold
-                : run.italic ? (strong ? .sansSemiboldItalic : .sansItalic) : face
+                : run.bold || strong ? (run.italic ? .sansSemiboldItalic : .sansSemibold)
+                : link != nil ? .sansMedium
+                : run.italic ? .sansItalic : face
             // Inline code at the chat's size relative to the text around it.
             let codeSize = textSize * CGFloat(ChatType.scale.inlineCode / ChatType.scale.body)
             var attrs: [NSAttributedString.Key: Any] = [
@@ -757,10 +765,16 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             if run.code {
                 attrs[.foregroundColor] = Palette.color(.inlineCodeText)
                 attrs[chips ? .inlineCodeChip : .backgroundColor] = Palette.color(.inlineCodeBackground)
+                if chips, out.length > 0 { out.addAttribute(.kern, value: chipPad, range: NSRange(location: out.length - 1, length: 1)) }
             }
             if run.strike { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            if let link = run.link.flatMap(URL.init(string:)) { attrs[.link] = link }
-            out.append(NSAttributedString(string: run.text, attributes: attrs))
+            if let link {
+                attrs[.link] = link
+                if !run.code { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+            }
+            let piece = NSMutableAttributedString(string: run.text, attributes: attrs)
+            if run.code, chips { piece.addAttribute(.kern, value: chipPad, range: NSRange(location: piece.length - 1, length: 1)) }
+            out.append(piece)
         }
         return out
     }
@@ -1114,14 +1128,16 @@ final class DiffImageCell: UITableViewCell {
         fit(width: 1, height: 1, fixed: 120)
         spinner.startAnimating()
         task = Task { @MainActor [weak self, weak table] in
-            let image = (try? await load()).flatMap(UIImage.init(data:))
+            var failure = "It isn't an image this phone can draw."
+            var image: UIImage?
+            do { image = UIImage(data: try await load()) } catch { failure = PullRequestViewController.message(error) }
             guard !Task.isCancelled, let self, self.key == key else { return }
             self.spinner.stopAnimating()
             if let image {
                 Self.cache.setObject(image, forKey: key as NSString)
                 self.show(image)
             } else {
-                self.note.text = "Couldn't load the image."
+                self.note.text = "Couldn't load the image. \(failure)"
                 self.note.isHidden = false
             }
             UIView.performWithoutAnimation { table?.performBatchUpdates(nil) }
