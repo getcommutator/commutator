@@ -1,7 +1,7 @@
 import UIKit
 
 /// The keys a phone keyboard lacks, on glass above it: Esc, Tab, a sticky
-/// modifier (Ctrl by default; touch and hold for Alt or Shift. Tap for the
+/// modifier (Ctrl until another is picked; touch and hold for Alt or Shift. Tap for the
 /// next key, tap again to lock), paste, putting the keyboard away, and a
 /// round joystick for the arrows pinned at the trailing edge.
 final class TerminalKeyBar: UIInputView {
@@ -15,15 +15,9 @@ final class TerminalKeyBar: UIInputView {
 
     enum Latch { case off, once, locked }
 
-    enum Modifier: CaseIterable {
+    enum Modifier: String, CaseIterable {
         case ctrl, alt, shift
-        var title: String {
-            switch self {
-            case .ctrl: "ctrl"
-            case .alt: "alt"
-            case .shift: "shift"
-            }
-        }
+        var title: String { rawValue }
         var label: String {
             switch self {
             case .ctrl: "Control"
@@ -33,7 +27,14 @@ final class TerminalKeyBar: UIInputView {
         }
     }
 
-    private(set) var modifier: Modifier = .ctrl { didSet { styleModifier() } }
+    private static let modifierDefault = "terminal.keyBar.modifier"
+    /// The one picked last, across terminals and launches.
+    private(set) var modifier = UserDefaults.standard.string(forKey: modifierDefault).flatMap(Modifier.init) ?? .ctrl {
+        didSet {
+            UserDefaults.standard.set(modifier.rawValue, forKey: Self.modifierDefault)
+            styleModifier()
+        }
+    }
     private(set) var latch: Latch = .off { didSet { styleModifier() } }
 
     var modifiers: KeyModifiers {
