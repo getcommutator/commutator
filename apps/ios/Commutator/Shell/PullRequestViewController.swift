@@ -767,7 +767,11 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
                 .font: Fonts.ui(runFace, run.code && face != .mono ? textSize - 1.5 : textSize),
                 .foregroundColor: color,
             ]
-            if run.code { attrs[.backgroundColor] = Palette.codeBackground }
+            // Inline code as the chat paints it: the theme's inline-code ink on its tint.
+            if run.code {
+                attrs[.foregroundColor] = Palette.color(.inlineCodeText)
+                attrs[.backgroundColor] = Palette.color(.inlineCodeBackground)
+            }
             if run.strike { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if let link = run.link.flatMap(URL.init(string:)) { attrs[.link] = link }
             out.append(NSAttributedString(string: run.text, attributes: attrs))

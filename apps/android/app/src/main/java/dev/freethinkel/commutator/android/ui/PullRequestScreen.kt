@@ -1,6 +1,7 @@
 package dev.freethinkel.commutator.android.ui
 
 import android.content.Context
+import uniffi.commutator_core.ColorRole
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -647,7 +648,9 @@ private fun BodyText(markdown: String, style: TextStyle = MaterialTheme.typograp
                 fontWeight = if (run.bold || bold) FontWeight.Bold else null,
                 fontStyle = if (run.italic) FontStyle.Italic else null,
                 fontFamily = if (run.code) IoskeleyMono else null,
-                background = if (run.code) codeBg else Color.Unspecified,
+                // Inline code as the chat paints it: the theme's inline-code ink on its tint.
+                color = if (run.code) Color(palette[ColorRole.INLINE_CODE_TEXT]) else Color.Unspecified,
+                background = if (run.code) Color(palette[ColorRole.INLINE_CODE_BACKGROUND]) else Color.Unspecified,
                 textDecoration = if (run.strike) TextDecoration.LineThrough else null,
             )
             val link = run.link
@@ -718,7 +721,7 @@ private fun BodyText(markdown: String, style: TextStyle = MaterialTheme.typograp
                     }
                     is MarkdownBlockKind.Image -> RemoteImage(kind.url, kind.alt, Modifier.weight(1f), linkStyle)
                     else -> Text(
-                        remember(block, linkStyle, codeBg) { runs(block.runs) },
+                        remember(block, linkStyle, palette) { runs(block.runs) },
                         style = blockStyle,
                         color = color,
                         modifier = Modifier.weight(1f),
