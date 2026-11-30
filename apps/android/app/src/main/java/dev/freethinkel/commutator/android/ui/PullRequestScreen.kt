@@ -925,6 +925,7 @@ private fun RemoteImage(url: String, alt: String, modifier: Modifier, linkStyle:
         )
     } else {
         val natural = with(LocalDensity.current) { picture.width.toDp() }
+        var viewing by remember { mutableStateOf(false) }
         Box(modifier) {
             Image(
                 picture,
@@ -933,10 +934,12 @@ private fun RemoteImage(url: String, alt: String, modifier: Modifier, linkStyle:
                     .widthIn(max = natural)
                     .fillMaxWidth()
                     .aspectRatio(picture.width.toFloat() / maxOf(picture.height, 1))
-                    .clip(RoundedCornerShape(8.dp)),
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { viewing = true },
                 contentScale = ContentScale.Fit,
             )
         }
+        if (viewing) ImageViewer(picture) { viewing = false }
     }
 }
 
@@ -1164,12 +1167,15 @@ private fun DiffImage(source: DiffImageSource) {
         else -> {
             val picture = result.getOrThrow()
             val natural = with(LocalDensity.current) { picture.width.toDp() }
+            var viewing by remember { mutableStateOf(false) }
             Image(
                 picture,
                 null,
-                Modifier.padding(vertical = 6.dp).widthIn(max = natural).fillMaxWidth().aspectRatio(picture.width.toFloat() / maxOf(picture.height, 1)).clip(RoundedCornerShape(8.dp)),
+                Modifier.padding(vertical = 6.dp).widthIn(max = natural).fillMaxWidth().aspectRatio(picture.width.toFloat() / maxOf(picture.height, 1)).clip(RoundedCornerShape(8.dp))
+                    .clickable { viewing = true },
                 contentScale = ContentScale.Fit,
             )
+            if (viewing) ImageViewer(picture) { viewing = false }
         }
     }
 }

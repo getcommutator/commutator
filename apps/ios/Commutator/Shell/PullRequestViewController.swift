@@ -1084,6 +1084,8 @@ final class DiffImageCell: UITableViewCell {
         picture.contentMode = .scaleAspectFit
         picture.layer.cornerRadius = 8
         picture.clipsToBounds = true
+        picture.isUserInteractionEnabled = true
+        picture.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openImage)))
         note.font = Fonts.ui(.sans, TypeScale.size(14))
         note.textColor = Palette.secondary
         note.numberOfLines = 0
@@ -1142,6 +1144,11 @@ final class DiffImageCell: UITableViewCell {
             }
             UIView.performWithoutAnimation { table?.performBatchUpdates(nil) }
         }
+    }
+
+    @objc private func openImage() {
+        guard let image = picture.image, let vc = findViewController() else { return }
+        vc.present(ImageViewer(image: image, source: picture), animated: true)
     }
 
     private func show(_ image: UIImage) {

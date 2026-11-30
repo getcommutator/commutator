@@ -277,6 +277,8 @@ private final class MarkdownImageView: UIView {
         image.contentMode = .scaleAspectFit
         image.layer.cornerRadius = 8
         image.clipsToBounds = true
+        image.isUserInteractionEnabled = true
+        image.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openImage)))
         alt.isEditable = false
         alt.isScrollEnabled = false
         alt.backgroundColor = .clear
@@ -319,6 +321,11 @@ private final class MarkdownImageView: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func openImage() {
+        guard let picture = image.image, let vc = findViewController() else { return }
+        vc.present(ImageViewer(image: picture, source: image), animated: true)
+    }
 
     private func show(_ picture: UIImage) {
         image.image = picture
