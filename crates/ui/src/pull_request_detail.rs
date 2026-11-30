@@ -2487,9 +2487,8 @@ fn pill(glyph: &'static str, label: &'static str, color: gpui::Hsla) -> gpui::Di
         .items_center()
         .gap(px(5.0))
         .rounded(px(6.0))
-        .border_1()
-        .border_color(color.opacity(0.35))
-        .bg(color.opacity(0.1))
+        // A wash alone: an outline on top made the pill read cheap.
+        .bg(color.opacity(0.12))
         .text_color(color)
         .text_size(px(12.0))
         .font_weight(gpui::FontWeight::MEDIUM)
