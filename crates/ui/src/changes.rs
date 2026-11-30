@@ -4340,8 +4340,9 @@ impl Changes {
                             format!("changes-scope-row-{ix}"),
                         )
                         .id(("changes-scope-row", ix))
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if *hovered && this.commits_sub_open {
+                        // menu_row owns on_hover (its fade); a second one panics.
+                        .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, cx| {
+                            if this.commits_sub_open {
                                 this.commits_sub_open = false;
                                 cx.notify();
                             }
@@ -4368,8 +4369,8 @@ impl Changes {
         )
         .id("changes-scope-commits")
         .relative()
-        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-            if *hovered && !this.commits_sub_open {
+        .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, cx| {
+            if !this.commits_sub_open {
                 this.commits_sub_open = true;
                 cx.notify();
             }
