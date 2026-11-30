@@ -26,8 +26,10 @@
     <div class="nav-mid">
       <a href="#features">Features</a>
       <a href="#tools">Tools</a>
+      <a href="#agents">Agents</a>
       <a href="#phone">Phone</a>
       <a href="#downloads">Downloads</a>
+      <a href="#faq">FAQ</a>
     </div>
     <div class="links">
       <a class="gh-icon" href="https://github.com/getcommutator/commutator" aria-label="GitHub">
@@ -48,6 +50,7 @@
         <a class="btn ghost" href="#phone">iPhone &amp; Android</a>
       </div>
       <p class="hero-note">macOS on Apple silicon, Linux servers, iPhone and Android. Open source, MIT.</p>
+      <a class="supports" href="#agents"><span>Runs</span><i class="ag" style="--ag: url(assets/agents/claude.svg)" role="img" aria-label="Claude Code" title="Claude Code"></i><i class="ag" style="--ag: url(assets/agents/openai.svg)" role="img" aria-label="Codex" title="Codex"></i><i class="ag" style="--ag: url(assets/agents/cursor.svg)" role="img" aria-label="Cursor" title="Cursor"></i><i class="ag" style="--ag: url(assets/agents/opencode.svg)" role="img" aria-label="OpenCode" title="OpenCode"></i><i class="ag" style="--ag: url(assets/agents/devin.svg)" role="img" aria-label="Devin" title="Devin"></i><i class="ag" style="--ag: url(assets/agents/grok.svg)" role="img" aria-label="Grok" title="Grok"></i><i class="ag" style="--ag: url(assets/agents/pi.svg)" role="img" aria-label="Pi" title="Pi"></i><i class="ag" style="--ag: url(assets/agents/antigravity.svg)" role="img" aria-label="Antigravity" title="Antigravity"></i><span>+ more</span></a>
     </div>
   </div>
 </header>
@@ -55,6 +58,12 @@
 <section class="shot">
   <div class="wrap">
     <img src="assets/screenshot.webp" width="2400" height="1600" alt="Commutator on macOS in the Nord theme: the sidebar lists projects and every agent with its status, chats open as tabs, and a Claude Code chat shows its code, the changed file and its todo list.">
+    <ul class="facts">
+      <li>No telemetry</li>
+      <li>Your own relay, if you want one</li>
+      <li>Open source, MIT</li>
+      <li>Native, no Electron</li>
+    </ul>
   </div>
 </section>
 
@@ -152,8 +161,6 @@
       </div>
     </div>
     <ul class="also">
-      <li>Claude Code, Codex, Cursor, OpenCode and seven more in one window</li>
-      <li>Agents start agents over MCP, on any machine</li>
       <li>A git checkpoint on every turn</li>
       <li>Worktrees named after the chat</li>
     </ul>
@@ -213,6 +220,68 @@
         </div>
         <h3>Automations <span class="soon">Soon</span></h3>
         <p>Prompts on a schedule, on the machine you pick. Each run becomes its own chat, so you read it like any other.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sect" id="agents">
+  <div class="wrap">
+    <div class="head">
+      <h2><span>Bring your own agent.</span> Eleven built in, more over ACP.</h2>
+      <div class="head-side">
+        <p>Each one runs as its own CLI, with your login, your skills and your config. Pick an agent per chat and switch any time; anything in the Agent Client Protocol registry can be added too.</p>
+      </div>
+    </div>
+    <ul class="agent-grid">
+      <li><i class="ag" style="--ag: url(assets/agents/claude.svg)" aria-hidden="true"></i>Claude Code</li>
+      <li><i class="ag" style="--ag: url(assets/agents/openai.svg)" aria-hidden="true"></i>Codex</li>
+      <li><i class="ag" style="--ag: url(assets/agents/cursor.svg)" aria-hidden="true"></i>Cursor</li>
+      <li><i class="ag" style="--ag: url(assets/agents/opencode.svg)" aria-hidden="true"></i>OpenCode</li>
+      <li><i class="ag" style="--ag: url(assets/agents/devin.svg)" aria-hidden="true"></i>Devin</li>
+      <li><i class="ag" style="--ag: url(assets/agents/grok.svg)" aria-hidden="true"></i>Grok</li>
+      <li><i class="ag" style="--ag: url(assets/agents/pi.svg)" aria-hidden="true"></i>Pi</li>
+      <li><i class="ag" style="--ag: url(assets/agents/antigravity.svg)" aria-hidden="true"></i>Antigravity</li>
+      <li><i class="ag" style="--ag: url(assets/agents/muse.svg)" aria-hidden="true"></i>Muse Code</li>
+      <li><i class="ag" style="--ag: url(assets/agents/hermes.svg)" aria-hidden="true"></i>Hermes</li>
+      <li><i class="ag" style="--ag: url(assets/agents/fx.svg)" aria-hidden="true"></i>fx</li>
+      <li><a href="https://agentclientprotocol.com">Any ACP agent <span aria-hidden="true">→</span></a></li>
+    </ul>
+  </div>
+</section>
+
+<section class="sect" id="automation">
+  <div class="wrap">
+    <div class="head">
+      <h2><span>Agents run agents.</span> On any of your machines.</h2>
+      <div class="head-side">
+        <p>Every agent Commutator starts gets its MCP server: it can open chats on your other machines, message them, wait for their turns and run commands there. Outside the app, <code>commutator mcp</code> serves the same tools to any agent.</p>
+      </div>
+    </div>
+    <div class="bento">
+      <div class="card feature w6">
+        <div class="vig" aria-hidden="true">
+          <canvas class="dither"></canvas>
+          <div class="mock agents">
+            <div class="m-row"><i class="dot done"></i><b>create_chat</b><span>mac-studio · Claude Code · iOS build</span><em>started</em></div>
+            <div class="m-row"><i class="dot done"></i><b>create_chat</b><span>build-box · Codex · Android APK</span><em>started</em></div>
+            <div class="m-row"><i class="dot working"></i><b>wait_for_turn</b><span>2 chats</span><em class="run">waiting</em></div>
+            <div class="m-row"><i class="dot"></i><b>read_chat</b><span>build-box · last turn</span><em>next</em></div>
+          </div>
+        </div>
+        <h3>From another agent</h3>
+        <p>Ask one chat to split the work, and it starts the others where they belong, each in its own worktree, then reads what they did.</p>
+      </div>
+      <div class="card feature w6">
+        <div class="vig" aria-hidden="true">
+          <canvas class="dither"></canvas>
+          <pre class="mock term"><b>$</b> commutator daemon install
+<i>Installed and started commutator.service</i>
+<b>$</b> claude mcp add commutator -- commutator mcp
+<b>$</b> <span class="caret"></span></pre>
+        </div>
+        <h3>From the terminal</h3>
+        <p>Keep the engine running as a service without the window, and hand the same tools to an agent you run in a terminal.</p>
       </div>
     </div>
   </div>
@@ -292,6 +361,22 @@
   </div>
 </section>
 
+<section class="sect" id="faq">
+  <div class="wrap faq">
+    <div class="head"><h2><span>Questions,</span> answered.</h2></div>
+    <div class="faq-list">
+        <details><summary>Is it free?</summary><p>Yes. Commutator is open source under MIT, with nothing to buy. The agents bill as they always do: your Claude or ChatGPT plan, or your API key.</p></details>
+        <details><summary>Does it use my plan or an API key?</summary><p>Whatever the agent’s CLI is signed in with. Commutator runs the official Claude Code, Codex or Cursor CLI on your machine, so a Claude Max or ChatGPT plan works as it does in a terminal.</p></details>
+        <details><summary>Does my code leave my machines?</summary><p>Agents and repositories stay where they run. The relay forwards the app’s traffic between your devices over TLS; it isn’t end-to-end encrypted, so if that matters, run your own. A dev server’s preview goes peer to peer over WebRTC and never passes through the relay.</p></details>
+        <details><summary>Do I need Tailscale, a VPN or open ports?</summary><p>No. Every machine and every phone connects out to the relay and finds the others through your Google account.</p></details>
+        <details><summary>Can I run my own relay?</summary><p>Yes. Deploy <a class="inline" href="https://github.com/getcommutator/commutator#own-server">commutator-server</a> and point <code>commutator login</code> at it; it signs in only the accounts you list.</p></details>
+        <details><summary>Can it run without the desktop app?</summary><p>Yes. <code>commutator daemon install</code> runs the engine as a launchd service on a Mac or a systemd user service on Linux, with no window. Your phone and your other machines reach it through the relay.</p></details>
+        <details><summary>Which agents does it support?</summary><p>Claude Code, Codex, Cursor, Devin, Grok, Hermes, Pi, OpenCode, Antigravity, Muse Code and fx, plus any agent in the Agent Client Protocol registry.</p></details>
+        <details><summary>Is there telemetry?</summary><p>No analytics and no crash reporting. The Android app uses Firebase only to deliver push notifications.</p></details>
+    </div>
+  </div>
+</section>
+
 <footer>
   <div class="wrap">
     <div class="foot-top">
@@ -307,6 +392,7 @@
         <li><a href="#features">Features</a></li>
         <li><a href="#downloads">Downloads</a></li>
         <li><a href="#phone">iPhone &amp; Android</a></li>
+        <li><a href="#faq">FAQ</a></li>
         <li><a href="https://github.com/getcommutator/commutator/releases">Release notes</a></li>
       </ul>
       <ul class="foot-col">
