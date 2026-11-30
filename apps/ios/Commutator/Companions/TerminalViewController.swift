@@ -64,6 +64,9 @@ final class TerminalViewController: UIViewController {
         sizeBadge.isUserInteractionEnabled = false
         Glass.setVisible(sizeBadge, false, content: sizeLabel, animated: false)
         view.addSubview(sizeBadge)
+        // The badge centres on the terminal's visible part, above the bar.
+        let screen = UILayoutGuide()
+        view.addLayoutGuide(screen)
 
         // The key bar stays: on the keyboard when it's up, above the home
         // indicator when it's away.
@@ -76,7 +79,9 @@ final class TerminalViewController: UIViewController {
             loader.widthAnchor.constraint(equalToConstant: 12),
             loader.heightAnchor.constraint(equalToConstant: 12),
             sizeBadge.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            sizeBadge.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor, constant: -40),
+            sizeBadge.centerYAnchor.constraint(equalTo: screen.centerYAnchor),
+            screen.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            screen.bottomAnchor.constraint(equalTo: keys.topAnchor),
             sizeLabel.leadingAnchor.constraint(equalTo: sizeBadge.contentView.leadingAnchor, constant: 18),
             sizeLabel.trailingAnchor.constraint(equalTo: sizeBadge.contentView.trailingAnchor, constant: -18),
             sizeLabel.topAnchor.constraint(equalTo: sizeBadge.contentView.topAnchor, constant: 10),
