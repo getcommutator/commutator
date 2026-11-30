@@ -258,47 +258,24 @@ pub(crate) fn tab_chip_icon(path: &'static str, active: bool, theme: &Theme) -> 
 }
 
 /// Wrap a horizontally scrolling tab strip in its region, fading whichever
-/// side hides tabs. Glass: a per-glyph EdgeFade scope over the chips' own
-/// opacity ramps; opaque: painted gradients in the shell surface tone.
+/// side hides tabs. An EdgeFade opacity ramp in every theme: a painted
+/// gradient has to match the bar's colour exactly, and the bar sits on
+/// different tones per host (it showed as a pale box over the chips).
 pub(crate) fn tab_strip_region(
     strip: impl IntoElement,
     scroll: &gpui::ScrollHandle,
-    theme: &Theme,
+    _theme: &Theme,
 ) -> gpui::AnyElement {
-    // Fade flags from the LAST frame's scroll state (invisible lag).
-    let scrolled = -f32::from(scroll.offset().x);
-    let max_scroll = f32::from(scroll.max_offset().x);
-    let fade_left = scrolled > 1.0;
-    let fade_right = scrolled < max_scroll - 1.0;
-    let glass = theme.is_glass();
-    let bar_bg = theme.surface;
-    let edge = |angle: f32| {
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .w(px(TAB_STRIP_FADE))
-            .bg(gpui::linear_gradient(
-                angle,
-                gpui::linear_color_stop(bar_bg, 0.0),
-                gpui::linear_color_stop(bar_bg.opacity(0.0), 1.0),
-            ))
-    };
     let region = div()
         .relative()
         .min_w_0()
         .size_full()
         .flex()
         .items_center()
-        .child(strip)
-        .when(fade_left && !glass, |el| el.child(edge(90.0).left_0()))
-        .when(fade_right && !glass, |el| el.child(edge(270.0).right_0()));
-    if glass {
-        crate::edge_fade::edge_faded(TAB_STRIP_FADE, false, false, region)
-            .fade_left(fade_left)
-            .fade_right(fade_right)
-            .into_any_element()
-    } else {
-        region.into_any_element()
-    }
+        .child(strip);
+    crate::edge_fade::edge_faded(TAB_STRIP_FADE, false, false, region)
+        .fade_left(true)
+        .fade_right(true)
+        .fade_overflow_x(scroll)
+        .into_any_element()
 }
