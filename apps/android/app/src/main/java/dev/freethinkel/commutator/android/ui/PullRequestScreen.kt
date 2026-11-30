@@ -1,6 +1,10 @@
 package dev.freethinkel.commutator.android.ui
 
 import android.content.Context
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.TextUnit
+import uniffi.commutator_core.MarkdownBlockKind
+import uniffi.commutator_core.markdownBlocks
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -619,26 +623,65 @@ private fun Stat(additions: ULong, deletions: ULong) {
     )
 }
 
-private val LINK = Regex("""https?://[^\s<>()\[\]]+""")
-
-/** A description or comment, with its links tappable. */
-// ponytail: markdown shown as plain text (links only); the app's markdown is the transcript engine's (TranscriptView), not reusable for a string.
+/**
+ * A description or comment as the core flattens its markdown (`markdownBlocks`): headings, lists
+ * with their markers, quotes and code blocks, inline bold, italic, code, links and strikethrough.
+ */
 @Composable
 private fun BodyText(markdown: String, style: TextStyle = MaterialTheme.typography.bodyLarge) {
+    val blocks = remember(markdown) { markdownBlocks(markdown) }
     val linkStyle = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary))
-    val text = remember(markdown, linkStyle) {
-        buildAnnotatedString {
-            var at = 0
-            for (m in LINK.findAll(markdown)) {
-                val href = m.value.trimEnd('.', ',', ';', ':', '!', '?', '*', '_', '`')
-                append(markdown.substring(at, m.range.first))
-                withLink(LinkAnnotation.Url(href, linkStyle)) { append(href) }
-                at = m.range.first + href.length
+    val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (block in blocks) {
+            val kind = block.kind
+            val lead = (maxOf(block.depth.toInt() - 1, 0) * 18 + block.quote.toInt() * 14).dp
+            val blockStyle = when (kind) {
+                is MarkdownBlockKind.Heading -> style.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = style.fontSize * listOf(1.45f, 1.3f, 1.15f, 1.05f)[minOf(kind.level.toInt(), 4) - 1],
+                    lineHeight = TextUnit.Unspecified,
+                )
+                MarkdownBlockKind.Code -> style.copy(fontFamily = IoskeleyMono, fontSize = style.fontSize * 0.88f)
+                else -> style
             }
-            append(markdown.substring(at))
+            val color = if (block.quote > 0u) muted else MaterialTheme.colorScheme.onSurface
+            Row(Modifier.padding(start = lead, top = if (kind is MarkdownBlockKind.Heading) 6.dp else 0.dp)) {
+                block.marker?.let { Text(it, style = style, color = muted, modifier = Modifier.width(18.dp)) }
+                when (kind) {
+                    MarkdownBlockKind.Rule -> Box(Modifier.weight(1f).padding(vertical = 8.dp).height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                    MarkdownBlockKind.Code -> Text(
+                        block.runs.joinToString("") { it.text },
+                        style = blockStyle,
+                        color = color,
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(codeBg).padding(10.dp),
+                    )
+                    else -> Text(
+                        remember(block, linkStyle, codeBg) {
+                            buildAnnotatedString {
+                                for (run in block.runs) {
+                                    val span = SpanStyle(
+                                        fontWeight = if (run.bold) FontWeight.Bold else null,
+                                        fontStyle = if (run.italic) FontStyle.Italic else null,
+                                        fontFamily = if (run.code) IoskeleyMono else null,
+                                        background = if (run.code) codeBg else Color.Unspecified,
+                                        textDecoration = if (run.strike) TextDecoration.LineThrough else null,
+                                    )
+                                    val link = run.link
+                                    if (link != null) withLink(LinkAnnotation.Url(link, linkStyle)) { withStyle(span) { append(run.text) } }
+                                    else withStyle(span) { append(run.text) }
+                                }
+                            }
+                        },
+                        style = blockStyle,
+                        color = color,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
     }
-    Text(text, style = style, color = MaterialTheme.colorScheme.onSurface)
 }
 
 private val avatars = LruCache<String, ImageBitmap>(64)

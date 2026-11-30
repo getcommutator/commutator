@@ -709,27 +709,60 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         relativeTimeLabel(atMs: ms, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
     }
 
-    /// Inline markdown (bold, italic, code, links, strikethrough), the line breaks kept; blocks
-    /// (headings, lists) read as their source. HTML comments (PR templates' hints) dropped.
+    /// Markdown as the core flattens it (`markdownBlocks`): headings, lists with their markers,
+    /// quotes and code blocks as indented paragraphs, inline bold, italic, code, links and
+    /// strikethrough.
     static func markdown(_ source: String, size: CGFloat) -> NSAttributedString {
-        let text = source.replacingOccurrences(of: "<!--[\\s\\S]*?-->", with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let plain: [NSAttributedString.Key: Any] = [.font: Fonts.ui(.sans, size), .foregroundColor: Palette.text]
-        guard let parsed = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)) else {
-            return NSAttributedString(string: text, attributes: plain)
-        }
         let out = NSMutableAttributedString()
-        for run in parsed.runs {
-            let intent = run.inlinePresentationIntent ?? []
-            let bold = intent.contains(.stronglyEmphasized), italic = intent.contains(.emphasized)
-            let face: FaceRole = intent.contains(.code) ? .mono
-                : bold && italic ? .sansBoldItalic : bold ? .sansBold : italic ? .sansItalic : .sans
-            var attrs = plain
-            attrs[.font] = Fonts.ui(face, intent.contains(.code) ? size - 1.5 : size)
-            if intent.contains(.code) { attrs[.backgroundColor] = Palette.codeBackground }
-            if intent.contains(.strikethrough) { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            if let link = run.link { attrs[.link] = link }
-            out.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: attrs))
+        let indentStep: CGFloat = 18
+        for (i, block) in markdownBlocks(source: source).enumerated() {
+            if i > 0 { out.append(NSAttributedString(string: "\n")) }
+            let start = out.length
+            let lead = CGFloat(block.depth) * indentStep + CGFloat(block.quote) * 14
+            let para = NSMutableParagraphStyle()
+            para.paragraphSpacing = size * 0.55
+            para.firstLineHeadIndent = lead
+            para.headIndent = lead
+            var color = block.quote > 0 ? Palette.secondary : Palette.text
+            var textSize = size
+            var face: FaceRole = .sans
+            switch block.kind {
+            case let .heading(level):
+                textSize = size * ([1.45, 1.3, 1.15, 1.05][min(Int(level), 4) - 1])
+                face = .sansBold
+                para.paragraphSpacingBefore = size * 0.6
+            case .code:
+                face = .mono
+                textSize = size - 1.5
+            case .rule:
+                color = Palette.hairline
+            case .paragraph:
+                break
+            }
+            if let marker = block.marker {
+                // The marker hangs in the indent; wrapped lines align with the text.
+                para.firstLineHeadIndent = lead - indentStep + 2
+                para.tabStops = [NSTextTab(textAlignment: .left, location: lead)]
+                para.defaultTabInterval = indentStep
+                out.append(NSAttributedString(string: marker + "\t", attributes: [.font: Fonts.ui(.sans, textSize), .foregroundColor: Palette.secondary]))
+            }
+            if case .rule = block.kind {
+                out.append(NSAttributedString(string: String(repeating: "─", count: 24), attributes: [.font: Fonts.ui(.sans, size), .foregroundColor: color]))
+            }
+            for run in block.runs {
+                let bold = run.bold || face == .sansBold
+                let runFace: FaceRole = run.code ? .mono
+                    : bold && run.italic ? .sansBoldItalic : bold ? .sansBold : run.italic ? .sansItalic : face
+                var attrs: [NSAttributedString.Key: Any] = [
+                    .font: Fonts.ui(runFace, run.code && face != .mono ? textSize - 1.5 : textSize),
+                    .foregroundColor: color,
+                ]
+                if run.code { attrs[.backgroundColor] = Palette.codeBackground }
+                if run.strike { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+                if let link = run.link.flatMap(URL.init(string:)) { attrs[.link] = link }
+                out.append(NSAttributedString(string: run.text, attributes: attrs))
+            }
+            out.addAttribute(.paragraphStyle, value: para, range: NSRange(location: start, length: out.length - start))
         }
         return out
     }

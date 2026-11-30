@@ -8426,6 +8426,160 @@ public func FfiConverterTypeLoginOptionInfo_lower(_ value: LoginOptionInfo) -> R
 }
 
 
+public struct MarkdownBlock: Equatable, Hashable {
+    public var kind: MarkdownBlockKind
+    /**
+     * List nesting: 0 outside lists.
+     */
+    public var depth: UInt32
+    /**
+     * Block quote nesting.
+     */
+    public var quote: UInt32
+    /**
+     * A list item's first block: `•`, `1.`, `☐`/`☑` for tasks.
+     */
+    public var marker: String?
+    public var runs: [MarkdownRun]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: MarkdownBlockKind, 
+        /**
+         * List nesting: 0 outside lists.
+         */depth: UInt32, 
+        /**
+         * Block quote nesting.
+         */quote: UInt32, 
+        /**
+         * A list item's first block: `•`, `1.`, `☐`/`☑` for tasks.
+         */marker: String?, runs: [MarkdownRun]) {
+        self.kind = kind
+        self.depth = depth
+        self.quote = quote
+        self.marker = marker
+        self.runs = runs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MarkdownBlock: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMarkdownBlock: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MarkdownBlock {
+        return
+            try MarkdownBlock(
+                kind: FfiConverterTypeMarkdownBlockKind.read(from: &buf), 
+                depth: FfiConverterUInt32.read(from: &buf), 
+                quote: FfiConverterUInt32.read(from: &buf), 
+                marker: FfiConverterOptionString.read(from: &buf), 
+                runs: FfiConverterSequenceTypeMarkdownRun.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MarkdownBlock, into buf: inout [UInt8]) {
+        FfiConverterTypeMarkdownBlockKind.write(value.kind, into: &buf)
+        FfiConverterUInt32.write(value.depth, into: &buf)
+        FfiConverterUInt32.write(value.quote, into: &buf)
+        FfiConverterOptionString.write(value.marker, into: &buf)
+        FfiConverterSequenceTypeMarkdownRun.write(value.runs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMarkdownBlock_lift(_ buf: RustBuffer) throws -> MarkdownBlock {
+    return try FfiConverterTypeMarkdownBlock.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMarkdownBlock_lower(_ value: MarkdownBlock) -> RustBuffer {
+    return FfiConverterTypeMarkdownBlock.lower(value)
+}
+
+
+public struct MarkdownRun: Equatable, Hashable {
+    public var text: String
+    public var bold: Bool
+    public var italic: Bool
+    public var code: Bool
+    public var strike: Bool
+    public var link: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(text: String, bold: Bool, italic: Bool, code: Bool, strike: Bool, link: String?) {
+        self.text = text
+        self.bold = bold
+        self.italic = italic
+        self.code = code
+        self.strike = strike
+        self.link = link
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MarkdownRun: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMarkdownRun: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MarkdownRun {
+        return
+            try MarkdownRun(
+                text: FfiConverterString.read(from: &buf), 
+                bold: FfiConverterBool.read(from: &buf), 
+                italic: FfiConverterBool.read(from: &buf), 
+                code: FfiConverterBool.read(from: &buf), 
+                strike: FfiConverterBool.read(from: &buf), 
+                link: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MarkdownRun, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterBool.write(value.bold, into: &buf)
+        FfiConverterBool.write(value.italic, into: &buf)
+        FfiConverterBool.write(value.code, into: &buf)
+        FfiConverterBool.write(value.strike, into: &buf)
+        FfiConverterOptionString.write(value.link, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMarkdownRun_lift(_ buf: RustBuffer) throws -> MarkdownRun {
+    return try FfiConverterTypeMarkdownRun.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMarkdownRun_lower(_ value: MarkdownRun) -> RustBuffer {
+    return FfiConverterTypeMarkdownRun.lower(value)
+}
+
+
 public struct MaterialColors: Equatable, Hashable {
     public var primary: UInt32
     public var onPrimary: UInt32
@@ -15750,6 +15904,92 @@ public func FfiConverterTypeFadeEdge_lower(_ value: FadeEdge) -> RustBuffer {
 
 
 
+
+public enum MarkdownBlockKind: Equatable, Hashable {
+    
+    case paragraph
+    case heading(level: UInt8
+    )
+    /**
+     * A fenced or indented block: its runs are the code, one run.
+     */
+    case code
+    case rule
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension MarkdownBlockKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMarkdownBlockKind: FfiConverterRustBuffer {
+    typealias SwiftType = MarkdownBlockKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MarkdownBlockKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .paragraph
+        
+        case 2: return .heading(level: try FfiConverterUInt8.read(from: &buf)
+        )
+        
+        case 3: return .code
+        
+        case 4: return .rule
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: MarkdownBlockKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .paragraph:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .heading(level):
+            writeInt(&buf, Int32(2))
+            FfiConverterUInt8.write(level, into: &buf)
+            
+        
+        case .code:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .rule:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMarkdownBlockKind_lift(_ buf: RustBuffer) throws -> MarkdownBlockKind {
+    return try FfiConverterTypeMarkdownBlockKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMarkdownBlockKind_lower(_ value: MarkdownBlockKind) -> RustBuffer {
+    return FfiConverterTypeMarkdownBlockKind.lower(value)
+}
+
+
+
 /**
  * The face formulas are laid out in (STIX Two for what it lacks). Every
  * face paints from the [`math_font_data`] table, so switching never
@@ -20411,6 +20651,56 @@ fileprivate struct FfiConverterSequenceTypeLoginOptionInfo: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeMarkdownBlock: FfiConverterRustBuffer {
+    typealias SwiftType = [MarkdownBlock]
+
+    public static func write(_ value: [MarkdownBlock], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMarkdownBlock.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [MarkdownBlock] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [MarkdownBlock]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMarkdownBlock.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMarkdownRun: FfiConverterRustBuffer {
+    typealias SwiftType = [MarkdownRun]
+
+    public static func write(_ value: [MarkdownRun], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMarkdownRun.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [MarkdownRun] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [MarkdownRun]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMarkdownRun.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeModelInfo: FfiConverterRustBuffer {
     typealias SwiftType = [ModelInfo]
 
@@ -21734,6 +22024,18 @@ public func serverSignOut(serverUrl: String, token: String, deviceId: String)asy
         )
 }
 /**
+ * `source` as blocks, GitHub comment style (a newline inside a paragraph
+ * breaks the line); HTML comments (PR templates' hints) dropped.
+ */
+public func markdownBlocks(source: String) -> [MarkdownBlock]  {
+    return try!  FfiConverterSequenceTypeMarkdownBlock.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_commutator_mobile_fn_func_markdown_blocks(
+        FfiConverterString.lower(source),uniffiCallStatus
+    )
+})
+}
+/**
  * [`AgentLoginRules`] for `harness` (`claude-code`, `codex`, …).
  */
 public func agentLoginRules(harness: String) -> AgentLoginRules  {
@@ -21948,6 +22250,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_func_server_sign_out() != 41321) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_func_markdown_blocks() != 54503) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_func_agent_login_rules() != 46870) {
