@@ -18,11 +18,13 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
+pub mod binary;
 mod caller;
 mod client;
 pub mod device_room;
 pub mod ipc_auth;
 mod server;
+pub mod stream;
 mod ws;
 
 pub use caller::{Caller, caller, with_caller};
@@ -31,7 +33,7 @@ pub use device_room::{
     CallerProof, CallerProofFn, DeviceFrameHeader, DeviceLink, HostRelay, HostRelayConfig,
     LinkCache, LinkCacheConfig, caller_proof_message,
     NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken, TokenError, TokenSource,
-    decode_device_frame, device_room_ws_url, encode_device_frame, is_liveness_probe,
+    decode_device_frame, device_room_ws_url, encode_device_frame, is_liveness_probe, peer_service,
 };
 pub use server::{agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped};
 

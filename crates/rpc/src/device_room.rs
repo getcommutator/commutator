@@ -164,6 +164,10 @@ pub struct DeviceFrameHeader {
     /// caller is an unknown device of the account.
     #[serde(default, rename = "fromDevice", skip_serializing_if = "Option::is_none")]
     pub from_device: Option<String>,
+    /// Client → host: this client reads [packed](crate::binary) replies.
+    /// A server or host from before drops or ignores it, and replies stay text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bin: bool,
 }
 
 impl DeviceFrameHeader {
@@ -174,6 +178,7 @@ impl DeviceFrameHeader {
             to: None,
             from: None,
             from_device: None,
+            bin: false,
         }
     }
 
@@ -364,6 +369,12 @@ struct RelayGuard {
     device: Option<String>,
 }
 
+/// `inner` as another of the account's devices (`device`, if known) may
+/// call it, over the relay or a direct link alike.
+pub fn peer_service(inner: Arc<dyn RpcService>, device: Option<String>) -> Arc<dyn RpcService> {
+    Arc::new(RelayGuard { inner, device })
+}
+
 #[async_trait::async_trait]
 impl RpcService for RelayGuard {
     async fn handle(
@@ -527,15 +538,24 @@ struct VirtualConn {
     device: Option<String>,
 }
 
-/// The relay frames that carry one RPC reply to `conn_id`.
-fn reply_frames(conn_id: &str, chunks: bool, text: String) -> Result<Vec<Vec<u8>>, RpcError> {
+/// The relay frames that carry one RPC reply to `conn_id`, [packed](crate::binary)
+/// for a client that reads them (`bin`).
+fn reply_frames(
+    conn_id: &str,
+    chunks: bool,
+    bin: bool,
+    text: String,
+) -> Result<Vec<Vec<u8>>, RpcError> {
     let frame = |s: &str, k: &str, payload: &[u8]| {
         encode_device_frame(&DeviceFrameHeader::new(s, k).with_to(conn_id), payload)
     };
-    if text.len() > RPC_CHUNK_BYTES && chunks {
-        let count = text.len().div_ceil(RPC_CHUNK_BYTES);
-        return text
-            .as_bytes()
+    if chunks {
+        let payload = if bin { crate::binary::pack(text) } else { text.into_bytes() };
+        if payload.len() <= RPC_CHUNK_BYTES {
+            return Ok(vec![frame(RPC_KIND, RPC_KIND, &payload)?]);
+        }
+        let count = payload.len().div_ceil(RPC_CHUNK_BYTES);
+        return payload
             .chunks(RPC_CHUNK_BYTES)
             .enumerate()
             .map(|(index, piece)| {
@@ -575,16 +595,17 @@ fn make_virtual_conn(
     conn_id: String,
     device: Option<String>,
     chunks: bool,
+    bin: bool,
     host_out: mpsc::Sender<Vec<u8>>,
 ) -> VirtualConn {
     // Peers never reach what only a local client may call.
-    let service: Arc<dyn RpcService> = Arc::new(RelayGuard { inner: service, device: device.clone() });
+    let service = peer_service(service, device.clone());
     let (in_tx, in_rx) = mpsc::channel::<String>(256);
     let (srv_out_tx, mut srv_out_rx) = mpsc::channel::<String>(256);
     tokio::spawn(serve_connection(service, srv_out_tx, in_rx));
     tokio::spawn(async move {
         while let Some(text) = srv_out_rx.recv().await {
-            match reply_frames(&conn_id, chunks, text) {
+            match reply_frames(&conn_id, chunks, bin, text) {
                 Ok(frames) => {
                     for frame in frames {
                         if host_out.send(frame).await.is_err() {
@@ -724,6 +745,7 @@ async fn handle_host_frame(
             from,
             device.clone(),
             chunks,
+            chunks && header.bin,
             out_tx.clone(),
         )
     });
@@ -815,7 +837,10 @@ impl DeviceLink {
                         frame = out_rx.recv() => match frame {
                             Some(text) => {
                                 *lock(&used) = tokio::time::Instant::now();
-                                let header = DeviceFrameHeader::new(RPC_CHUNKS_STREAM, RPC_KIND);
+                                let header = DeviceFrameHeader {
+                                    bin: true,
+                                    ..DeviceFrameHeader::new(RPC_CHUNKS_STREAM, RPC_KIND)
+                                };
                                 let encoded = match encode_device_frame(&header, text.as_bytes()) {
                                     Ok(bytes) => bytes,
                                     Err(err) => {
@@ -846,7 +871,10 @@ impl DeviceLink {
                                         // whole path just as well as an echo.
                                         last_echo = tokio::time::Instant::now();
                                         *lock(&used) = last_echo;
-                                        let text = String::from_utf8_lossy(&payload).into_owned();
+                                        let text = match crate::binary::unpack(payload) {
+                                            Ok(text) => text,
+                                            Err(err) => break err,
+                                        };
                                         if in_tx.send(text).await.is_err() {
                                             break "client dropped".to_string();
                                         }
@@ -859,7 +887,10 @@ impl DeviceLink {
                                         reassembling.extend_from_slice(&payload);
                                         if header.s == CHUNK_LAST {
                                             let whole = std::mem::take(&mut reassembling);
-                                            let text = String::from_utf8_lossy(&whole).into_owned();
+                                            let text = match crate::binary::unpack(whole) {
+                                                Ok(text) => text,
+                                                Err(err) => break err,
+                                            };
                                             if in_tx.send(text).await.is_err() {
                                                 break "client dropped".to_string();
                                             }

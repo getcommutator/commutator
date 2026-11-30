@@ -141,6 +141,7 @@ fn relay_frame(to: Option<&str>, from: Option<&str>, code: &str) -> Message {
         to: to.map(str::to_owned),
         from: from.map(str::to_owned),
         from_device: None,
+        bin: false,
     };
     let payload = serde_json::json!({ "error": code }).to_string();
     Message::Binary(encode_device_frame(&header, payload.as_bytes()).expect("plain header"))

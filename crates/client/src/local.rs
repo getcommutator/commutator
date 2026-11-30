@@ -22,6 +22,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -42,6 +43,13 @@ const RETRY_BASE: Duration = Duration::from_millis(250);
 const RETRY_CAP: Duration = Duration::from_secs(5);
 /// Presence beat for the engine's device while its socket is up (fresh is 45 s).
 const PRESENCE_BEAT: Duration = Duration::from_secs(10);
+/// How long a (re)connect waits for a direct link before taking the relay.
+const DIRECT_PAIR_WAIT: Duration = Duration::from_secs(3);
+/// On the relay, how often to try moving onto a direct link (pairing in
+/// between, so a phone's radio isn't kept busy by it).
+const DIRECT_RETRY: Duration = Duration::from_secs(30);
+/// After moving onto a direct link, how long the relay's in-flight calls get.
+const RELAY_RETIRE: Duration = Duration::from_secs(10);
 
 /// One write for the engine, in the order the client made it.
 struct Out {
@@ -106,6 +114,11 @@ pub(crate) struct LocalHost {
     /// Pin writes the engine hasn't answered yet, and its newest pin list
     /// held back meanwhile so it can't undo the optimistic replica.
     pins: Mutex<EnginePins>,
+    /// The last direct link didn't pair in time: reconnect over the relay at
+    /// once and move later, instead of waiting each time.
+    direct_slow: AtomicBool,
+    /// The host doesn't serve RPC over direct links (an older engine).
+    direct_refused: AtomicBool,
     cancel: CancellationToken,
 }
 
@@ -185,6 +198,8 @@ impl LocalHost {
                 client.workspace.state().0.chats.iter().map(|c| c.id.clone()).collect(),
             ),
             pins: Mutex::new(EnginePins::default()),
+            direct_slow: AtomicBool::new(false),
+            direct_refused: AtomicBool::new(false),
             cancel: client.cancel.child_token(),
         })
     }
@@ -300,14 +315,74 @@ impl LocalHost {
 
     // ── connection ─────────────────────────────────────────────────────────
 
+    /// The engine directly when it can be ([`Self::direct_rpc`]), else
+    /// whatever the link dials; `true` for direct.
+    async fn dial(&self) -> std::result::Result<(Arc<RpcClient>, bool), RpcError> {
+        let wait = if self.direct_slow.load(Ordering::Relaxed) {
+            Duration::ZERO
+        } else {
+            DIRECT_PAIR_WAIT
+        };
+        if let Some(rpc) = self.direct_rpc(wait).await {
+            return Ok((rpc, true));
+        }
+        self.link.dial().await.map(|rpc| (rpc, false))
+    }
+
+    /// The engine over a direct link to its device (Relay links only): one
+    /// up now, or one that pairs within `wait`. A host that's online but
+    /// unreachable directly (both behind symmetric NAT, no TURN) stays on
+    /// the relay.
+    async fn direct_rpc(&self, wait: Duration) -> Option<Arc<RpcClient>> {
+        let EngineLink::Relay { device_id, .. } = &self.link else {
+            return None;
+        };
+        if self.direct_refused.load(Ordering::Relaxed) {
+            return None;
+        }
+        let peers = crate::direct::peers(&self.client.upgrade()?).await.ok().flatten()?;
+        if !peers.ready(device_id).await {
+            peers.warm(device_id);
+            let deadline = tokio::time::Instant::now() + wait;
+            loop {
+                if tokio::time::Instant::now() >= deadline {
+                    if !wait.is_zero() {
+                        self.direct_slow.store(true, Ordering::Relaxed);
+                    }
+                    return None;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if peers.ready(device_id).await {
+                    break;
+                }
+            }
+        }
+        match peers.open(device_id, commutator_rpc::stream::SERVICE).await {
+            Ok(stream) => {
+                self.direct_slow.store(false, Ordering::Relaxed);
+                tracing::info!(engine = %self.link, "engine connected directly");
+                Some(Arc::new(commutator_rpc::stream::client(stream)))
+            }
+            Err(error) => {
+                // ponytail: the link is up yet the stream refused — a host
+                // from before direct RPC. Relay until this client restarts.
+                if peers.ready(device_id).await {
+                    self.direct_refused.store(true, Ordering::Relaxed);
+                }
+                tracing::debug!(engine = %self.link, %error, "direct engine stream failed");
+                None
+            }
+        }
+    }
+
     async fn connect_loop(self: Arc<Self>) {
         let mut wait = RETRY_BASE;
         loop {
             let rpc = tokio::select! {
                 _ = self.cancel.cancelled() => return,
-                rpc = self.link.dial() => rpc,
+                rpc = self.dial() => rpc,
             };
-            let rpc = match rpc {
+            let (mut rpc, mut direct) = match rpc {
                 Ok(rpc) => rpc,
                 Err(err) => {
                     tracing::debug!(engine = %self.link, error = %err, "engine dial failed");
@@ -327,11 +402,28 @@ impl LocalHost {
             }
             self.rpc.send_replace(Some(rpc.clone()));
             let mut beat = tokio::time::interval(PRESENCE_BEAT);
+            let mut upgrade = tokio::time::interval_at(
+                tokio::time::Instant::now() + DIRECT_RETRY,
+                DIRECT_RETRY,
+            );
             loop {
                 tokio::select! {
                     _ = self.cancel.cancelled() => return,
                     _ = rpc.closed() => break,
                     _ = beat.tick() => self.beat(),
+                    _ = upgrade.tick(), if !direct => {
+                        let Some(link) = self.direct_rpc(Duration::ZERO).await else { continue };
+                        // New calls go direct at once. The relay closes once its
+                        // in-flight calls have had time to land, and its watches
+                        // resubscribe over the direct link.
+                        self.rpc.send_replace(Some(link.clone()));
+                        tokio::select! {
+                            _ = self.cancel.cancelled() => return,
+                            _ = tokio::time::sleep(RELAY_RETIRE) => {}
+                        }
+                        self.link.closed();
+                        (rpc, direct) = (link, true);
+                    }
                 }
             }
             tracing::debug!(engine = %self.link, "engine connection closed");

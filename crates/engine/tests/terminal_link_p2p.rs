@@ -124,3 +124,64 @@ async fn keystroke_echo_over_a_webrtc_link_is_transport_bound() {
     forward_viewer.abort();
     terminals.close(&session.id).unwrap();
 }
+
+/// The engine's RPC over a direct link (`DirectRpc`): served as the peer
+/// that opened it, its base64 chunks crossing as raw bytes and back intact.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn engine_rpc_rides_a_webrtc_link_as_the_peer_device() {
+    use commutator_rpc::{RpcError, RpcReply, RpcService};
+
+    struct Image;
+    #[async_trait::async_trait]
+    impl RpcService for Image {
+        async fn handle(&self, _: &str, _: serde_json::Value) -> Result<RpcReply, RpcError> {
+            let bytes: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+            Ok(RpcReply::Value(serde_json::json!({
+                "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                "caller": commutator_rpc::caller().record(),
+            })))
+        }
+    }
+
+    let stop = CancellationToken::new();
+    let service: Arc<dyn commutator_preview::mux::Connector> =
+        Arc::new(commutator_engine::DirectRpc(Arc::new(Image)));
+    let (mut host, mut host_out) = Peers::new("device-a".into(), service.clone(), stop.clone());
+    let (mut viewer, mut viewer_out) = Peers::new("device-b".into(), service, stop.clone());
+    host.set_ice_servers(Vec::new()).unwrap();
+    viewer.set_ice_servers(Vec::new()).unwrap();
+    let to_viewer = viewer.clone();
+    tokio::spawn(async move {
+        while let Some(message) = host_out.recv().await {
+            let _ = to_viewer.signal("device-a", message.signal).await;
+        }
+    });
+    let to_host = host.clone();
+    tokio::spawn(async move {
+        while let Some(message) = viewer_out.recv().await {
+            let _ = to_host.signal("device-b", message.signal).await;
+        }
+    });
+
+    let stream = tokio::time::timeout(
+        Duration::from_secs(20),
+        viewer.open("device-a", commutator_rpc::stream::SERVICE, false),
+    )
+    .await
+    .expect("pairing in time")
+    .expect("direct stream");
+    let client = commutator_rpc::stream::client(stream);
+    let started = Instant::now();
+    let reply = tokio::time::timeout(Duration::from_secs(30), client.call("ReadImage", serde_json::json!({})))
+        .await
+        .expect("reply in time")
+        .expect("reply");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(reply["data"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(bytes.len(), 3_000_000);
+    assert!(bytes.iter().enumerate().all(|(i, b)| *b == (i % 251) as u8));
+    assert_eq!(reply["caller"]["device"], "device-b");
+    eprintln!("3 MB image over the direct link in {:?}", started.elapsed());
+    stop.cancel();
+}

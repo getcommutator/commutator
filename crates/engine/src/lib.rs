@@ -515,6 +515,8 @@ impl EngineCore {
             }
         });
         let service: Arc<dyn RpcService> = self.rpc_service();
+        self.previews
+            .serve_streams(commutator_rpc::stream::SERVICE, Arc::new(DirectRpc(service.clone())));
         commutator_rpc::HostRelay::spawn(config, service, on_nudge)
     }
 
@@ -603,6 +605,31 @@ impl EngineCore {
         // Break the sessions ⇄ doc-host retain cycle so the replaced graph can
         // actually be freed once the last handle drops.
         self.sessions.clear_doc_host();
+    }
+}
+
+/// This engine's RPC as a direct link's stream: what the relay serves, to
+/// the same devices under the same rules, without the server in between.
+/// Like terminals, only a known device of the account may open it.
+pub struct DirectRpc(pub Arc<dyn RpcService>);
+
+#[async_trait::async_trait]
+impl commutator_preview::mux::Connector for DirectRpc {
+    async fn connect(&self, service: &str) -> anyhow::Result<commutator_preview::mux::BoxIo> {
+        self.connect_from(None, service).await
+    }
+    async fn connect_from(
+        &self,
+        peer: Option<&str>,
+        _service: &str,
+    ) -> anyhow::Result<commutator_preview::mux::BoxIo> {
+        let peer = peer.ok_or_else(|| anyhow::anyhow!("engine RPC is only for the owner's devices"))?;
+        let (ours, theirs) = tokio::io::duplex(256 * 1024);
+        commutator_rpc::stream::serve(
+            commutator_rpc::peer_service(self.0.clone(), Some(peer.to_owned())),
+            ours,
+        );
+        Ok(Box::new(theirs))
     }
 }
 
