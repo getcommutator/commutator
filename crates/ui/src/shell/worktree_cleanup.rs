@@ -78,6 +78,12 @@ pub(super) struct WorktreeCleanup {
 /// A worktree being deleted on its host right now: its rows dim with a
 /// spinner until the RPC answers.
 impl Shell {
+    pub(super) fn is_creating_worktree(&self, device_id: &str, repo_path: &str) -> bool {
+        self.creating_worktrees.iter().any(|(device, path)| {
+            device == device_id && same_path(path, repo_path)
+        })
+    }
+
     pub(super) fn is_deleting_worktree(&self, device_id: &str, path: &str) -> bool {
         self.deleting_worktrees.iter().any(|target| {
             target.device_id == device_id && same_path(&target.worktree_path, path)
@@ -210,6 +216,11 @@ impl Shell {
         dialog.creating = true;
         dialog.error = None;
         let space_id = dialog.space_id.clone();
+        let device_id = dialog.device_id.clone();
+        let repo_path = dialog.repo_path.clone();
+        self.new_worktree = None;
+        self.creating_worktrees
+            .push((device_id.clone(), repo_path.clone()));
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = engine
@@ -222,19 +233,24 @@ impl Shell {
                         .map_err(|error| error.to_string())
                 });
             this.update(cx, |this, cx| {
-                let Some(dialog) = this.new_worktree.as_mut() else {
-                    return;
-                };
                 let outcome = match result {
                     Ok(outcome) => outcome,
                     Err(error) => {
-                        dialog.creating = false;
-                        dialog.error = Some(format!("Couldn’t create the worktree: {error}").into());
+                        this.creating_worktrees.retain(|(device, path)| {
+                            device != &device_id || !same_path(path, &repo_path)
+                        });
+                        this.show_notice(
+                            crate::toast::ToastKind::Error,
+                            format!("Couldn’t create the worktree: {error}"),
+                            cx,
+                        );
                         cx.notify();
                         return;
                     }
                 };
-                this.new_worktree = None;
+                this.creating_worktrees.retain(|(device, path)| {
+                    device != &device_id || !same_path(path, &repo_path)
+                });
                 // Re-list the project's worktrees so its row shows up.
                 this.sidebar_worktrees_for = None;
                 this.new_chat_in(
@@ -437,6 +453,31 @@ impl Shell {
             return;
         };
         let target = dialog.target.clone();
+        // Stop every live chat in the checkout and archive it before the
+        // folder is removed. The host may still be writing to that directory;
+        // waiting until the delete RPC returns can leave those sessions
+        // visible (or running against a missing cwd).
+        let (archived_chats, active_chats): (Vec<_>, Vec<_>) = self
+            .state
+            .read(cx)
+            .chats
+            .iter()
+            .filter(|chat| {
+                chat.device_id == target.device_id
+                    && chat
+                        .cwd
+                        .as_deref()
+                        .is_some_and(|cwd| same_path(cwd, &target.worktree_path))
+            })
+            .partition(|chat| chat.archived);
+        let ids = |chats: Vec<&Chat>| chats.into_iter().map(|chat| chat.id.clone()).collect();
+        let (archived_chats, active_chats): (Vec<String>, Vec<String>) =
+            (ids(archived_chats), ids(active_chats));
+        let mut chats_to_stop = active_chats.clone();
+        chats_to_stop.extend(archived_chats.iter().cloned());
+        for chat_id in &active_chats {
+            self.set_chat_archived(chat_id.clone(), true, cx);
+        }
         self.deleting_worktrees.push(target.clone());
         let mut params = serde_json::Map::new();
         params.insert("repoPath".into(), target.repo_path.clone().into());
@@ -446,6 +487,15 @@ impl Shell {
         }
         cx.notify();
         cx.spawn(async move |this, cx| {
+            // Send stop commands to the host before removing the checkout.
+            // Some chats may have become idle since the cleanup dialog opened,
+            // so a rejected/no-op interrupt must not block the deletion.
+            for chat_id in &chats_to_stop {
+                let _ = engine
+                    .client()
+                    .call(methods::QUEUE_COMMAND, crate::composer::interrupt_params(chat_id))
+                    .await;
+            }
             let result = engine
                 .client()
                 .call(methods::DELETE_WORKTREE, serde_json::Value::Object(params))
@@ -464,11 +514,8 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                for chat_id in dialog.active_chats {
-                    this.set_chat_archived(chat_id, true, cx);
-                }
                 if dialog.delete_archived {
-                    for chat_id in dialog.archived_chats {
+                    for chat_id in archived_chats {
                         this.delete_chat(chat_id, cx);
                     }
                 }

@@ -9,7 +9,7 @@ use std::{sync::Arc, time::Duration};
 
 const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
 
-pub(super) fn is_image(path: &str) -> bool {
+pub(crate) fn is_image(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, extension)| {
         matches!(
             extension.to_ascii_lowercase().as_str(),
@@ -18,7 +18,7 @@ pub(super) fn is_image(path: &str) -> bool {
     })
 }
 
-pub(super) struct ImagePreview {
+pub(crate) struct ImagePreview {
     pub focus: FocusHandle,
     path: String,
     context: FilesRequestContext,
@@ -34,7 +34,7 @@ pub(super) struct ImagePreview {
 }
 
 impl ImagePreview {
-    pub fn new(
+    pub(crate) fn new(
         path: String,
         context: FilesRequestContext,
         client: WorkspaceFilesClient,

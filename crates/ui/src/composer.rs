@@ -623,7 +623,7 @@ fn retain_live_interrupts(pending: &mut HashSet<String>, mut is_live: impl FnMut
     pending.retain(|chat_id| is_live(chat_id));
 }
 
-fn interrupt_params(chat_id: &str) -> serde_json::Value {
+pub(crate) fn interrupt_params(chat_id: &str) -> serde_json::Value {
     serde_json::json!({
         "chatId": chat_id,
         "command": { "kind": "interrupt" },

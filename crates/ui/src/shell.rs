@@ -2125,6 +2125,9 @@ pub struct Shell {
     /// Worktrees being deleted on their host right now: their sidebar rows
     /// dim with a spinner until the RPC answers.
     deleting_worktrees: Vec<worktree_cleanup::WorktreeTarget>,
+    /// Project checkouts whose host is creating a worktree; their project row
+    /// shows the same spinner used while a worktree is being deleted.
+    creating_worktrees: Vec<(String, String)>,
     /// Natural-tab-order focus target for the icon-only view-options button.
     sidebar_view_trigger_focus: gpui::FocusHandle,
     /// Current pinned-row metrics shared by hit testing and displacement animations.
@@ -2618,6 +2621,7 @@ impl Shell {
             sidebar_worktrees: Default::default(),
             sidebar_worktrees_for: None,
             deleting_worktrees: Vec::new(),
+            creating_worktrees: Vec::new(),
             sidebar_view_trigger_focus: cx.focus_handle().tab_stop(true),
             sidebar_pinned_heights: Vec::new(),
             project_icons: Default::default(),
@@ -4799,15 +4803,13 @@ impl Shell {
         self.prepare_exit(PendingExit::CloseWindow, cx)
     }
 
-    /// The first rung of `⌘W` / Window > Close Window: when the right pane is
-    /// open on a real surface (the file / diff / terminal / browser tab the
-    /// user just opened), close THAT and leave the window alone. Returns true
-    /// when the close was consumed by the pane.
+    /// Closes the active tab in the right pane when it is a real surface (file,
+    /// diff, terminal, browser, or pull request). Returns true when a tab was
+    /// closed; an empty picker or closed pane returns false. Window closing is
+    /// handled separately by `CloseWindow`.
     ///
-    /// The pane's empty picker state and a closed pane both yield false, so the
-    /// caller falls through to [`Self::prepare_window_close`] and the window
-    /// closes — the same cascade browsers use. The native traffic-light close
-    /// deliberately skips this rung: it always closes the window.
+    /// The pane's empty picker state and a closed pane both yield false. The
+    /// native traffic-light close skips this method and always closes the window.
     pub fn close_active_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // The Pull requests route's pane holds pull request tabs instead.
         if matches!(self.route, Route::PullRequests) {
@@ -4820,7 +4822,92 @@ impl Shell {
         true
     }
 
-    /// The right pane's closable surface for the `⌘W` cascade: the resolved
+    /// Open a new tab matching the currently focused workspace surface.
+    /// Chat is the default; diffs and pull requests deliberately have no
+    /// corresponding new-tab action.
+    pub(crate) fn open_contextual_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.route, Route::Chat) {
+            return;
+        }
+
+        if let Some(terminal) = self.terminal.clone()
+            && terminal.read(cx).focus_handle().is_focused(window)
+        {
+            terminal.update(cx, |terminal, cx| {
+                terminal.set_open(true, cx);
+                terminal.open_tab_for_selected(cx);
+            });
+            return;
+        }
+
+        if self.navigation_focus.in_right(window, cx) {
+            match self.resolved_right_active(cx) {
+                RightSurface::Browser(_) => self.add_browser_surface(None, window, cx),
+                RightSurface::Terminal(_) => self.add_terminal_surface(cx),
+                RightSurface::Diff(_) | RightSurface::Picker => {}
+                RightSurface::File(_)
+                | RightSurface::SideChat(_)
+                | RightSurface::Subagent(_)
+                | RightSurface::PullRequest(_) => {}
+            }
+            return;
+        }
+
+        self.open_new_session(None, cx);
+    }
+
+    /// Restore and open the most recently active archived top-level chat.
+    pub(crate) fn restore_recent_archived_chat(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.route, Route::Chat) {
+            return;
+        }
+        let chat_id = self
+            .state
+            .read(cx)
+            .chats
+            .iter()
+            .filter(|chat| chat.archived && chat.is_top_level())
+            .max_by(|left, right| {
+                left.last_message_at
+                    .as_ref()
+                    .unwrap_or(&left.created_at)
+                    .cmp(
+                        right
+                            .last_message_at
+                            .as_ref()
+                            .unwrap_or(&right.created_at),
+                    )
+            })
+            .map(|chat| chat.id.clone());
+        if let Some(chat_id) = chat_id {
+            self.set_chat_archived(chat_id.clone(), false, cx);
+            self.open_chat(chat_id, cx);
+        }
+    }
+
+    /// `⌘W` closes the selected bottom-drawer terminal tab when focus is in
+    /// that terminal, before considering chat or right-pane tabs.
+    pub(crate) fn close_focused_bottom_terminal_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(terminal) = self.terminal.clone() else {
+            return false;
+        };
+        if !terminal.read(cx).focus_handle().is_focused(window) {
+            return false;
+        }
+        let key = terminal.read(cx).active_tab_key_for_selected(cx);
+        if let Some(key) = key {
+            terminal.update(cx, |terminal, cx| terminal.close_tab_by_key(key, window, cx));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The right pane's closable surface for `CloseTab`: the resolved
     /// active surface while the pane is open, or `None` on the picker empty
     /// state / a closed pane / the new-session canvas.
     fn closable_right_surface(&self, cx: &App) -> Option<RightSurface> {

@@ -580,6 +580,13 @@ impl TerminalPanel {
             .unwrap_or_default()
     }
 
+    /// Key of the selected chat's active terminal tab, if one exists.
+    pub fn active_tab_key_for_selected(&self, cx: &App) -> Option<u64> {
+        let chat = self.selected_chat(cx);
+        let tabs = self.chats.get(&chat)?;
+        tabs.tabs.get(tabs.active).map(|tab| tab.key)
+    }
+
     /// Open a fresh tab for the selected chat and return its key.
     pub fn open_tab_for_selected(&mut self, cx: &mut Context<Self>) -> Option<u64> {
         let chat = self.selected_chat(cx);

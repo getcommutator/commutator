@@ -32,9 +32,9 @@
 //!   code plane: gutters, comment affordances, and sticky headers stay fixed,
 //!   while the virtual list measures each logical row's resulting height.
 
-use std::ops::Range;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,7 +44,7 @@ use gpui::{
 };
 use unicode_width::UnicodeWidthChar as _;
 
-use commutator_proto::{Chat, CheckoutDiff, GitHistoryCommit};
+use commutator_proto::{Chat, CheckoutDiff, DiffFileSummary, GitHistoryCommit};
 use commutator_rpc::methods;
 
 use crate::comments::{self, CommentSide, ReviewComment};
@@ -65,6 +65,7 @@ use commutator_syntax::LanguageId as Lang;
 // ---------------------------------------------------------------------------
 
 pub const FILE_HEADER_HEIGHT: f32 = crate::surface_chrome::HEADER_HEIGHT;
+const DIFF_IMAGE_PREVIEW_HEIGHT: f32 = 280.0;
 const STICKY_FILE_HEADER_BLUR: f32 = 16.0;
 /// Coverage of the theme's content-plane tint over the sticky header blur.
 /// Light needs substantially more coverage: dark text is much more vulnerable
@@ -609,6 +610,34 @@ pub fn parse_patch(patch: &str) -> Vec<FileDiff> {
     files
 }
 
+/// The patch has hunks for text files, but binary and otherwise patchless
+/// files exist only in the checkout's file summaries. Merge the two so every
+/// changed path gets a header and binary images can get an inline preview.
+fn merge_file_summaries(files: &mut Vec<FileDiff>, summaries: &[DiffFileSummary]) {
+    for summary in summaries {
+        let status = match summary.status.as_str() {
+            "added" => FileStatus::Added,
+            "deleted" => FileStatus::Deleted,
+            "renamed" | "copied" => FileStatus::Renamed,
+            _ => FileStatus::Modified,
+        };
+        if let Some(file) = files.iter_mut().find(|file| file.path == summary.path) {
+            file.old_path = summary.old_path.clone().or_else(|| file.old_path.clone());
+            file.status = status;
+            file.binary |= summary.binary;
+            file.additions = summary.additions;
+            file.deletions = summary.deletions;
+        } else {
+            let mut file = FileDiff::new(summary.path.clone(), summary.old_path.clone());
+            file.status = status;
+            file.binary = summary.binary;
+            file.additions = summary.additions;
+            file.deletions = summary.deletions;
+            files.push(file);
+        }
+    }
+}
+
 /// Derived per-file notice rows (new/deleted/renamed/binary + parser notices).
 pub fn file_notices(file: &FileDiff) -> Vec<String> {
     let mut notices = Vec::new();
@@ -621,7 +650,9 @@ pub fn file_notices(file: &FileDiff) -> Vec<String> {
         }
         FileStatus::Modified => {}
     }
-    if file.binary {
+    let has_preview =
+        crate::files::image_preview::is_image(&file.path) && file.status != FileStatus::Deleted;
+    if file.binary && !has_preview {
         notices.push("Binary file — contents not shown".to_string());
     }
     notices.extend(file.notices.iter().cloned());
@@ -1288,6 +1319,9 @@ pub enum DiffRow {
     FileHeader {
         file: u32,
     },
+    ImagePreview {
+        file: u32,
+    },
     Notice {
         file: u32,
         notice: u32,
@@ -1336,6 +1370,7 @@ impl DiffRow {
     fn file(self) -> usize {
         match self {
             Self::FileHeader { file }
+            | Self::ImagePreview { file }
             | Self::Notice { file, .. }
             | Self::HunkHeader { file, .. }
             | Self::Line { file, .. }
@@ -1352,6 +1387,7 @@ impl DiffRow {
     fn height(self, comments: &[ReviewComment], line_h: f32) -> f32 {
         match self {
             DiffRow::FileHeader { .. } => FILE_HEADER_HEIGHT,
+            DiffRow::ImagePreview { .. } => DIFF_IMAGE_PREVIEW_HEIGHT,
             DiffRow::Notice { .. } => NOTICE_HEIGHT,
             DiffRow::HunkHeader { .. } => HUNK_HEADER_HEIGHT,
             DiffRow::Line { .. } | DiffRow::SplitLine { .. } => line_h,
@@ -1370,7 +1406,13 @@ impl DiffRow {
 /// shrink the line count, so the unified count is a safe hint for both.
 pub fn body_row_count(file: &FileDiff) -> usize {
     let lines: usize = file.hunks.iter().map(|h| h.lines.len()).sum();
-    file_notices(file).len() + file.hunks.len() + lines + 1
+    file_notices(file).len()
+        + usize::from(
+            crate::files::image_preview::is_image(&file.path) && file.status != FileStatus::Deleted,
+        )
+        + file.hunks.len()
+        + lines
+        + 1
 }
 
 pub fn body_rows(
@@ -1408,6 +1450,9 @@ pub fn body_rows(
             file: file_ix,
             notice: notice as u32,
         });
+    }
+    if crate::files::image_preview::is_image(&file.path) && file.status != FileStatus::Deleted {
+        rows.push(DiffRow::ImagePreview { file: file_ix });
     }
     let mut hunk_flat = 0u32;
     for (hunk_ix, hunk) in file.hunks.iter().enumerate() {
@@ -1673,6 +1718,8 @@ pub struct Changes {
     watch_task: Option<Task<()>>,
     parsed: Option<ParsedDiff>,
     parse_task: Option<Task<()>>,
+    image_previews: HashMap<String, Entity<crate::files::image_preview::ImagePreview>>,
+    image_preview_recency: VecDeque<String>,
     folds: HashMap<String, FileFold>,
     highlights: HashMap<String, HighlightSlot>,
     /// The flattened row model the list virtualizes over (line granularity;
@@ -1803,6 +1850,8 @@ impl Changes {
             watch_task: None,
             parsed: None,
             parse_task: None,
+            image_previews: HashMap::new(),
+            image_preview_recency: VecDeque::new(),
             folds: HashMap::new(),
             highlights: HashMap::new(),
             rows: Vec::new(),
@@ -2536,6 +2585,8 @@ impl Changes {
         self.ensure_scoped(cx);
         let Some(diff) = self.active_diff(cx) else {
             if self.parsed.take().is_some() {
+                self.image_previews.clear();
+                self.image_preview_recency.clear();
                 self.rows.clear();
                 self.row_ranges.clear();
                 self.list.reset(0);
@@ -2552,29 +2603,28 @@ impl Changes {
         }
         // Parse off the render path — patches run to megabytes.
         let patch = diff.patch.clone();
+        let summaries = diff.files.clone();
         let truncated = diff.truncated;
         let additions = diff.additions;
         let deletions = diff.deletions;
-        let file_count = diff.files.len();
         self.parse_task = Some(cx.spawn(async move |this, cx| {
-            let files = cx
+            let mut files = cx
                 .background_executor()
                 .spawn(async move { parse_patch(&patch) })
                 .await;
+            merge_file_summaries(&mut files, &summaries);
             this.update(cx, |changes, cx| {
                 // Late results for a superseded diff are re-checked by key.
                 let current = changes.active_diff(cx).map(|d| changes.parse_key(&d));
                 if current.as_deref() != Some(key.as_str()) {
                     return;
                 }
-                let file_count = if file_count > 0 {
-                    file_count
-                } else {
-                    files.len()
-                };
+                let file_count = files.len();
                 let horizontal = files.iter().map(FileHorizontalState::new).collect();
                 changes.folds.clear();
                 changes.highlights.clear();
+                changes.image_previews.clear();
+                changes.image_preview_recency.clear();
                 let staged = changes.staged_comments(cx);
                 let draft = changes.draft_anchor();
                 let (rows, ranges) = flatten_rows(
@@ -3476,6 +3526,43 @@ impl Changes {
             .into_any_element()
     }
 
+    fn image_preview_entity(
+        &mut self,
+        parsed_key: &str,
+        checkout_id: &str,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::files::image_preview::ImagePreview>> {
+        let key = format!("{parsed_key}:{path}");
+        if let Some(preview) = self.image_previews.get(&key) {
+            let preview = preview.clone();
+            self.image_preview_recency.retain(|existing| existing != &key);
+            self.image_preview_recency.push_back(key);
+            return Some(preview);
+        }
+        let state = self.state.read(cx);
+        let chat_id = self
+            .checkpoint
+            .as_ref()
+            .map(|pin| pin.chat_id.as_str())
+            .or_else(|| state.selected_chat_row().map(|chat| chat.id.as_str()))?;
+        let mut context = crate::files::client::FilesRequestContext::for_chat(&state, chat_id)?;
+        let engine = state.engine()?.clone();
+        context.checkout_id = Some(checkout_id.to_string());
+        let client = crate::files::client::WorkspaceFilesClient::new(engine, context.clone());
+        let path = path.to_string();
+        let preview =
+            cx.new(|cx| crate::files::image_preview::ImagePreview::new(path, context, client, cx));
+        self.image_previews.insert(key.clone(), preview.clone());
+        self.image_preview_recency.push_back(key);
+        while self.image_preview_recency.len() > 3 {
+            if let Some(expired) = self.image_preview_recency.pop_front() {
+                self.image_previews.remove(&expired);
+            }
+        }
+        Some(preview)
+    }
+
     fn render_row_content(
         &mut self,
         ix: usize,
@@ -3523,6 +3610,34 @@ impl Changes {
                     &theme,
                     cx,
                 )
+            }
+            DiffRow::ImagePreview { file } => {
+                let Some(file_diff) = files.get(file as usize) else {
+                    return gpui::Empty.into_any_element();
+                };
+                let Some(diff) = self.active_diff(cx) else {
+                    return gpui::Empty.into_any_element();
+                };
+                match self.image_preview_entity(&parsed_key, &diff.checkout_id, &file_diff.path, cx)
+                {
+                    Some(preview) => div()
+                        .id(("diff-image-preview", ix))
+                        .w_full()
+                        .h(px(DIFF_IMAGE_PREVIEW_HEIGHT))
+                        .px(px(12.0))
+                        .child(preview)
+                        .into_any_element(),
+                    None => div()
+                        .w_full()
+                        .h(px(DIFF_IMAGE_PREVIEW_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .px(px(16.0))
+                        .text_size(px(12.0))
+                        .text_color(theme.text_muted)
+                        .child("Image preview unavailable")
+                        .into_any_element(),
+                }
             }
             DiffRow::Notice { file, notice } => files
                 .get(file as usize)
@@ -4390,8 +4505,11 @@ impl Changes {
                 // The 2px row gap every other menu carries — rows straight on
                 // the card abutted, adjacent washes read as one slab (user
                 // report).
-                div().flex().flex_col().gap(px(2.0)).children(
-                    DiffScope::ALL.into_iter().enumerate().map(|(ix, scope)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .children(DiffScope::ALL.into_iter().enumerate().map(|(ix, scope)| {
                         popover::menu_row(
                             theme,
                             scope == current,
@@ -4410,8 +4528,8 @@ impl Changes {
                             this.close_scope_menu(cx);
                         }))
                         .child(div().flex_1().child(SharedString::from(scope.label())))
-                    }),
-                ).child(self.render_commits_row(theme, cx)),
+                    }))
+                    .child(self.render_commits_row(theme, cx)),
             )
             .into_any_element()
     }
@@ -4503,20 +4621,20 @@ impl Changes {
             )
         });
         let list = popover::menu_scroll_list("changes-commits-list", &list_scroll)
-                    .max_h(px(360.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .when(self.menu_commits.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .px(px(8.0))
-                                .py(px(6.0))
-                                .text_color(theme.text_muted)
-                                .child("Loading…"),
-                        )
-                    })
-                    .children(rows);
+            .max_h(px(360.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .when(self.menu_commits.is_empty(), |el| {
+                el.child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .text_color(theme.text_muted)
+                        .child("Loading…"),
+                )
+            })
+            .children(rows);
         popover::popover_card(theme)
             .w(px(420.0))
             .child(
@@ -4810,7 +4928,11 @@ const DEL_WORD_WASH: f32 = 0.30;
 /// The line a changed line pairs with: the k-th deletion of a block with the
 /// k-th addition right after it, and back. `kind_at` is `None` past the
 /// block's edges (hunk headers, other files).
-pub(crate) fn partner(len: usize, kind_at: impl Fn(usize) -> Option<LineKind>, ix: usize) -> Option<usize> {
+pub(crate) fn partner(
+    len: usize,
+    kind_at: impl Fn(usize) -> Option<LineKind>,
+    ix: usize,
+) -> Option<usize> {
     let is = |i: usize, kind: LineKind| i < len && kind_at(i) == Some(kind);
     let run_start = |mut i: usize, kind: LineKind| {
         while i > 0 && is(i - 1, kind) {
@@ -4849,7 +4971,15 @@ pub(crate) fn word_emphasis(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Ran
     // Words, runs of space, and each other character alone: a changed comma
     // marks the comma, not the word it hangs on.
     fn tokens(text: &str) -> Vec<&str> {
-        let class = |c: char| if c.is_alphanumeric() || c == '_' { 0 } else if c.is_whitespace() { 1 } else { 2 };
+        let class = |c: char| {
+            if c.is_alphanumeric() || c == '_' {
+                0
+            } else if c.is_whitespace() {
+                1
+            } else {
+                2
+            }
+        };
         let mut out = Vec::new();
         let mut start = 0;
         let mut chars = text.char_indices().peekable();
@@ -4890,7 +5020,8 @@ pub(crate) fn word_emphasis(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Ran
         }
     }
     let changed = |ranges: &[Range<usize>]| ranges.iter().map(|r| r.len()).sum::<usize>();
-    let mostly = |ranges: &[Range<usize>], total: usize| total > 0 && changed(ranges) * 10 > total * 6;
+    let mostly =
+        |ranges: &[Range<usize>], total: usize| total > 0 && changed(ranges) * 10 > total * 6;
     if mostly(&olds, old.trim().len()) || mostly(&news, new.trim().len()) {
         return Default::default();
     }
@@ -4935,13 +5066,23 @@ pub(crate) fn emphasize(
             }
             let (a, b) = (range.start.max(cut), range.end.min(end));
             if a > cut {
-                out.push(gpui::TextRun { len: a - cut, ..run.clone() });
+                out.push(gpui::TextRun {
+                    len: a - cut,
+                    ..run.clone()
+                });
             }
-            out.push(gpui::TextRun { len: b - a, background_color: Some(wash), ..run.clone() });
+            out.push(gpui::TextRun {
+                len: b - a,
+                background_color: Some(wash),
+                ..run.clone()
+            });
             cut = b;
         }
         if cut < end {
-            out.push(gpui::TextRun { len: end - cut, ..run.clone() });
+            out.push(gpui::TextRun {
+                len: end - cut,
+                ..run.clone()
+            });
         }
         start = end;
     }
@@ -4952,7 +5093,9 @@ pub(crate) fn emphasize(
 /// top of the file).
 pub(crate) fn unchanged_before(header: &str, previous_end: Option<u32>) -> Option<u32> {
     let (_, new_start) = parse_hunk_header(header)?;
-    new_start.checked_sub(previous_end.unwrap_or(0) + 1).filter(|n| *n > 0)
+    new_start
+        .checked_sub(previous_end.unwrap_or(0) + 1)
+        .filter(|n| *n > 0)
 }
 
 /// The last new-side line a hunk reaches.
@@ -5092,7 +5235,9 @@ fn code_text_viewport(
                 .min_w_0()
                 .flex()
                 .child(viewport)
-                .when(scrolled, |el| el.child(crate::theme::gutter_scroll_shade(theme).left_0()))
+                .when(scrolled, |el| {
+                    el.child(crate::theme::gutter_scroll_shade(theme).left_0())
+                })
                 .into_any_element()
         }
         None => viewport.into_any_element(),
@@ -5108,7 +5253,15 @@ pub(crate) fn readonly_diff_line(
     theme: &Theme,
     gutter_px: f32,
 ) -> AnyElement {
-    diff_line_row(line, spans, &[], theme, gutter_px, DiffCodeWidth::Clipped, None)
+    diff_line_row(
+        line,
+        spans,
+        &[],
+        theme,
+        gutter_px,
+        DiffCodeWidth::Clipped,
+        None,
+    )
 }
 
 /// Read-only unified row whose code plane scrolls with `scroll` while the
@@ -5538,7 +5691,11 @@ pub(crate) fn render_file_body_with_syntax(
     }
     let mut previous_end = None;
     for hunk in &file.hunks {
-        children.push(hunk_header_row(&hunk.header, unchanged_before(&hunk.header, previous_end), theme));
+        children.push(hunk_header_row(
+            &hunk.header,
+            unchanged_before(&hunk.header, previous_end),
+            theme,
+        ));
         previous_end = hunk_end(hunk).or(previous_end);
         for (ix, line) in hunk.lines.iter().enumerate() {
             let spans = highlights
@@ -5963,7 +6120,10 @@ rename to new_name.rs
         assert_eq!(partner(kinds.len(), at, 4), Some(2));
         assert_eq!(partner(kinds.len(), at, 5), None);
         assert_eq!(partner(kinds.len(), at, 0), None);
-        let (old, new) = word_emphasis("force stop, view delete and PAUSE", "force stop and view delete");
+        let (old, new) = word_emphasis(
+            "force stop, view delete and PAUSE",
+            "force stop and view delete",
+        );
         assert_eq!(&"force stop, view delete and PAUSE"[old[0].clone()], ",");
         assert!(!new.is_empty());
         // Nothing in common: the row's own wash says it.
@@ -5972,8 +6132,14 @@ rename to new_name.rs
 
     #[test]
     fn hunks_count_the_lines_they_skip() {
-        assert_eq!(unchanged_before("@@ -191,14 +191,13 @@ SDK", None), Some(190));
-        assert_eq!(unchanged_before("@@ -447,3 +446,78 @@", Some(203)), Some(242));
+        assert_eq!(
+            unchanged_before("@@ -191,14 +191,13 @@ SDK", None),
+            Some(190)
+        );
+        assert_eq!(
+            unchanged_before("@@ -447,3 +446,78 @@", Some(203)),
+            Some(242)
+        );
         assert_eq!(unchanged_before("@@ -1,3 +1,3 @@", None), None);
     }
 
@@ -6030,7 +6196,14 @@ rename to new_name.rs
         assert!(binary.binary);
         assert_eq!(binary.status, FileStatus::Added);
         assert!(binary.hunks.is_empty());
-        assert!(file_notices(binary).iter().any(|n| n.contains("Binary")));
+        // A binary image gets an inline preview, so the notice steps aside.
+        assert!(!file_notices(binary).iter().any(|n| n.contains("Binary")));
+
+        let non_image = parse_patch(
+            "diff --git a/data.bin b/data.bin\nBinary files a/data.bin and b/data.bin differ\n",
+        );
+        assert!(non_image[0].binary);
+        assert!(file_notices(&non_image[0]).iter().any(|n| n.contains("Binary")));
 
         let renamed = &files[4];
         assert_eq!(renamed.status, FileStatus::Renamed);
@@ -6175,11 +6348,7 @@ rename to new_name.rs
             (crate::theme::Appearance::Dark, "gruvbox-dark"),
             (crate::theme::Appearance::Light, "gruvbox-light"),
         ] {
-            let opaque = Theme::for_selection(
-                appearance,
-                variant_id,
-                SurfacePreference::Opaque,
-            );
+            let opaque = Theme::for_selection(appearance, variant_id, SurfacePreference::Opaque);
             let opaque_paint = sticky_file_header_paint(&opaque);
             assert_eq!(opaque_paint.frost_tint, None, "{variant_id}");
             assert_eq!(
@@ -6194,11 +6363,7 @@ rename to new_name.rs
             );
             assert_eq!(opaque_paint.border, opaque.border, "{variant_id} border");
 
-            let frosted = Theme::for_selection(
-                appearance,
-                variant_id,
-                SurfacePreference::Frosted,
-            );
+            let frosted = Theme::for_selection(appearance, variant_id, SurfacePreference::Frosted);
             let frosted_paint = sticky_file_header_paint(&frosted);
             if frosted.is_frost() {
                 let expected_alpha = match appearance {
@@ -6757,7 +6922,9 @@ rename to new_name.rs
     }
 
     fn chat(checkout: Option<&str>, device: &str, cwd: Option<&str>) -> Chat {
-        Chat { child_kind: Default::default(), sleep: Default::default(),
+        Chat {
+            child_kind: Default::default(),
+            sleep: Default::default(),
             id: "c1".into(),
             device_id: device.into(),
             title: None,

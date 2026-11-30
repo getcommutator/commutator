@@ -53,7 +53,6 @@ pub(crate) fn bind_keys(cx: &mut App, keymap: &crate::settings::KeymapConfig) {
         };
     }
     bind!("mod-l", FocusAddress);
-    bind!("mod-t", NewTab);
     bind!("mod-w", CloseTab);
     bind!("mod-[", Back);
     bind!("mod-]", Forward);
@@ -951,7 +950,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn customized_app_shortcuts_win_over_browser_defaults(cx: &mut gpui::TestAppContext) {
+    fn browser_defaults_do_not_claim_app_new_tab_shortcut(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             let mut config = crate::settings::KeymapConfig::default();
             bind_keys(cx, &config);
@@ -992,7 +991,7 @@ mod tests {
                     .borrow()
                     .bindings_for_action(&NewTab)
                     .count(),
-                1
+                0
             );
         });
     }

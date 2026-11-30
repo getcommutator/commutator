@@ -354,6 +354,7 @@ impl CoreClient {
             };
             let diff = client.checkout_diff(&device_id, &cwd, mode, &chat_id, base.as_deref()).await?;
             let mut files = parse_patch(&diff.patch);
+            merge_checkout_file_summaries(&mut files, &diff.files);
             files.iter_mut().for_each(highlight);
             Ok(ChatChanges {
                 files,
@@ -799,10 +800,56 @@ fn parse_patch(patch: &str) -> Vec<PullRequestDiffFile> {
         }
     }
     for file in &mut files {
-        let ext = file.path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-        file.image = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "ico" | "tif" | "tiff");
+        file.image = is_previewable_image_path(&file.path);
     }
     files
+}
+
+fn is_previewable_image_path(path: &str) -> bool {
+    let ext = path
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "ico" | "tif" | "tiff"
+    )
+}
+
+/// The textual patch omits binary files, so include the checkout's summaries
+/// when presenting Chat Changes on mobile as well.
+fn merge_checkout_file_summaries(
+    files: &mut Vec<PullRequestDiffFile>,
+    summaries: &[commutator_proto::DiffFileSummary],
+) {
+    for summary in summaries {
+        let status = match summary.status.as_str() {
+            "added" => PullRequestFileStatus::Added,
+            "deleted" => PullRequestFileStatus::Deleted,
+            "renamed" | "copied" => PullRequestFileStatus::Renamed,
+            _ => PullRequestFileStatus::Modified,
+        };
+        if let Some(file) = files.iter_mut().find(|file| file.path == summary.path) {
+            file.old_path = summary.old_path.clone().unwrap_or_else(|| file.old_path.clone());
+            file.status = status;
+            file.additions = u64::from(summary.additions);
+            file.deletions = u64::from(summary.deletions);
+            file.binary |= summary.binary;
+            file.image = is_previewable_image_path(&file.path);
+        } else {
+            files.push(PullRequestDiffFile {
+                path: summary.path.clone(),
+                old_path: summary.old_path.clone().unwrap_or_default(),
+                status,
+                additions: u64::from(summary.additions),
+                deletions: u64::from(summary.deletions),
+                binary: summary.binary,
+                image: is_previewable_image_path(&summary.path),
+                lines: Vec::new(),
+                truncated: false,
+            });
+        }
+    }
 }
 
 fn push(

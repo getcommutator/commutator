@@ -178,6 +178,8 @@ final class ProjectsViewController: UIViewController, UICollectionViewDelegate {
             guard let vm = chats[id] else { break }
             c.text = vm.title
             c.image = BrandMarks.image(for: vm.harness ?? "claude-code", side: 20)
+            // The picker's tone, not the window's accent: marks sit quiet like everywhere else.
+            c.imageProperties.tintColor = Palette.text
             accessories.append(glyph(SessionCell.corner(vm)?.glyph ?? .dot(StatusTone.idle)))
         }
         cell.contentConfiguration = c

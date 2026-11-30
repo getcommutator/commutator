@@ -29,6 +29,9 @@ actions!(
         ShowAll,
         Minimize,
         Zoom,
+        NewTab,
+        CloseTab,
+        RestoreChat,
         CloseWindow,
         AppearanceSystem,
         AppearanceLight,
@@ -59,6 +62,9 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Minimize, cx| with_active_window(cx, |window| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_active_window(cx, |window| window.zoom_window()));
     cx.on_action(close_window);
+    cx.on_action(close_tab);
+    cx.on_action(new_tab);
+    cx.on_action(restore_chat);
     // Appearance. Each verb persists and repaints every window; see
     // `appearance::set_mode`.
     cx.on_action(|_: &AppearanceSystem, cx| appearance::set_mode(AppearanceMode::System, cx));
@@ -105,6 +111,56 @@ pub(crate) fn quit_after_save(cx: &mut App) {
 
 fn close_window(_: &CloseWindow, cx: &mut App) {
     cx.defer(close_active_window);
+}
+
+fn close_tab(_: &CloseTab, cx: &mut App) {
+    cx.defer(close_active_tab);
+}
+
+fn new_tab(_: &NewTab, cx: &mut App) {
+    cx.defer(open_contextual_tab);
+}
+
+fn restore_chat(_: &RestoreChat, cx: &mut App) {
+    cx.defer(restore_recent_chat);
+}
+
+fn restore_recent_chat(cx: &mut App) {
+    if let Some(window) = cx.active_window()
+        && let Some(window) = window.downcast::<shell::Shell>()
+    {
+        window
+            .update(cx, |shell, _, cx| shell.restore_recent_archived_chat(cx))
+            .ok();
+    }
+}
+
+fn open_contextual_tab(cx: &mut App) {
+    if let Some(window) = cx.active_window()
+        && let Some(window) = window.downcast::<shell::Shell>()
+    {
+        window
+            .update(cx, |shell, window, cx| shell.open_contextual_tab(window, cx))
+            .ok();
+    }
+}
+
+fn close_active_tab(cx: &mut App) {
+    if let Some(window) = cx.active_window() {
+        if let Some(window) = window.downcast::<shell::Shell>() {
+            window
+                .update(cx, |shell, window, cx| {
+                    if shell.close_focused_bottom_terminal_tab(window, cx) {
+                        return;
+                    }
+                    if shell.close_active_project_chat_tab(cx) {
+                        return;
+                    }
+                    shell.close_active_surface(window, cx);
+                })
+                .ok();
+        }
+    }
 }
 
 fn close_active_window(cx: &mut App) {
@@ -154,7 +210,9 @@ fn app_key_bindings(macos: bool) -> Vec<KeyBinding> {
             KeyBinding::new("cmd-h", Hide, None),
             KeyBinding::new("alt-cmd-h", HideOthers, None),
             KeyBinding::new("cmd-m", Minimize, None),
-            KeyBinding::new("cmd-w", CloseWindow, None),
+            KeyBinding::new("cmd-t", NewTab, None),
+            KeyBinding::new("cmd-shift-t", RestoreChat, None),
+            KeyBinding::new("cmd-w", CloseTab, None),
         ]);
     }
     bindings
@@ -222,6 +280,7 @@ pub fn app_menus() -> Vec<Menu> {
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),
             MenuItem::separator(),
+            MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),
         ]));
     }
@@ -368,7 +427,13 @@ mod tests {
             Some(combo("cmd-,"))
         );
         assert_eq!(find(&macos, Quit.name()), Some(combo("cmd-q")));
-        assert_eq!(find(&macos, CloseWindow.name()), Some(combo("cmd-w")));
+        assert_eq!(find(&macos, NewTab.name()), Some(combo("cmd-t")));
+        assert_eq!(
+            find(&macos, RestoreChat.name()),
+            Some(combo("cmd-shift-t"))
+        );
+        assert_eq!(find(&macos, CloseTab.name()), Some(combo("cmd-w")));
+        assert_eq!(find(&macos, CloseWindow.name()), None);
         assert_eq!(find(&macos, Minimize.name()), Some(combo("cmd-m")));
 
         let other = app_key_bindings(false);

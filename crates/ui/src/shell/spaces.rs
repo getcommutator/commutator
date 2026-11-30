@@ -6228,7 +6228,18 @@ impl Shell {
                     .as_deref()
                     .is_some_and(|cwd| self.is_deleting_worktree(&row.chat.device_id, cwd))
             });
-        let status = if deleting_worktree {
+        let creating_worktree = !nested
+            && (space.as_ref().is_some_and(|space| {
+                self.is_creating_worktree(&space.device_id, &space.path)
+            }) || rows.first().is_some_and(|row| {
+                self.state
+                    .read(cx)
+                    .space_for_chat(&row.chat)
+                    .is_some_and(|space| {
+                        self.is_creating_worktree(&space.device_id, &space.path)
+                    })
+            }));
+        let status = if deleting_worktree || creating_worktree {
             div()
                 .flex_none()
                 .size(px(13.0))
@@ -6236,7 +6247,7 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .child(loaders::mini_mono_spinner(
-                    format!("sidebar-project-{key}-deleting"),
+                    format!("sidebar-project-{key}-worktree-operation"),
                     2.0,
                     theme.text_muted,
                     self.sidebar_pane.entity_id(),

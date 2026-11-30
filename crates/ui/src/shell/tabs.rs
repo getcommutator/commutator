@@ -1012,6 +1012,23 @@ mod cycle_tests {
 }
 
 impl Shell {
+    /// Close the active tab in the Projects view's chat strip. Chat tab close
+    /// uses the same archive behavior as its ✕ button; the temporary new-chat
+    /// canvas returns to the chat it was opened beside.
+    pub(crate) fn close_active_project_chat_tab(&mut self, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.route, Route::Chat) || self.project_chat_tabs(cx).is_empty() {
+            return false;
+        }
+        if let Some(chat_id) = self.state.read(cx).selected_chat.clone() {
+            self.archive_chat(chat_id, cx);
+        } else if let Some(chat_id) = self.new_chat_tabs_from.clone() {
+            self.open_chat(chat_id, cx);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// The tab strip's `+`: a new chat in the open chat's project, and in
     /// its worktree when it runs in one the sidebar knows.
     fn new_chat_beside_tabs(&mut self, cx: &mut Context<Self>) {
