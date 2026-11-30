@@ -496,7 +496,20 @@ impl Shell {
                                                 pr.number
                                             )),
                                     )
-                                    .child(
+                                    .child(if label == "Checks running" {
+                                        // A spinner says it quieter than a chip; hover names it.
+                                        div()
+                                            .id("session-info-pull-request-checks")
+                                            .flex_none()
+                                            .px(px(4.0))
+                                            .child(crate::loaders::ring_spinner(
+                                                "session-info-pull-request-checks",
+                                                12.0,
+                                                tone,
+                                            ))
+                                            .tooltip(crate::settings::widgets::text_tooltip(label))
+                                            .into_any_element()
+                                    } else {
                                         div()
                                             .flex_none()
                                             .px(px(7.0))
@@ -506,8 +519,9 @@ impl Shell {
                                             .text_size(px(11.0))
                                             .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(tone)
-                                            .child(label),
-                                    ),
+                                            .child(label)
+                                            .into_any_element()
+                                    }),
                             ),
                     )
             });
