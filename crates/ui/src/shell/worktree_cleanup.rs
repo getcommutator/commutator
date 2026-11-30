@@ -258,6 +258,17 @@ impl Shell {
                     Some((outcome.worktree.branch, outcome.worktree.path)),
                     cx,
                 );
+                // The engine already started the setup Action: show its
+                // terminal (or its error) on the new chat's canvas.
+                let canvas = this.panel_key(cx);
+                let target = (local.as_deref() != Some(device_id.as_str())).then(|| device_id.clone());
+                this.attach_worktree_setup(
+                    canvas,
+                    outcome.setup_action,
+                    outcome.setup_error,
+                    target,
+                    cx,
+                );
             })
             .ok();
         })

@@ -56,7 +56,8 @@ impl Shell {
             self.show_notice(crate::toast::ToastKind::Error, "Setup action started, but its terminal could not be attached", cx);
         }
 
-        let selected = self.active_chat == chat_id;
+        // panel_key: the chat, or the new-session canvas's key.
+        let selected = self.panel_key(cx) == chat_id;
         self.panels
             .update(&chat_id, |panels| panels.terminal_open = true);
         if selected {
