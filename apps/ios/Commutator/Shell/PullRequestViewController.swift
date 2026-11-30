@@ -726,7 +726,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             if case .rule = block.kind {
                 out.append(NSAttributedString(string: String(repeating: "─", count: 24), attributes: [.font: Fonts.ui(.sans, size), .foregroundColor: color]))
             }
-            out.append(runs(block.runs, face: face, size: textSize, color: color))
+            out.append(runs(block.runs, face: face, size: textSize, color: color, chips: true))
             // The chat's line height, the text centred in it.
             para.minimumLineHeight = line
             para.maximumLineHeight = line
@@ -738,7 +738,9 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     }
 
     /// Inline markdown runs in `face`, code smaller and on a tint.
-    static func runs(_ runs: [MarkdownRun], face: FaceRole, size textSize: CGFloat, color: UIColor) -> NSAttributedString {
+    /// `chips`: inline code's tint as `.inlineCodeChip` (a rounded chip, drawn by a
+    /// `MarkdownTextView`), else a plain background (a label's).
+    static func runs(_ runs: [MarkdownRun], face: FaceRole, size textSize: CGFloat, color: UIColor, chips: Bool = false) -> NSAttributedString {
         let out = NSMutableAttributedString()
         for run in runs {
             let strong = face == .sansSemibold
@@ -754,7 +756,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             // Inline code as the chat paints it: the theme's inline-code ink on its tint.
             if run.code {
                 attrs[.foregroundColor] = Palette.color(.inlineCodeText)
-                attrs[.backgroundColor] = Palette.color(.inlineCodeBackground)
+                attrs[chips ? .inlineCodeChip : .backgroundColor] = Palette.color(.inlineCodeBackground)
             }
             if run.strike { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if let link = run.link.flatMap(URL.init(string:)) { attrs[.link] = link }

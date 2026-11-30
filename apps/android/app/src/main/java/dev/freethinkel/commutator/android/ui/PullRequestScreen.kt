@@ -1,6 +1,9 @@
 package dev.freethinkel.commutator.android.ui
 
 import android.content.Context
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.foundation.layout.RowScope
 import androidx.annotation.DrawableRes
 import uniffi.commutator_core.PullRequestLabel
@@ -569,6 +572,45 @@ private fun People(people: List<Pair<PullRequestPerson, PullRequestReviewerState
     }
 }
 
+private const val CODE_CHIP = "code-chip"
+
+/**
+ * Text whose inline code (tagged [CODE_CHIP]) sits on the chat's rounded chip: 2dp above the
+ * code's ascent and below its descent (not the line's height), a little wider than its glyphs.
+ */
+@Composable
+private fun ChipText(text: AnnotatedString, style: TextStyle, color: Color, chip: Color, chipSize: TextUnit, modifier: Modifier) {
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val chips = remember(text) { text.getStringAnnotations(CODE_CHIP, 0, text.length) }
+    Text(
+        text,
+        style = style,
+        color = color,
+        onTextLayout = { layout = it },
+        modifier = modifier.drawBehind {
+            val l = layout ?: return@drawBehind
+            val size = chipSize.toPx()
+            val (pad, radius) = 2.dp.toPx() to 5.dp.toPx()
+            for (c in chips) {
+                for (line in l.getLineForOffset(c.start)..l.getLineForOffset(maxOf(c.end - 1, c.start))) {
+                    val from = maxOf(c.start, l.getLineStart(line))
+                    val to = minOf(c.end, l.getLineEnd(line, visibleEnd = true))
+                    if (from >= to) continue
+                    val x0 = l.getHorizontalPosition(from, usePrimaryDirection = true)
+                    val x1 = l.getHorizontalPosition(to, usePrimaryDirection = true)
+                    val baseline = l.getLineBaseline(line)
+                    drawRoundRect(
+                        chip,
+                        topLeft = Offset(minOf(x0, x1) - 3.dp.toPx(), baseline - size * 0.93f - pad),
+                        size = Size(kotlin.math.abs(x1 - x0) + 6.dp.toPx(), size * 1.18f + 2 * pad),
+                        cornerRadius = CornerRadius(radius),
+                    )
+                }
+            }
+        },
+    )
+}
+
 /** One card row: glyph, title, what's on the right. */
 @Composable
 private fun CardRow(@DrawableRes icon: Int, tint: Color, title: String, onClick: (() -> Unit)? = null, trailing: @Composable RowScope.() -> Unit) {
@@ -731,7 +773,8 @@ private fun BodyText(markdown: String) {
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val palette = rememberTranscriptPalette()
-    fun runs(runs: List<MarkdownRun>, bold: Boolean = false) = buildAnnotatedString {
+    // `chips`: inline code tagged CODE_CHIP for ChipText's rounded chips, else a plain background.
+    fun runs(runs: List<MarkdownRun>, bold: Boolean = false, chips: Boolean = false) = buildAnnotatedString {
         for (run in runs) {
             val span = SpanStyle(
                 fontWeight = if (run.bold) FontWeight.Bold else if (bold) FontWeight.SemiBold else null,
@@ -741,12 +784,14 @@ private fun BodyText(markdown: String) {
                 fontSize = if (run.code) (t.inlineCode / t.body).em else TextUnit.Unspecified,
                 // Inline code as the chat paints it: the theme's inline-code ink on its tint.
                 color = if (run.code) Color(palette[ColorRole.INLINE_CODE_TEXT]) else Color.Unspecified,
-                background = if (run.code) Color(palette[ColorRole.INLINE_CODE_BACKGROUND]) else Color.Unspecified,
+                background = if (run.code && !chips) Color(palette[ColorRole.INLINE_CODE_BACKGROUND]) else Color.Unspecified,
                 textDecoration = if (run.strike) TextDecoration.LineThrough else null,
             )
             val link = run.link
+            val start = length
             if (link != null) withLink(LinkAnnotation.Url(link, linkStyle)) { withStyle(span) { append(run.text) } }
             else withStyle(span) { append(run.text) }
+            if (run.code && chips) addStringAnnotation(CODE_CHIP, "", start, length)
         }
     }
     Column {
@@ -827,10 +872,12 @@ private fun BodyText(markdown: String) {
                         }
                     }
                     is MarkdownBlockKind.Image -> RemoteImage(kind.url, kind.alt, Modifier.weight(1f), linkStyle)
-                    else -> Text(
-                        remember(block, linkStyle, palette) { runs(block.runs) },
+                    else -> ChipText(
+                        remember(block, linkStyle, palette) { runs(block.runs, chips = true) },
                         style = blockStyle,
                         color = color,
+                        chip = Color(palette[ColorRole.INLINE_CODE_BACKGROUND]),
+                        chipSize = blockStyle.fontSize * (t.inlineCode / t.body),
                         modifier = Modifier.weight(1f),
                     )
                 }

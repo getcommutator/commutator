@@ -65,10 +65,47 @@ final class PullRequestMarkdownView: UIStackView {
     }
 }
 
-/// Selectable, tappable-link text that sizes to its content.
+extension NSAttributedString.Key {
+    /// Inline code's tint, drawn as the chat's rounded chip by `ChipLayoutManager`.
+    static let inlineCodeChip = NSAttributedString.Key("commutator.inlineCodeChip")
+}
+
+/// Draws `.inlineCodeChip` runs as the chat does: a rounded chip around the code's glyphs, 2pt
+/// above their ascent and below their descent (not the line's height), a little wider than them.
+private final class ChipLayoutManager: NSLayoutManager {
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+        guard let storage = textStorage else { return }
+        let characters = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        storage.enumerateAttribute(.inlineCodeChip, in: characters) { value, range, _ in
+            guard let tint = value as? UIColor, let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? UIFont else { return }
+            let lift = storage.attribute(.baselineOffset, at: range.location, effectiveRange: nil) as? CGFloat ?? 0
+            let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            enumerateLineFragments(forGlyphRange: glyphs) { line, _, container, lineGlyphs, _ in
+                let part = NSIntersectionRange(glyphs, lineGlyphs)
+                guard part.length > 0 else { return }
+                var chip = self.boundingRect(forGlyphRange: part, in: container)
+                let baseline = line.minY + self.location(forGlyphAt: part.location).y - lift
+                chip.origin.y = baseline - font.ascender - 2
+                chip.size.height = font.ascender - font.descender + 4
+                chip = chip.insetBy(dx: -3, dy: 0).offsetBy(dx: origin.x, dy: origin.y)
+                tint.setFill()
+                UIBezierPath(roundedRect: chip, cornerRadius: 5).fill()
+            }
+        }
+    }
+}
+
+/// Selectable, tappable-link text that sizes to its content; TextKit 1, for the chips.
 private final class MarkdownTextView: UITextView {
     init() {
-        super.init(frame: .zero, textContainer: nil)
+        let storage = NSTextStorage()
+        let manager = ChipLayoutManager()
+        storage.addLayoutManager(manager)
+        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        manager.addTextContainer(container)
+        super.init(frame: .zero, textContainer: container)
         isEditable = false
         isScrollEnabled = false
         backgroundColor = .clear
