@@ -405,3 +405,31 @@ footer { padding-top: 180px; overflow: hidden; }
   .facts { font-size: 13px; }
   .facts li + li::before { margin: 0 10px; }
 }
+
+/* ── "Native everywhere": what each part is built with, as tiles thrown on the field; each logo (Simple Icons, CC0)
+   is a mask in its brand colour, or in ink where the brand is black. They drift a little, out of step. ── */
+.stack { position: absolute; inset: 0; }
+.tile, .chip {
+  position: absolute; left: var(--x); top: var(--y); translate: -50% -50%; rotate: var(--r);
+  display: inline-flex; align-items: center; gap: 9px; white-space: nowrap;
+}
+.tile {
+  padding: 9px 14px 9px 11px; border: 1px solid var(--line); border-radius: 12px; background: var(--sunk);
+  box-shadow: 0 14px 30px var(--shadow); font-size: 13.5px; font-weight: 500;
+}
+.tile i {
+  width: 22px; height: 22px; background: var(--c);
+  -webkit-mask: var(--ic) no-repeat center / contain; mask: var(--ic) no-repeat center / contain;
+}
+.tile.big { padding: 14px 20px 14px 16px; gap: 12px; border-radius: 16px; font-size: 17px; z-index: 1; }
+.tile.big i { width: 34px; height: 34px; }
+.chip { padding: 4px 10px; border: 1px dashed var(--line-hi); border-radius: 999px; background: var(--card); font: 11.5px/16px var(--mono); color: var(--faint); }
+@keyframes drift { 50% { transform: translateY(-5px); } }
+@media (prefers-reduced-motion: no-preference) {
+  .tile, .chip { animation: drift 4.2s ease-in-out var(--d) infinite; }
+}
+@media (max-width: 600px) {
+  .tile { padding: 7px; gap: 0; font-size: 0; border-radius: 10px; }
+  .tile.big { padding: 10px 14px 10px 12px; gap: 9px; font-size: 14px; }
+  .tile.big i { width: 26px; height: 26px; }
+}

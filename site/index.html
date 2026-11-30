@@ -121,12 +121,17 @@
       <div class="card feature w7">
         <div class="vig" aria-hidden="true">
           <canvas class="dither"></canvas>
-          <div class="mock agents">
-            <div class="m-row"><i class="dot done"></i><b>Desktop</b><span>GPUI, drawn on the GPU</span><em>no Electron</em></div>
-            <div class="m-row"><i class="dot done"></i><b>iPhone</b><span>UIKit</span><em>native</em></div>
-            <div class="m-row"><i class="dot done"></i><b>Android</b><span>Jetpack Compose</span><em>native</em></div>
-            <div class="m-row"><i class="dot working"></i><b>Core</b><span>one Rust library under both phones</span><em>Rust</em></div>
-            <div class="m-row"><i class="dot working"></i><b>Engine</b><span>sessions, terminals, checkpoints</span><em>Rust</em></div>
+          <div class="stack">
+            <span class="tile big" style="--x: 50%; --y: 50%; --r: -3deg; --c: var(--ink); --ic: url(assets/tech/rust.svg); --d: 0.00s"><i></i>Rust core</span>
+            <span class="tile" style="--x: 18%; --y: 22%; --r: -7deg; --c: #4f8ef7; --ic: url(assets/tech/zedindustries.svg); --d: 0.35s"><i></i>GPUI</span>
+            <span class="tile" style="--x: 49%; --y: 12%; --r: 4deg; --c: var(--ink); --ic: url(assets/tech/apple.svg); --d: 0.70s"><i></i>macOS</span>
+            <span class="tile" style="--x: 82%; --y: 20%; --r: 7deg; --c: var(--ink); --ic: url(assets/tech/linux.svg); --d: 1.05s"><i></i>Linux</span>
+            <span class="tile" style="--x: 15%; --y: 60%; --r: 5deg; --c: #f05138; --ic: url(assets/tech/swift.svg); --d: 1.40s"><i></i>Swift · UIKit</span>
+            <span class="tile" style="--x: 85%; --y: 56%; --r: -6deg; --c: #7f52ff; --ic: url(assets/tech/kotlin.svg); --d: 1.75s"><i></i>Kotlin</span>
+            <span class="tile" style="--x: 27%; --y: 81%; --r: -4deg; --c: #34a853; --ic: url(assets/tech/android.svg); --d: 2.10s"><i></i>Android</span>
+            <span class="tile" style="--x: 72%; --y: 80%; --r: 4deg; --c: #4285f4; --ic: url(assets/tech/jetpackcompose.svg); --d: 2.45s"><i></i>Compose</span>
+            <span class="chip" style="--x: 30%; --y: 37%; --r: 6deg; --d: .9s">no Electron</span>
+            <span class="chip" style="--x: 71%; --y: 36%; --r: -5deg; --d: 1.6s">no web view</span>
           </div>
         </div>
         <h3>Native everywhere, Rust underneath</h3>
