@@ -1,8 +1,8 @@
 import UIKit
 
 /// The keys a phone keyboard lacks, on glass above it: Esc, Tab, sticky Ctrl
-/// and Alt (tap for the next key, double-tap to lock), arrows that repeat
-/// while held, the shell's usual punctuation, paste, and putting the
+/// and Alt (tap for the next key, double-tap to lock), a joystick for the
+/// arrows, the shell's usual punctuation, paste, and putting the
 /// keyboard away.
 final class TerminalKeyBar: UIInputView {
     enum Action {
@@ -26,6 +26,9 @@ final class TerminalKeyBar: UIInputView {
         if alt == .once { alt = .off }
     }
 
+    /// Holds the fade: a scroll view's own layer moves with its content, so a
+    /// mask on it scrolls away and blanks the keys it leaves behind.
+    private let edge = UIView()
     private let scroller = UIScrollView()
     private let stack = UIStackView()
     private var ctrlButton: UIButton!
@@ -40,10 +43,12 @@ final class TerminalKeyBar: UIInputView {
         backgroundColor = .clear
 
         scroller.showsHorizontalScrollIndicator = false
+        scroller.showsVerticalScrollIndicator = false
         scroller.alwaysBounceHorizontal = true
-        scroller.contentInset = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
         scroller.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(scroller)
+        edge.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(edge)
+        edge.addSubview(scroller)
         stack.axis = .horizontal
         stack.spacing = 6
         stack.alignment = .center
@@ -60,10 +65,7 @@ final class TerminalKeyBar: UIInputView {
             key(title: "esc", label: "Escape") { [weak self] in self?.send(.key(.escape)) },
             ctrlButton,
             key(title: "tab", label: "Tab") { [weak self] in self?.send(.key(.tab)) },
-            repeating(symbol: "arrow.up", label: "Up", .up),
-            repeating(symbol: "arrow.down", label: "Down", .down),
-            repeating(symbol: "arrow.left", label: "Left", .left),
-            repeating(symbol: "arrow.right", label: "Right", .right),
+            joystick(),
             altButton,
             divider(),
             text("~"), text("/"), text("-"), text("|"), text("*"), text("$"), text("`"),
@@ -74,23 +76,29 @@ final class TerminalKeyBar: UIInputView {
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 52),
-            scroller.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroller.topAnchor.constraint(equalTo: topAnchor),
-            scroller.bottomAnchor.constraint(equalTo: bottomAnchor),
-            scroller.trailingAnchor.constraint(equalTo: dismiss.leadingAnchor, constant: -4),
+            edge.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            edge.topAnchor.constraint(equalTo: topAnchor),
+            edge.bottomAnchor.constraint(equalTo: bottomAnchor),
+            edge.trailingAnchor.constraint(equalTo: dismiss.leadingAnchor, constant: -4),
+            scroller.leadingAnchor.constraint(equalTo: edge.leadingAnchor),
+            scroller.trailingAnchor.constraint(equalTo: edge.trailingAnchor),
+            scroller.topAnchor.constraint(equalTo: edge.topAnchor),
+            scroller.bottomAnchor.constraint(equalTo: edge.bottomAnchor),
             dismiss.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -8),
             dismiss.centerYAnchor.constraint(equalTo: centerYAnchor),
-            stack.leadingAnchor.constraint(equalTo: scroller.contentLayoutGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: scroller.contentLayoutGuide.trailingAnchor),
+            stack.leadingAnchor.constraint(equalTo: scroller.contentLayoutGuide.leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: scroller.contentLayoutGuide.trailingAnchor, constant: -8),
             stack.centerYAnchor.constraint(equalTo: scroller.frameLayoutGuide.centerYAnchor),
             stack.heightAnchor.constraint(equalToConstant: 38),
+            // Horizontal only: no content height means no drift up or down.
+            scroller.contentLayoutGuide.heightAnchor.constraint(equalTo: scroller.frameLayoutGuide.heightAnchor),
         ])
         // Keys slide under a soft edge instead of being cut.
         fade.startPoint = CGPoint(x: 0, y: 0.5)
         fade.endPoint = CGPoint(x: 1, y: 0.5)
         fade.colors = [UIColor.clear.cgColor, UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
         fade.locations = [0, 0.03, 0.95, 1]
-        scroller.layer.mask = fade
+        edge.layer.mask = fade
         accessibilityIdentifier = "terminal-key-bar"
     }
 
@@ -98,7 +106,7 @@ final class TerminalKeyBar: UIInputView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        fade.frame = scroller.bounds
+        fade.frame = edge.bounds
     }
 
     private func send(_ action: Action) {
@@ -170,23 +178,70 @@ final class TerminalKeyBar: UIInputView {
         key(title: t, label: t) { [weak self] in self?.send(.text(t)) }
     }
 
-    /// Arrows: one step on tap, then repeat while held.
-    private func repeating(symbol: String, label: String, _ k: TerminalKey) -> UIButton {
-        let b = key(symbol: symbol, label: label) {}
-        b.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            self.send(.key(k))
-            self.repeatTimer?.invalidate()
-            self.repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.38, repeats: false) { [weak self] _ in
-                self?.repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
-                    self?.onAction?(.key(k))
-                }
-            }
-        }, for: .touchDown)
-        for event: UIControl.Event in [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit] {
-            b.addAction(UIAction { [weak self] _ in self?.repeatTimer?.invalidate() }, for: event)
+    private var stickOrigin: CGPoint = .zero
+    private var stickReach: CGFloat = 0
+    private var stickDirection: TerminalKey?
+
+    /// All four arrows on one key: hold it and drag toward one. One step on
+    /// entering a direction, then it repeats, faster the farther the thumb goes.
+    /// Holding begins at once, so the drag steers instead of scrolling the bar.
+    private func joystick() -> UIButton {
+        let b = key(symbol: "dpad", label: "Arrows") {}
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(steer(_:)))
+        hold.minimumPressDuration = 0
+        b.addGestureRecognizer(hold)
+        b.accessibilityCustomActions = [("Up", TerminalKey.up), ("Down", .down), ("Left", .left), ("Right", .right)].map { name, k in
+            UIAccessibilityCustomAction(name: name) { [weak self] _ in self?.send(.key(k)); return true }
         }
         return b
+    }
+
+    @objc private func steer(_ g: UILongPressGestureRecognizer) {
+        guard let b = g.view as? UIButton else { return }
+        let p = g.location(in: b)
+        switch g.state {
+        case .began:
+            stickOrigin = p
+        case .changed:
+            let dx = p.x - stickOrigin.x, dy = p.y - stickOrigin.y
+            stickReach = max(abs(dx), abs(dy))
+            let direction: TerminalKey? = stickReach < 10 ? nil
+                : abs(dx) > abs(dy) ? (dx > 0 ? .right : .left)
+                : (dy > 0 ? .down : .up)
+            guard direction != stickDirection else { return }
+            stickDirection = direction
+            repeatTimer?.invalidate()
+            showStick(b, direction)
+            if let direction {
+                UISelectionFeedbackGenerator().selectionChanged()
+                send(.key(direction))
+                repeatStick(after: 0.35)
+            }
+        default:
+            stickDirection = nil
+            repeatTimer?.invalidate()
+            showStick(b, nil)
+        }
+    }
+
+    private func repeatStick(after delay: TimeInterval) {
+        repeatTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            guard let self, let direction = self.stickDirection else { return }
+            self.onAction?(.key(direction))
+            // 10pt out ≈ 8 a second, 40pt and beyond ≈ 30.
+            self.repeatStick(after: max(0.033, 0.12 - Double(self.stickReach - 10) * 0.003))
+        }
+    }
+
+    private func showStick(_ b: UIButton, _ direction: TerminalKey?) {
+        let symbol = switch direction {
+        case .up: "dpad.up.filled"
+        case .down: "dpad.down.filled"
+        case .left: "dpad.left.filled"
+        case .right: "dpad.right.filled"
+        default: "dpad"
+        }
+        b.configuration?.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
     }
 
     private func divider() -> UIView {
