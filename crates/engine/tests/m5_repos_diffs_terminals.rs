@@ -1378,6 +1378,25 @@ async fn diff_capture_against_merge_base_shows_branch_changes() {
 
     // Unknown ref errors instead of silently falling back.
     assert!(merge_base(&repo_dir, "no-such-ref").await.is_err());
+
+    // Stale local main: upstream moved on (origin/main), the branch was cut
+    // from it, local main was never pulled. Upstream's commit isn't ours.
+    git(&repo_dir, &["checkout", "-f", "main"]).await;
+    git(&repo_dir, &["checkout", "-b", "upstream"]).await;
+    std::fs::write(repo_dir.join("up.txt"), "someone else\n").expect("write up.txt");
+    git(&repo_dir, &["add", "."]).await;
+    git(&repo_dir, &["commit", "-m", "upstream work"]).await;
+    git(&repo_dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]).await;
+    git(&repo_dir, &["checkout", "-b", "cut-from-origin"]).await;
+    std::fs::write(repo_dir.join("mine.txt"), "mine\n").expect("write mine.txt");
+    git(&repo_dir, &["add", "."]).await;
+    git(&repo_dir, &["commit", "-m", "my work"]).await;
+    let base = merge_base(&repo_dir, "main").await.expect("merge base");
+    let branch = capture_diff_against(&repos, &repo_dir, Some(&base))
+        .await
+        .expect("branch capture");
+    assert!(branch.files.iter().any(|f| f.path == "mine.txt"));
+    assert!(!branch.files.iter().any(|f| f.path == "up.txt"));
 }
 
 #[tokio::test]

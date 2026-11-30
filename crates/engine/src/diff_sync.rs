@@ -2011,8 +2011,22 @@ pub async fn capture_commit_diff(
 
 /// `git merge-base <base_ref> HEAD` — the diff base for "Branch changes".
 /// Errors when the ref is unknown or the histories are unrelated.
+///
+/// A local base that lags its `origin/` twin (a branch cut from `origin/main`
+/// while local `main` was never pulled) would put upstream commits into the
+/// branch's changes, so the remote-tracking ref joins in when it exists: the
+/// base is then the newest commit HEAD shares with either.
 pub async fn merge_base(root: &Path, base_ref: &str) -> Result<String, EngineError> {
-    let capture = capture_git(root, &["merge-base", base_ref, "HEAD"], 256).await?;
+    let remote = format!("refs/remotes/origin/{base_ref}");
+    let has_remote = !base_ref.starts_with("origin/")
+        && capture_git(root, &["rev-parse", "--verify", "--quiet", &remote], 256)
+            .await
+            .is_ok_and(|c| !c.stdout.is_empty());
+    let mut args = vec!["merge-base", "HEAD", base_ref];
+    if has_remote {
+        args.push(&remote);
+    }
+    let capture = capture_git(root, &args, 256).await?;
     let sha = String::from_utf8_lossy(&capture.stdout).trim().to_string();
     if sha.is_empty() {
         return Err(EngineError::Other(format!("no merge base with {base_ref}")));
