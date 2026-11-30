@@ -654,6 +654,7 @@ const MERGE_REQUEST: &str = "query($path: ID!, $iid: String!) {
       labels { nodes { title color } }
       reviewers { nodes { username name avatarUrl mergeRequestInteraction { reviewState approved } } }
       approvedBy { nodes { username name avatarUrl } }
+      assignees { nodes { username name avatarUrl } }
       diffStatsSummary { additions deletions }
       diffStats { path additions deletions }
       headPipeline { status jobs(first: 100) { nodes { name status webPath } } }
@@ -715,6 +716,8 @@ struct FullMergeRequest {
     reviewers: Option<Connection<FullReviewer>>,
     #[serde(default)]
     approved_by: Option<Connection<User>>,
+    #[serde(default)]
+    assignees: Option<Connection<User>>,
     #[serde(default)]
     diff_stats_summary: Option<Stats>,
     #[serde(default)]
@@ -1045,6 +1048,17 @@ fn detail(
             })
             .collect(),
         review_requests,
+        assignees: mr
+            .assignees
+            .map(|a| a.nodes)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|u| ChangeRequestActor {
+                login: u.username,
+                avatar_url: u.avatar_url.unwrap_or_default(),
+                name: u.name.unwrap_or_default(),
+            })
+            .collect(),
         commits: mr
             .commits
             .map(|c| c.nodes)

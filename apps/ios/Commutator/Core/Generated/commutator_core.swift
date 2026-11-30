@@ -9942,6 +9942,12 @@ public struct PullRequestDetail: Equatable, Hashable {
      * Asked to review and haven't yet.
      */
     public var reviewers: [PullRequestPerson]
+    /**
+     * Everyone on the review: who's asked (and hasn't answered since), then
+     * who answered, each at their latest verdict.
+     */
+    public var reviewPeople: [PullRequestReviewer]
+    public var assignees: [PullRequestPerson]
     public var files: [PullRequestFileStat]
     public var checks: [PullRequestCheck]
     /**
@@ -9975,7 +9981,11 @@ public struct PullRequestDetail: Equatable, Hashable {
          */status: String, labels: [PullRequestLabel], 
         /**
          * Asked to review and haven't yet.
-         */reviewers: [PullRequestPerson], files: [PullRequestFileStat], checks: [PullRequestCheck], 
+         */reviewers: [PullRequestPerson], 
+        /**
+         * Everyone on the review: who's asked (and hasn't answered since), then
+         * who answered, each at their latest verdict.
+         */reviewPeople: [PullRequestReviewer], assignees: [PullRequestPerson], files: [PullRequestFileStat], checks: [PullRequestCheck], 
         /**
          * Oldest first.
          */timeline: [PullRequestEvent], commitCount: UInt64, 
@@ -10007,6 +10017,8 @@ public struct PullRequestDetail: Equatable, Hashable {
         self.status = status
         self.labels = labels
         self.reviewers = reviewers
+        self.reviewPeople = reviewPeople
+        self.assignees = assignees
         self.files = files
         self.checks = checks
         self.timeline = timeline
@@ -10056,6 +10068,8 @@ public struct FfiConverterTypePullRequestDetail: FfiConverterRustBuffer {
                 status: FfiConverterString.read(from: &buf), 
                 labels: FfiConverterSequenceTypePullRequestLabel.read(from: &buf), 
                 reviewers: FfiConverterSequenceTypePullRequestPerson.read(from: &buf), 
+                reviewPeople: FfiConverterSequenceTypePullRequestReviewer.read(from: &buf), 
+                assignees: FfiConverterSequenceTypePullRequestPerson.read(from: &buf), 
                 files: FfiConverterSequenceTypePullRequestFileStat.read(from: &buf), 
                 checks: FfiConverterSequenceTypePullRequestCheck.read(from: &buf), 
                 timeline: FfiConverterSequenceTypePullRequestEvent.read(from: &buf), 
@@ -10091,6 +10105,8 @@ public struct FfiConverterTypePullRequestDetail: FfiConverterRustBuffer {
         FfiConverterString.write(value.status, into: &buf)
         FfiConverterSequenceTypePullRequestLabel.write(value.labels, into: &buf)
         FfiConverterSequenceTypePullRequestPerson.write(value.reviewers, into: &buf)
+        FfiConverterSequenceTypePullRequestReviewer.write(value.reviewPeople, into: &buf)
+        FfiConverterSequenceTypePullRequestPerson.write(value.assignees, into: &buf)
         FfiConverterSequenceTypePullRequestFileStat.write(value.files, into: &buf)
         FfiConverterSequenceTypePullRequestCheck.write(value.checks, into: &buf)
         FfiConverterSequenceTypePullRequestEvent.write(value.timeline, into: &buf)
@@ -11081,6 +11097,60 @@ public func FfiConverterTypePullRequestReply_lift(_ buf: RustBuffer) throws -> P
 #endif
 public func FfiConverterTypePullRequestReply_lower(_ value: PullRequestReply) -> RustBuffer {
     return FfiConverterTypePullRequestReply.lower(value)
+}
+
+
+public struct PullRequestReviewer: Equatable, Hashable {
+    public var person: PullRequestPerson
+    public var state: PullRequestReviewerState
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(person: PullRequestPerson, state: PullRequestReviewerState) {
+        self.person = person
+        self.state = state
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PullRequestReviewer: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestReviewer: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestReviewer {
+        return
+            try PullRequestReviewer(
+                person: FfiConverterTypePullRequestPerson.read(from: &buf), 
+                state: FfiConverterTypePullRequestReviewerState.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PullRequestReviewer, into buf: inout [UInt8]) {
+        FfiConverterTypePullRequestPerson.write(value.person, into: &buf)
+        FfiConverterTypePullRequestReviewerState.write(value.state, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestReviewer_lift(_ buf: RustBuffer) throws -> PullRequestReviewer {
+    return try FfiConverterTypePullRequestReviewer.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestReviewer_lower(_ value: PullRequestReviewer) -> RustBuffer {
+    return FfiConverterTypePullRequestReviewer.lower(value)
 }
 
 
@@ -17282,6 +17352,86 @@ public func FfiConverterTypePullRequestReview_lower(_ value: PullRequestReview) 
 
 
 
+
+public enum PullRequestReviewerState: Equatable, Hashable {
+    
+    case requested
+    case approved
+    case changesRequested
+    case commented
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PullRequestReviewerState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePullRequestReviewerState: FfiConverterRustBuffer {
+    typealias SwiftType = PullRequestReviewerState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PullRequestReviewerState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .requested
+        
+        case 2: return .approved
+        
+        case 3: return .changesRequested
+        
+        case 4: return .commented
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PullRequestReviewerState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .requested:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .approved:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .changesRequested:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .commented:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestReviewerState_lift(_ buf: RustBuffer) throws -> PullRequestReviewerState {
+    return try FfiConverterTypePullRequestReviewerState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePullRequestReviewerState_lower(_ value: PullRequestReviewerState) -> RustBuffer {
+    return FfiConverterTypePullRequestReviewerState.lower(value)
+}
+
+
+
 /**
  * The desktop board's sections, in display order.
  */
@@ -21287,6 +21437,31 @@ fileprivate struct FfiConverterSequenceTypePullRequestReply: FfiConverterRustBuf
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypePullRequestReply.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePullRequestReviewer: FfiConverterRustBuffer {
+    typealias SwiftType = [PullRequestReviewer]
+
+    public static func write(_ value: [PullRequestReviewer], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePullRequestReviewer.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PullRequestReviewer] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PullRequestReviewer]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePullRequestReviewer.read(from: &buf))
         }
         return seq
     }

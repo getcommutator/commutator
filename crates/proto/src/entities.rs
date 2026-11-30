@@ -1504,6 +1504,8 @@ pub struct ChangeRequestDetail {
     pub labels: Vec<ChangeRequestLabel>,
     /// Who is asked to review and hasn't yet; a team has its `name` only.
     pub review_requests: Vec<ChangeRequestActor>,
+    /// Who it's assigned to. Absent from older engines.
+    pub assignees: Vec<ChangeRequestActor>,
     pub commits: Vec<ChangeRequestCommit>,
     pub created_at: String,
     pub updated_at: String,

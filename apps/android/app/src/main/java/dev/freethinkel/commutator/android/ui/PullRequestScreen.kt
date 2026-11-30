@@ -1,6 +1,11 @@
 package dev.freethinkel.commutator.android.ui
 
 import android.content.Context
+import androidx.compose.foundation.layout.RowScope
+import androidx.annotation.DrawableRes
+import uniffi.commutator_core.PullRequestLabel
+import uniffi.commutator_core.PullRequestMergeable
+import uniffi.commutator_core.PullRequestReviewerState
 import androidx.compose.ui.unit.em
 import uniffi.commutator_core.markdownTypeScale
 import uniffi.commutator_core.ColorRole
@@ -351,11 +356,12 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
             }
             item("header") { Header(d) }
             item("actions") {
-                Actions(
+                SummaryCard(
                     d,
                     acting,
                     actionError,
                     onAct = { label, action -> act(label) { it.actOnPullRequest(deviceId, url, action) } },
+                    onChecks = { tab = PrTab.CHECKS },
                 )
             }
             error?.let { failure ->
@@ -473,70 +479,174 @@ private fun Header(d: PullRequestDetail) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (d.status.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Text(d.status, style = MaterialTheme.typography.bodyMedium, color = warningColor())
+    }
+}
+
+/**
+ * t3code's list card under the header: checks, reviewers, assignees, labels, whether it merges
+ * cleanly, auto-merge; then the action it's ready for, with the others (and the merge method)
+ * behind its chevron.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun SummaryCard(d: PullRequestDetail, acting: String?, failure: String?, onAct: (String, PullRequestAction) -> Unit, onChecks: () -> Unit) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(shape = RoundedCornerShape(24.dp), color = cardColor(), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Column(Modifier.padding(vertical = 4.dp)) {
+            if (d.checks.isNotEmpty()) {
+                val failed = d.checks.count { it.state == PullRequestCheckState.FAILED }
+                val pending = d.checks.count { it.state == PullRequestCheckState.PENDING }
+                val passed = d.checks.count { it.state == PullRequestCheckState.PASSED || it.state == PullRequestCheckState.SKIPPED }
+                val (icon, tint, word) = when {
+                    failed > 0 -> Triple(ZIcons.Close, MaterialTheme.colorScheme.error, "$failed check${if (failed == 1) "" else "s"} failed")
+                    pending > 0 -> Triple(ZIcons.Queue, warningColor(), "Checks running")
+                    else -> Triple(ZIcons.Check, successColor(), "All checks passed")
+                }
+                CardRow(icon, tint, word, onClick = onChecks) {
+                    Text("$passed of ${d.checks.size}", style = MaterialTheme.typography.bodyMedium, color = muted)
+                    ZIcon(ZIcons.ChevronRight, null, Modifier.size(16.dp), tint = muted)
+                }
+            }
+            val people = d.reviewPeople
+            val verdict = when {
+                people.any { it.state == PullRequestReviewerState.CHANGES_REQUESTED } -> "Changes requested"
+                people.any { it.state == PullRequestReviewerState.APPROVED } && people.none { it.state == PullRequestReviewerState.REQUESTED } -> "Approved"
+                people.any { it.state == PullRequestReviewerState.REQUESTED } -> "Awaiting review"
+                else -> "No reviewers"
+            }
+            CardRow(ZIcons.Chat, muted, verdict) {
+                Text(
+                    if (people.isEmpty()) AnnotatedString("None") else buildAnnotatedString {
+                        people.take(3).forEachIndexed { i, p ->
+                            if (i > 0) append(", ")
+                            val (mark, color) = when (p.state) {
+                                PullRequestReviewerState.APPROVED -> "✓ " to successColor()
+                                PullRequestReviewerState.CHANGES_REQUESTED -> "✕ " to MaterialTheme.colorScheme.error
+                                PullRequestReviewerState.REQUESTED -> "● " to warningColor()
+                                PullRequestReviewerState.COMMENTED -> "" to muted
+                            }
+                            withStyle(SpanStyle(color = color)) { append(mark) }
+                            append(p.person.login)
+                        }
+                        if (people.size > 3) append(" +${people.size - 3}")
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            CardRow(ZIcons.Pin, muted, "Assignee") {
+                Text(d.assignees.ifEmpty { null }?.joinToString(", ") { it.login } ?: "None", style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            CardRow(ZIcons.Text, muted, "Labels") {
+                if (d.labels.isEmpty()) Text("None", style = MaterialTheme.typography.bodyMedium, color = muted)
+                d.labels.take(2).forEach { LabelChip(it) }
+                if (d.labels.size > 2) Text("+${d.labels.size - 2}", style = MaterialTheme.typography.bodyMedium, color = muted)
+            }
+            when (d.mergeable) {
+                PullRequestMergeable.MERGEABLE -> CardRow(ZIcons.Check, successColor(), "No conflicts with ${d.baseBranch}") {}
+                PullRequestMergeable.CONFLICTING -> CardRow(ZIcons.Warning, MaterialTheme.colorScheme.error, "Conflicts with ${d.baseBranch}") {}
+                PullRequestMergeable.UNKNOWN -> {}
+            }
+            if (d.autoMerge) CardRow(ZIcons.Queue, MaterialTheme.colorScheme.primary, "Auto-merge enabled") {}
+            SplitAction(d, idle = acting == null, onAct = onAct)
+            if (acting != null) {
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LoadingIndicator(Modifier.size(24.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(acting, style = MaterialTheme.typography.bodyMedium, color = muted)
+                }
+            }
+            failure?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
         }
     }
 }
 
-/** The desktop page's buttons: Merge (with its methods), Approve, Mark as ready, Reopen; the rest are in the bar's menu. */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+/** One card row: glyph, title, what's on the right. */
 @Composable
-private fun Actions(d: PullRequestDetail, acting: String?, failure: String?, onAct: (String, PullRequestAction) -> Unit) {
+private fun CardRow(@DrawableRes icon: Int, tint: Color, title: String, onClick: (() -> Unit)? = null, trailing: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ZIcon(icon, null, Modifier.size(20.dp), tint = tint)
+        Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+        Spacer(Modifier.weight(1f))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)
+    }
+}
+
+@Composable
+private fun LabelChip(label: PullRequestLabel) {
+    val color = runCatching { Color(("FF" + label.color.removePrefix("#")).toLong(16)) }.getOrNull()
+    Surface(shape = RoundedCornerShape(50), color = chipContainer()) {
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (color != null) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+                Spacer(Modifier.width(5.dp))
+            }
+            Text(label.name, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        }
+    }
+}
+
+/** The action it's ready for, filled; the chevron holds the rest and the merge method (remembered). */
+@Composable
+private fun SplitAction(d: PullRequestDetail, idle: Boolean, onAct: (String, PullRequestAction) -> Unit) {
     val a = d.actions
-    if (!(a.merge || a.approve || a.ready || a.reopen) && acting == null && failure == null && !d.autoMerge) return
-    val idle = acting == null
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (a.merge) {
-                var menu by remember { mutableStateOf(false) }
-                Box {
-                    Button(onClick = { menu = true }, enabled = idle) {
-                        Text("Merge")
-                        Spacer(Modifier.width(4.dp))
-                        ZIcon(ZIcons.ChevronDown, null, Modifier.size(18.dp))
-                    }
-                    ActionMenu(
-                        menu,
-                        { menu = false },
-                        listOf(
-                            Triple("Merge", PullRequestMergeMethod.MERGE, "Merging…"),
-                            Triple("Squash and merge", PullRequestMergeMethod.SQUASH, "Squashing…"),
-                            Triple("Rebase and merge", PullRequestMergeMethod.REBASE, "Rebasing…"),
-                        ).map { (label, method, progress) ->
-                            MenuAction(label, ZIcons.PullRequest) { onAct(progress, PullRequestAction.Merge(method)) }
-                        },
-                    )
-                }
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("pull_request", Context.MODE_PRIVATE) }
+    var method by remember { mutableStateOf(runCatching { PullRequestMergeMethod.valueOf(prefs.getString("merge_method", null) ?: "") }.getOrDefault(PullRequestMergeMethod.SQUASH)) }
+    val methods = listOf(
+        PullRequestMergeMethod.SQUASH to "Squash and merge",
+        PullRequestMergeMethod.MERGE to "Create a merge commit",
+        PullRequestMergeMethod.REBASE to "Rebase and merge",
+    )
+    data class Choice(val label: String, val progress: String, val action: PullRequestAction)
+    val choices = buildList {
+        if (a.merge) add(Choice(methods.first { it.first == method }.second, "Merging…", PullRequestAction.Merge(method)))
+        if (a.ready) add(Choice("Mark as ready", "Marking as ready…", PullRequestAction.Ready))
+        if (a.approve) add(Choice("Approve", "Approving…", PullRequestAction.Approve))
+        if (a.enableAutoMerge) add(Choice("Enable auto-merge", "Enabling auto-merge…", PullRequestAction.EnableAutoMerge))
+        if (a.disableAutoMerge) add(Choice("Disable auto-merge", "Disabling auto-merge…", PullRequestAction.DisableAutoMerge))
+        if (a.reopen) add(Choice("Reopen", "Reopening…", PullRequestAction.Reopen))
+    }
+    // Auto-merge toggles never lead: they're for the chevron.
+    val primary = choices.firstOrNull { it.action !is PullRequestAction.EnableAutoMerge && it.action !is PullRequestAction.DisableAutoMerge } ?: return
+    val rest = choices - primary
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).height(IntrinsicSize.Min).clip(RoundedCornerShape(14.dp))) {
+        val ink = MaterialTheme.colorScheme.onSurface
+        val paper = MaterialTheme.colorScheme.surface
+        Box(
+            Modifier.weight(1f).background(ink).clickable(enabled = idle) { onAct(primary.progress, primary.action) }.padding(vertical = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) { Text(primary.label, style = MaterialTheme.typography.titleMedium, color = paper) }
+        if (rest.isNotEmpty() || a.merge) {
+            Spacer(Modifier.width(1.dp).fillMaxHeight().background(paper.copy(alpha = 0.25f)))
+            Box(Modifier.fillMaxHeight().background(ink).clickable(enabled = idle) { menu = true }.padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
+                ZIcon(ZIcons.ChevronDown, "More actions", Modifier.size(20.dp), tint = paper)
+                GroupedActionMenu(
+                    menu,
+                    { menu = false },
+                    listOf(
+                        if (a.merge) methods.map { (m, label) ->
+                            MenuAction(label, ZIcons.PullRequest, checked = m == method) {
+                                method = m
+                                prefs.edit().putString("merge_method", m.name).apply()
+                                onAct("Merging…", PullRequestAction.Merge(m))
+                            }
+                        } else emptyList(),
+                        rest.filter { it.action !is PullRequestAction.Merge }.map { c -> MenuAction(c.label, ZIcons.Check) { onAct(c.progress, c.action) } },
+                    ),
+                )
             }
-            if (a.approve) FilledTonalButton(onClick = { onAct("Approving…", PullRequestAction.Approve) }, enabled = idle) {
-                ZIcon(ZIcons.Check, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Approve")
-            }
-            if (a.ready) FilledTonalButton(onClick = { onAct("Marking as ready…", PullRequestAction.Ready) }, enabled = idle) { Text("Mark as ready") }
-            if (a.reopen) FilledTonalButton(onClick = { onAct("Reopening…", PullRequestAction.Reopen) }, enabled = idle) { Text("Reopen") }
         }
-        if (acting != null) {
-            Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                LoadingIndicator(Modifier.size(24.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(acting, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        } else if (d.autoMerge) {
-            Text(
-                "Merges by itself once the checks pass",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-        }
-        failure?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 6.dp)) }
     }
 }
 
@@ -586,39 +696,7 @@ private fun LazyListScope.overview(d: PullRequestDetail) {
             }
         }
     }
-    if (d.labels.isNotEmpty()) {
-        item("labels-h") { SectionHeader("Labels") }
-        item("labels") {
-            FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (label in d.labels) {
-                    val color = runCatching { Color(("FF" + label.color.removePrefix("#")).toLong(16)) }.getOrNull()
-                    Surface(shape = RoundedCornerShape(50), color = chipContainer()) {
-                        Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (color != null) {
-                                Box(Modifier.size(8.dp).clip(CircleShape).background(color))
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Text(label.name, style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if (d.reviewers.isNotEmpty()) {
-        item("reviewers-h") { SectionHeader("Reviewers requested") }
-        item("reviewers") {
-            FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (person in d.reviewers) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(person.avatarUrl, 24.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text(person.display(), style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-            }
-        }
-    }
+    // Labels, reviewers and assignees are on the card under the header.
 }
 
 @Composable

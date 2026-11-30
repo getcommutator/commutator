@@ -24,7 +24,6 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         case markdown(String)
         case note(String)
         case heading(String)
-        case labels([PullRequestLabel])
         case event(PullRequestEvent)
         case compose
         case diffLine(Int, Int)
@@ -88,7 +87,6 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         table.refreshControl = UIRefreshControl(frame: .zero, primaryAction: UIAction { [weak self] _ in self?.load(refresh: true) })
         table.register(PullRequestHeaderCell.self, forCellReuseIdentifier: "header")
         table.register(PullRequestMarkdownCell.self, forCellReuseIdentifier: "markdown")
-        table.register(PullRequestChipsCell.self, forCellReuseIdentifier: "labels")
         table.register(PullRequestEventCell.self, forCellReuseIdentifier: "event")
         table.register(PullRequestDiffLineCell.self, forCellReuseIdentifier: "line")
         table.register(PullRequestFileHeaderView.self, forHeaderFooterViewReuseIdentifier: "file")
@@ -280,12 +278,8 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     private func content(_ d: PullRequestDetail) -> [Row] {
         switch shown {
         case .overview:
-            var out: [Row] = [d.body.isEmpty ? .note("No description provided.") : .markdown(d.body)]
-            if !d.labels.isEmpty { out += [.heading("Labels"), .labels(d.labels)] }
-            if !d.reviewers.isEmpty {
-                out += [.heading("Review requested"), .note(d.reviewers.map { $0.name.isEmpty ? $0.login : "\($0.login) (\($0.name))" }.joined(separator: ", "))]
-            }
-            return out
+            // Labels, reviewers and assignees are on the card under the header.
+            return [d.body.isEmpty ? .note("No description provided.") : .markdown(d.body)]
         case .timeline:
             var out: [Row] = d.timeline.isEmpty ? [.note("Nothing here yet.")] : d.timeline.map(Row.event)
             if d.actions.comment { out.append(.compose) }
@@ -396,7 +390,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         guard let d = detail else { return UITableViewCell() }
         if indexPath.section == 0 {
             let cell = tableView.dequeueReusableCell(withIdentifier: "header", for: indexPath) as! PullRequestHeaderCell
-            cell.configure(d, buttons: actionButtons(d))
+            cell.configure(d, card: summaryCard(d))
             return cell
         }
         let row = self.row(indexPath)
@@ -404,10 +398,6 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         case let .markdown(text):
             let cell = tableView.dequeueReusableCell(withIdentifier: "markdown", for: indexPath) as! PullRequestMarkdownCell
             cell.configure(text)
-            return cell
-        case let .labels(labels):
-            let cell = tableView.dequeueReusableCell(withIdentifier: "labels", for: indexPath) as! PullRequestChipsCell
-            cell.configure(labels)
             return cell
         case let .event(event):
             let cell = tableView.dequeueReusableCell(withIdentifier: "event", for: indexPath) as! PullRequestEventCell
@@ -504,7 +494,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             spin.startAnimating()
             navigationItem.rightBarButtonItem = UIBarButtonItem(customView: spin)
         } else {
-            navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: moreMenu())
+            navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: moreMenu())
         }
     }
 
@@ -544,58 +534,16 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         return UIMenu(children: [UIMenu(options: .displayInline, children: actions), web])
     }
 
-    /// The header's buttons: Approve, Merge (its methods behind a menu), Mark as ready, Reopen.
-    private func actionButtons(_ d: PullRequestDetail) -> [UIButton] {
-        let a = d.actions
-        var out: [UIButton] = []
-        if a.merge {
-            let methods: [(String, PullRequestMergeMethod, String)] = [
-                ("Merge", .merge, "arrow.triangle.merge"), ("Squash and Merge", .squash, "arrow.down.to.line.compact"), ("Rebase and Merge", .rebase, "arrow.triangle.branch"),
-            ]
-            let menu = UIMenu(children: methods.map { title, method, symbol in
-                UIAction(title: title, image: UIImage(systemName: symbol)) { [weak self] _ in
-                    self?.act(.merge(method: method), verb: "merge", done: "Merged")
-                }
-            })
-            out.append(Self.button("Merge", symbol: "arrow.triangle.merge", prominent: true, enabled: !acting, menu: menu))
-        }
-        if a.approve {
-            out.append(Self.button("Approve", symbol: "checkmark", prominent: !a.merge, enabled: !acting) { [weak self] in
-                self?.act(.approve, verb: "approve", done: "Approved")
-            })
-        }
-        if a.ready {
-            out.append(Self.button("Mark as Ready", symbol: "eye", prominent: true, enabled: !acting) { [weak self] in
-                self?.act(.ready, verb: "mark as ready", done: "Ready for review")
-            })
-        }
-        if a.reopen {
-            out.append(Self.button("Reopen", symbol: "arrow.uturn.left", prominent: false, enabled: !acting) { [weak self] in
-                self?.act(.reopen, verb: "reopen", done: "Reopened")
-            })
-        }
-        return out
-    }
-
-    private static func button(_ title: String, symbol: String, prominent: Bool, enabled: Bool, menu: UIMenu? = nil, action: (() -> Void)? = nil) -> UIButton {
-        var c = prominent ? UIButton.Configuration.filled() : UIButton.Configuration.gray()
-        c.cornerStyle = .capsule
-        c.baseBackgroundColor = prominent ? Palette.accent : Palette.chip
-        c.baseForegroundColor = prominent ? Palette.onAccent : Palette.text
-        c.title = title
-        let font = Fonts.ui(.sansMedium, TypeScale.size(15))
-        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { var a = $0; a.font = font; return a }
-        c.image = UIImage(systemName: symbol)
-        c.preferredSymbolConfigurationForImage = .init(pointSize: 13, weight: .semibold)
-        c.imagePadding = 6
-        c.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14)
-        let button = UIButton(configuration: c, primaryAction: action.map { run in UIAction { _ in run() } })
-        if let menu {
-            button.menu = menu
-            button.showsMenuAsPrimaryAction = true
-        }
-        button.isEnabled = enabled
-        return button
+    /// t3code's list card: checks, reviewers, assignees, labels, conflicts, and the action.
+    private func summaryCard(_ d: PullRequestDetail) -> UIView {
+        PullRequestSummaryCard(d, acting: acting, handlers: .init(
+            showChecks: { [weak self] in
+                guard let self else { return }
+                self.tabs.selectedSegmentIndex = Tab.checks.rawValue
+                self.select(.checks)
+            },
+            act: { [weak self] action, verb, done in self?.act(action, verb: verb, done: done) }
+        ))
     }
 
     private func confirmClose() {
@@ -824,8 +772,7 @@ final class PullRequestHeaderCell: UITableViewCell {
     private let author = UILabel()
     private let branches = UILabel()
     private let stats = UILabel()
-    private let status = UILabel()
-    private let actions = UIStackView()
+    private let card = UIView()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -846,11 +793,6 @@ final class PullRequestHeaderCell: UITableViewCell {
         branches.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         stats.setContentCompressionResistancePriority(.required, for: .horizontal)
         stats.setContentHuggingPriority(.required, for: .horizontal)
-        status.font = Fonts.ui(.sans, TypeScale.size(13.5))
-        status.textColor = Palette.warning
-        status.numberOfLines = 0
-        actions.spacing = 8
-        actions.alignment = .center
         for v in [state, avatar] as [UIView] { v.setContentHuggingPriority(.required, for: .horizontal) }
         state.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -862,15 +804,11 @@ final class PullRequestHeaderCell: UITableViewCell {
         let refs = UIStackView(arrangedSubviews: [branches, stats])
         refs.spacing = 10
         refs.alignment = .firstBaseline
-        let row = UIScrollView()
-        row.showsHorizontalScrollIndicator = false
-        actions.translatesAutoresizingMaskIntoConstraints = false
-        row.addSubview(actions)
-        let column = UIStackView(arrangedSubviews: [source, title, who, refs, status, row])
+        let column = UIStackView(arrangedSubviews: [source, title, who, refs, card])
         column.axis = .vertical
         column.spacing = 8
         column.setCustomSpacing(4, after: source)
-        column.setCustomSpacing(12, after: status)
+        column.setCustomSpacing(16, after: refs)
         column.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(column)
         NSLayoutConstraint.activate([
@@ -878,17 +816,12 @@ final class PullRequestHeaderCell: UITableViewCell {
             column.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
             column.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
             column.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
-            actions.leadingAnchor.constraint(equalTo: row.contentLayoutGuide.leadingAnchor),
-            actions.trailingAnchor.constraint(equalTo: row.contentLayoutGuide.trailingAnchor),
-            actions.topAnchor.constraint(equalTo: row.contentLayoutGuide.topAnchor),
-            actions.bottomAnchor.constraint(equalTo: row.contentLayoutGuide.bottomAnchor),
-            actions.heightAnchor.constraint(equalTo: row.frameLayoutGuide.heightAnchor),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ d: PullRequestDetail, buttons: [UIButton]) {
+    func configure(_ d: PullRequestDetail, card summary: UIView) {
         let mark = d.provider == "gitlab" ? "!" : "#"
         source.text = "\(d.repository) \(mark)\(d.number) · opened \(PullRequestViewController.ago(d.createdAtMs))"
         title.text = d.title
@@ -919,14 +852,15 @@ final class PullRequestHeaderCell: UITableViewCell {
         branches.attributedText = refs
         stats.attributedText = PullRequestViewController.stats(d.additions, d.deletions, size: TypeScale.size(12.5))
 
-        var notes = d.status
-        if d.autoMerge { notes = notes.isEmpty ? "Auto-merge enabled" : "\(notes) · Auto-merge enabled" }
-        status.text = notes
-        status.isHidden = notes.isEmpty
-
-        actions.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        buttons.forEach(actions.addArrangedSubview)
-        actions.superview?.isHidden = buttons.isEmpty
+        card.subviews.forEach { $0.removeFromSuperview() }
+        summary.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(summary)
+        NSLayoutConstraint.activate([
+            summary.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            summary.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            summary.topAnchor.constraint(equalTo: card.topAnchor),
+            summary.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+        ])
     }
 }
 
@@ -949,41 +883,6 @@ final class PullRequestMarkdownCell: UITableViewCell {
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(_ markdown: String) { body.set(markdown) }
-}
-
-/// Label chips in a row that scrolls sideways.
-final class PullRequestChipsCell: UITableViewCell {
-    private let scroll = UIScrollView()
-    private let row = UIStackView()
-
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        plainBackground(self)
-        scroll.showsHorizontalScrollIndicator = false
-        row.spacing = 6
-        row.alignment = .center
-        for v in [scroll, row] as [UIView] { v.translatesAutoresizingMaskIntoConstraints = false }
-        contentView.addSubview(scroll)
-        scroll.addSubview(row)
-        NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
-            scroll.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
-            row.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            row.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            row.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            row.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func configure(_ labels: [PullRequestLabel]) {
-        row.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        labels.map(PullRequestCell.chip).forEach(row.addArrangedSubview)
-    }
 }
 
 /// A timeline event: its glyph, who and what and when, the body, a thread's place and

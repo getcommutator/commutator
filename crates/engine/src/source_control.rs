@@ -815,7 +815,7 @@ impl GitHubCli {
         if diff {
             args.push("--color=never".into());
         } else {
-            args.extend(["--json".into(), "title,body,url,number,author,baseRefName,headRefName,headRefOid,baseRefOid,state,isDraft,reviewDecision,mergeable,additions,deletions,comments,reviews,files,statusCheckRollup,labels,reviewRequests,commits,createdAt,updatedAt,mergedAt,closedAt,autoMergeRequest".into()]);
+            args.extend(["--json".into(), "title,body,url,number,author,baseRefName,headRefName,headRefOid,baseRefOid,state,isDraft,reviewDecision,mergeable,additions,deletions,comments,reviews,files,statusCheckRollup,labels,reviewRequests,assignees,commits,createdAt,updatedAt,mergedAt,closedAt,autoMergeRequest".into()]);
         }
         let output = self
             .runner

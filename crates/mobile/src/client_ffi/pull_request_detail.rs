@@ -144,6 +144,10 @@ pub struct PullRequestDetail {
     pub labels: Vec<PullRequestLabel>,
     /// Asked to review and haven't yet.
     pub reviewers: Vec<PullRequestPerson>,
+    /// Everyone on the review: who's asked (and hasn't answered since), then
+    /// who answered, each at their latest verdict.
+    pub review_people: Vec<PullRequestReviewer>,
+    pub assignees: Vec<PullRequestPerson>,
     pub files: Vec<PullRequestFileStat>,
     pub checks: Vec<PullRequestCheck>,
     /// Oldest first.
@@ -152,6 +156,20 @@ pub struct PullRequestDetail {
     /// Merges by itself once the checks pass.
     pub auto_merge: bool,
     pub actions: PullRequestActions,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PullRequestReviewerState {
+    Requested,
+    Approved,
+    ChangesRequested,
+    Commented,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PullRequestReviewer {
+    pub person: PullRequestPerson,
+    pub state: PullRequestReviewerState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -520,6 +538,8 @@ fn detail(d: &ChangeRequestDetail) -> PullRequestDetail {
             })
             .collect(),
         reviewers: d.review_requests.iter().map(|a| person(a, provider)).collect(),
+        review_people: review_people(d, provider),
+        assignees: d.assignees.iter().map(|a| person(a, provider)).collect(),
         files: d
             .files
             .iter()
@@ -572,6 +592,36 @@ fn detail(d: &ChangeRequestDetail) -> PullRequestDetail {
 }
 
 /// Comments, reviews, threads and commits on one line of time, oldest first.
+/// Requested reviewers first (a re-request outranks an older verdict), then
+/// each other reviewer's latest approval, change request or comment; the
+/// author's own replies aren't verdicts.
+fn review_people(d: &ChangeRequestDetail, provider: &str) -> Vec<PullRequestReviewer> {
+    use PullRequestReviewerState as S;
+    let mut out: Vec<PullRequestReviewer> = d
+        .review_requests
+        .iter()
+        .map(|a| PullRequestReviewer { person: person(a, provider), state: S::Requested })
+        .collect();
+    let mut reviews: Vec<_> = d.reviews.iter().filter(|r| r.author.login != d.author.login).collect();
+    reviews.sort_by(|a, b| a.submitted_at.cmp(&b.submitted_at));
+    for r in reviews {
+        let state = match r.state.as_str() {
+            "APPROVED" => S::Approved,
+            "CHANGES_REQUESTED" => S::ChangesRequested,
+            "COMMENTED" => S::Commented,
+            _ => continue,
+        };
+        match out.iter_mut().find(|p| p.person.login == r.author.login) {
+            Some(p) if p.state == S::Requested => {}
+            // A comment doesn't take back an approval or a change request.
+            Some(p) if state == S::Commented && p.state != S::Commented => {}
+            Some(p) => p.state = state,
+            None => out.push(PullRequestReviewer { person: person(&r.author, provider), state }),
+        }
+    }
+    out
+}
+
 fn timeline(d: &ChangeRequestDetail, provider: &str) -> Vec<PullRequestEvent> {
     let viewer = d.viewer_login.as_deref().unwrap_or("");
     let mine = |c: &commutator_proto::ChangeRequestComment| {
@@ -841,6 +891,29 @@ Binary files /dev/null and b/img.png differ
         // "é" is one UTF-16 unit, two UTF-8 bytes: the string starts at 10.
         assert!(added.spans.iter().any(|s| (s.start, s.end, s.color) == (10, 13, ColorRole::SyntaxString)));
         assert!(files[0].lines[1].spans.iter().any(|s| s.color == ColorRole::SyntaxKeyword));
+    }
+
+    #[test]
+    fn reviewers_keep_their_latest_verdict() {
+        let d: ChangeRequestDetail = serde_json::from_value(serde_json::json!({
+            "url": "https://github.com/o/r/pull/7", "author": {"login": "me"},
+            "reviewRequests": [{"login": "ann"}],
+            "assignees": [{"login": "me"}],
+            "reviews": [
+                {"author": {"login": "bob"}, "state": "CHANGES_REQUESTED", "submittedAt": "2026-01-01T00:00:00Z"},
+                {"author": {"login": "bob"}, "state": "APPROVED", "submittedAt": "2026-01-02T00:00:00Z"},
+                {"author": {"login": "bob"}, "state": "COMMENTED", "submittedAt": "2026-01-03T00:00:00Z"},
+                {"author": {"login": "ann"}, "state": "APPROVED", "submittedAt": "2026-01-01T00:00:00Z"},
+                {"author": {"login": "me"}, "state": "COMMENTED", "submittedAt": "2026-01-01T00:00:00Z"},
+            ],
+        }))
+        .unwrap();
+        let people: Vec<_> = review_people(&d, "github").into_iter().map(|r| (r.person.login, r.state)).collect();
+        assert_eq!(
+            people,
+            vec![("ann".into(), PullRequestReviewerState::Requested), ("bob".into(), PullRequestReviewerState::Approved)]
+        );
+        assert_eq!(detail(&d).assignees[0].login, "me");
     }
 
     #[test]
