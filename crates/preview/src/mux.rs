@@ -20,6 +20,10 @@ use tokio_util::sync::CancellationToken;
 const CHUNK: usize = 8192;
 const WINDOW: usize = 65536;
 const MAX_STREAMS: usize = 64;
+/// The largest window a stream may ask for ([`windowed`]).
+pub const MAX_WINDOW: usize = 16 << 20;
+/// What asks a stream's window in its service id: `{service}#w={bytes}`.
+const WINDOW_TAG: &str = "#w=";
 const OPEN: u8 = 1;
 const DATA: u8 = 2;
 const END: u8 = 3;
@@ -133,6 +137,8 @@ impl Frame {
     }
 }
 struct Slot {
+    /// Both directions' window, agreed at OPEN.
+    window: usize,
     incoming: mpsc::Sender<Frame>,
     credit: Arc<Semaphore>,
     cancel: CancellationToken,
@@ -207,6 +213,7 @@ impl Mux {
         &self,
         id: u32,
         websocket: bool,
+        window: usize,
     ) -> anyhow::Result<(Stream, oneshot::Receiver<bool>)> {
         let mut slots = self.0.slots.lock().unwrap();
         anyhow::ensure!(
@@ -214,14 +221,15 @@ impl Mux {
             "preview stream limit reached"
         );
         let (app, bridge) = tokio::io::duplex(WINDOW);
-        let (incoming, mut input) = mpsc::channel::<Frame>(WINDOW + 2);
+        let (incoming, mut input) = mpsc::channel::<Frame>(window + 2);
         let (ready, result) = oneshot::channel();
         let slot = Arc::new(Slot {
+            window,
             incoming,
-            credit: Arc::new(Semaphore::new(WINDOW)),
+            credit: Arc::new(Semaphore::new(window)),
             cancel: self.0.stop.child_token(),
             ready: Mutex::new(Some(ready)),
-            receive_credit: AtomicUsize::new(WINDOW),
+            receive_credit: AtomicUsize::new(window),
         });
         slots.insert(id, slot.clone());
         let mux = self.clone();
@@ -289,14 +297,16 @@ impl Mux {
             result,
         ))
     }
+    /// Open `service` on the peer. A [`windowed`] id asks for its window.
     pub async fn open(&self, service: &str, websocket: bool) -> anyhow::Result<Stream> {
         anyhow::ensure!(
             !service.is_empty() && service.len() <= 128,
             "invalid preview service id"
         );
+        let (_, window) = window_of(service)?;
         let id = self.0.ids.fetch_add(2, Ordering::Relaxed);
         anyhow::ensure!(id < u32::MAX - 2, "preview stream ids exhausted");
-        let (stream, ready) = self.stream(id, websocket)?;
+        let (stream, ready) = self.stream(id, websocket, window)?;
         self.send(Frame::new(
             if websocket { WS_OPEN } else { OPEN },
             id,
@@ -318,7 +328,13 @@ impl Mux {
                 "invalid preview OPEN"
             );
             let service = String::from_utf8(frame.data)?;
-            let Ok((mut stream, _)) = self.stream(frame.id, frame.kind == WS_OPEN) else {
+            // A window out of range is refused, never cut down: the opener
+            // already counts on the one it asked for.
+            let Ok((service, window)) = window_of(&service) else {
+                return self.send(Frame::new(CANCEL, frame.id, Vec::new())).await;
+            };
+            let service = service.to_owned();
+            let Ok((mut stream, _)) = self.stream(frame.id, frame.kind == WS_OPEN, window) else {
                 return self.send(Frame::new(CANCEL, frame.id, Vec::new())).await;
             };
             let mux = self.clone();
@@ -355,8 +371,8 @@ impl Mux {
                 let count = u32::from_be_bytes(frame.data.try_into().unwrap()) as usize;
                 anyhow::ensure!(
                     count > 0
-                        && count <= WINDOW
-                        && slot.credit.available_permits() + count <= WINDOW,
+                        && count <= slot.window
+                        && slot.credit.available_permits() + count <= slot.window,
                     "invalid preview receive window"
                 );
                 slot.credit.add_permits(count);
@@ -383,6 +399,27 @@ impl Mux {
         }
         Ok(())
     }
+}
+
+/// `service` asking for a `window`-byte window each way instead of the
+/// default 64 KiB (at most [`MAX_WINDOW`]). A peer from before windows finds
+/// no such service and refuses the stream, so ask only of a service that
+/// peers serving it also understand the tag.
+pub fn windowed(service: &str, window: usize) -> String {
+    format!("{service}{WINDOW_TAG}{window}")
+}
+
+/// A service id's name and the window it asks for.
+fn window_of(service: &str) -> anyhow::Result<(&str, usize)> {
+    let Some((name, window)) = service.rsplit_once(WINDOW_TAG) else {
+        return Ok((service, WINDOW));
+    };
+    let window: usize = window.parse()?;
+    anyhow::ensure!(
+        !name.is_empty() && (WINDOW..=MAX_WINDOW).contains(&window),
+        "invalid preview stream window"
+    );
+    Ok((name, window))
 }
 
 pub struct Stream {
@@ -454,4 +491,52 @@ pub fn local(connector: Arc<dyn Connector>, stop: CancellationToken) -> Mux {
         stop.child_token(),
     );
     client
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Takes bytes and never reads them back: what's in flight is all the
+    /// window lets through.
+    struct Sink;
+    #[async_trait::async_trait]
+    impl Connector for Sink {
+        async fn connect(&self, _: &str) -> anyhow::Result<BoxIo> {
+            let (ours, theirs) = tokio::io::duplex(1);
+            tokio::spawn(async move {
+                let _hold = ours;
+                std::future::pending::<()>().await
+            });
+            Ok(Box::new(theirs))
+        }
+    }
+
+    async fn in_flight(service: &str) -> anyhow::Result<usize> {
+        let mux = local(Arc::new(Sink), CancellationToken::new());
+        let mut stream = mux.open(service, false).await?;
+        let mut sent = 0;
+        let chunk = vec![1u8; CHUNK];
+        while tokio::time::timeout(std::time::Duration::from_millis(300), stream.write_all(&chunk))
+            .await
+            .is_ok()
+        {
+            sent += CHUNK;
+        }
+        Ok(sent)
+    }
+
+    #[tokio::test]
+    async fn a_stream_gets_the_window_it_asked_for() {
+        let default = in_flight("svc").await.unwrap();
+        let wide = in_flight(&windowed("svc", 1 << 20)).await.unwrap();
+        assert!(default < 1 << 20, "default window let {default} through");
+        assert!(wide >= 1 << 20, "asked window let only {wide} through");
+    }
+
+    #[tokio::test]
+    async fn a_window_out_of_range_is_refused() {
+        assert!(in_flight(&windowed("svc", MAX_WINDOW + 1)).await.is_err());
+        assert!(in_flight(&windowed("svc", 1024)).await.is_err());
+    }
 }

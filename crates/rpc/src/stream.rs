@@ -10,8 +10,13 @@ use tokio::sync::mpsc;
 
 use crate::{RpcClient, RpcService, binary, serve_connection};
 
-/// The engine's RPC as a direct link's stream service.
-pub const SERVICE: &str = "engine-rpc";
+/// The engine's RPC as a direct link's stream service. (Not `engine-rpc`:
+/// engines that served that name read no window and would cut the link.)
+pub const SERVICE: &str = "commutator-rpc";
+/// The window a client asks for (`commutator_preview::mux::windowed`): the
+/// default 64 KiB caps a stream at 64 KiB per round trip, under 1 MB/s on
+/// a cellular RTT.
+pub const WINDOW: usize = 4 << 20;
 /// A runaway frame ends the stream; a long chat's transcript fits.
 const MAX_FRAME: usize = 512 << 20;
 

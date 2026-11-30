@@ -357,7 +357,11 @@ impl LocalHost {
                 }
             }
         }
-        match peers.open(device_id, commutator_rpc::stream::SERVICE).await {
+        let service = commutator_preview::mux::windowed(
+            commutator_rpc::stream::SERVICE,
+            commutator_rpc::stream::WINDOW,
+        );
+        match peers.open(device_id, &service).await {
             Ok(stream) => {
                 self.direct_slow.store(false, Ordering::Relaxed);
                 tracing::info!(engine = %self.link, "engine connected directly");

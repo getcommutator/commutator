@@ -165,7 +165,11 @@ async fn engine_rpc_rides_a_webrtc_link_as_the_peer_device() {
 
     let stream = tokio::time::timeout(
         Duration::from_secs(20),
-        viewer.open("device-a", commutator_rpc::stream::SERVICE, false),
+        viewer.open(
+            "device-a",
+            &commutator_preview::mux::windowed(commutator_rpc::stream::SERVICE, commutator_rpc::stream::WINDOW),
+            false,
+        ),
     )
     .await
     .expect("pairing in time")
