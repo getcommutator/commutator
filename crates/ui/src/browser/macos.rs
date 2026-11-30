@@ -89,6 +89,11 @@ impl BrowserData {
         unsafe {
             configuration.setWebsiteDataStore(data.store.as_ref().unwrap());
             configuration.setApplicationNameForUserAgent(Some(&NSString::from_str(&safari_token())));
+            // A popup opened after an await or a timer, not in the click
+            // itself (sign-ins do), reaches the new-window handler, which
+            // opens it as a tab; WebKit drops it silently otherwise.
+            // ponytail: a page's unasked popups open as tabs too
+            configuration.preferences().setJavaScriptCanOpenWindowsAutomatically(true);
         }
         configuration
     }
@@ -396,6 +401,8 @@ impl NativePage {
             .with_devtools(true)
             // Each page's requests and console lines, for agents' tools.
             .with_initialization_script(super::agent::INSTRUMENT)
+            // Popups open as tabs, and `window.open` answers as if they had.
+            .with_initialization_script(super::model::POPUP_SCRIPT)
             // A two-finger swipe goes back and forward, as in Safari.
             .with_back_forward_navigation_gestures(true);
         // The Web Store's own button installs into Commutator.

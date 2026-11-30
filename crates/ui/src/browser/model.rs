@@ -143,6 +143,31 @@ pub fn transcript_address(input: &str) -> Result<String, &'static str> {
     normalize_address(input)
 }
 
+/// Run in every browser page: popups open as tabs (the new-window handler
+/// opens the address and refuses the window), so `window.open` answers
+/// `null`, which pages read as "popup blocked" or trip over (`w.focus()`).
+/// It answers a stand-in window instead; one opened blank and given its
+/// address later (`w.location = …`) opens that address as a tab then.
+// ponytail: the stand-in has no real opener link: a popup that reports back
+// through `window.opener` (some OAuth flows) finishes in its tab unheard
+pub const POPUP_SCRIPT: &str = r#"(() => {
+  const open = window.open.bind(window);
+  const stand_in = (target) => {
+    const go = (url) => { open(String(url), target); };
+    const location = { assign: go, replace: go, set href(url) { go(url); }, get href() { return 'about:blank'; } };
+    return {
+      closed: false, opener: window, close() {}, focus() {}, blur() {}, postMessage() {},
+      document: { write() {}, writeln() {}, open() {}, close() {} },
+      get location() { return location; }, set location(url) { go(url); },
+    };
+  };
+  window.open = function (url, target, features) {
+    const blank = url === undefined || url === null || String(url) === '' || String(url) === 'about:blank';
+    if (blank) return stand_in(target);
+    return open(url, target, features) || stand_in(target);
+  };
+})();"#;
+
 pub fn allowed_navigation(address: &str) -> bool {
     url::Url::parse(address).is_ok_and(|u| {
         matches!(u.scheme(), "http" | "https")
