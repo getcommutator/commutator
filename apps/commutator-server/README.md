@@ -11,13 +11,12 @@ cargo build --release -p commutator-server
 COMMUTATOR_SERVER_URL=https://commutator.example.com \
 GOOGLE_CLIENT_ID=… \
 GOOGLE_CLIENT_SECRET=… \
-COMMUTATOR_ALLOWED_EMAILS=you@gmail.com \
 COMMUTATOR_SERVER_DB=/var/lib/commutator/server.db \
 COMMUTATOR_SERVER_ADDR=127.0.0.1:8787 \
 ./target/release/commutator-server
 ```
 
-- `COMMUTATOR_ALLOWED_EMAILS`: comma-separated; only these Google accounts can sign in.
+- Any Google account with a verified email can sign in; each account sees only its own devices.
 - `COMMUTATOR_ICE_URLS` (optional): comma-separated `stun:`/`turn:`/`turns:` URLs
   handed to every device on its signaling socket, replacing the devices' default
   (Google's public STUN); `COMMUTATOR_TURN_USERNAME` and `COMMUTATOR_TURN_CREDENTIAL`

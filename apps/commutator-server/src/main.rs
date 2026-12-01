@@ -12,17 +12,8 @@ async fn main() -> anyhow::Result<()> {
         public_url: env("COMMUTATOR_SERVER_URL")?.trim_end_matches('/').to_owned(),
         google_client_id: env("GOOGLE_CLIENT_ID")?,
         google_client_secret: env("GOOGLE_CLIENT_SECRET")?,
-        allowed_emails: env("COMMUTATOR_ALLOWED_EMAILS")?
-            .split(',')
-            .map(|email| email.trim().to_lowercase())
-            .filter(|email| !email.is_empty())
-            .collect(),
         ice_servers: ice_servers(),
     };
-    anyhow::ensure!(
-        !config.allowed_emails.is_empty(),
-        "COMMUTATOR_ALLOWED_EMAILS lists no one"
-    );
     let db = std::env::var("COMMUTATOR_SERVER_DB").unwrap_or_else(|_| "commutator-server.db".into());
     let addr = std::env::var("COMMUTATOR_SERVER_ADDR").unwrap_or_else(|_| "127.0.0.1:8787".into());
     let app = commutator_server::App::open(config, std::path::Path::new(&db))?;

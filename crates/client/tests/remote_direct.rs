@@ -77,7 +77,6 @@ fn a_remote_terminal_goes_direct_and_falls_back_to_the_relay() {
             public_url: "http://unused".into(),
             google_client_id: "unused".into(),
             google_client_secret: "unused".into(),
-            allowed_emails: vec!["me@example.com".into()],
             ice_servers: Vec::new(),
         },
         &server_dir.path().join("db"),

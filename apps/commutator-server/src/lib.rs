@@ -74,8 +74,6 @@ pub struct Config {
     pub public_url: String,
     pub google_client_id: String,
     pub google_client_secret: String,
-    /// Lowercased; only these Google accounts may sign in.
-    pub allowed_emails: Vec<String>,
     /// Handed to every device on its signaling socket, replacing its own
     /// default (public STUN). Empty: devices keep their default.
     pub ice_servers: Vec<IceServer>,
@@ -472,12 +470,9 @@ async fn google_callback(State(app): State<Arc<App>>, Query(q): Query<Callback>)
         }
     };
     let email = user.email.to_lowercase();
-    if !user.email_verified || !app.config.allowed_emails.contains(&email) {
-        tracing::warn!(%email, "sign-in refused");
-        return fail(
-            StatusCode::FORBIDDEN,
-            "this Google account may not sign in here",
-        );
+    if !user.email_verified {
+        tracing::warn!(%email, "sign-in refused: unverified email");
+        return fail(StatusCode::FORBIDDEN, "this Google account's email is not verified");
     }
     let picture = user.picture.clone();
     let user = match app.upsert_user(&user.sub, &email, user.name.as_deref()) {

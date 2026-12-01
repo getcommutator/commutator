@@ -30,7 +30,6 @@ async fn main() -> anyhow::Result<()> {
             public_url: server_url.clone(),
             google_client_id: "unused".into(),
             google_client_secret: "unused".into(),
-            allowed_emails: vec!["dev@localhost".into()],
             ice_servers: Vec::new(),
         },
         &server_dir.join("db"),
