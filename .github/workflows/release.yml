@@ -162,7 +162,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "$GITHUB_REF_NAME" commutator-*-android-*.apk commutator-*-linux-*.tar.gz \
-            Commutator-*-windows.zip commutator-*-windows-*.exe --repo "$GITHUB_REPOSITORY"
+            Commutator-*-windows.zip Commutator-*-windows-setup.exe commutator-*-windows-*.exe --repo "$GITHUB_REPOSITORY"
           # The Windows updater installs only a file manifest.json lists with its sha256: add the exe to the
           # macOS job's manifest, after the exe itself is up.
           gh release download "$GITHUB_REF_NAME" -p manifest.json --repo "$GITHUB_REPOSITORY"

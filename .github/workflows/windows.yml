@@ -1,8 +1,10 @@
 # The Windows desktop app, by hand from the Actions tab (any branch) or as part of a release. One commutator.exe:
 # without a commutator-engine.exe beside it, the app runs its engine as `commutator.exe engine` (crates/launch), so
-# an update swaps the one file (crates/update/src/windows.rs). Two files:
-# - Commutator-<version>-windows.zip, to install: Commutator\commutator.exe and the commutator-update.json that
-#   marks the folder update-managed (without it the updater treats the exe as a source build);
+# an update swaps the one file (crates/update/src/windows.rs). Three files:
+# - Commutator-<version>-windows-setup.exe, the per-user installer (dist/windows/commutator.iss): Start menu,
+#   commutator:// links, an uninstall entry;
+# - Commutator-<version>-windows.zip, the portable one: Commutator\commutator.exe and the commutator-update.json
+#   that marks the folder update-managed (without it the updater treats the exe as a source build);
 # - commutator-<version>-windows-x86_64.exe, what the updater downloads; release.yml lists its sha256 in manifest.json.
 # Built on Windows itself: from a Mac, cargo-xwin trips on gpui's llvm-rc (a relative manifest path) and
 # ghostty-vt's zig (no MSVC headers).
@@ -58,10 +60,21 @@ jobs:
           cp target/release/commutator.exe target/dist/Commutator/
           echo '{}' > target/dist/Commutator/commutator-update.json
           cd target/dist && 7z a "Commutator-$VERSION-windows.zip" Commutator
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      # pwsh: Git Bash would rewrite iscc's /D… switches as paths
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc /Q "/DAppVersion=$env:VERSION" "/DSourceDir=$PWD\target\dist\Commutator" "/DOutputDir=$PWD\target\dist" dist\windows\commutator.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@v4
         with:
           name: Commutator-windows
           path: |
             target/dist/Commutator-*-windows.zip
+            target/dist/Commutator-*-windows-setup.exe
             target/dist/commutator-*-windows-*.exe
