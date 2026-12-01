@@ -1,38 +1,70 @@
 import UIKit
 
-/// The device switcher beside the Sessions title: a pull-down of the devices
+/// The device picker under the Sessions title: a pull-down of the devices
 /// holding a project or running a chat, each checked on or off (the menu
-/// stays open for several). One on filters Chats and Projects to it; more
-/// group them by device. The last one on can't be switched off.
-enum DeviceSwitcher {
-    /// The bar button, or nil when there's nothing to switch (fewer than two devices).
-    static func item(app: AppModel, current: UIBarButtonItem?) -> UIBarButtonItem? {
-        let hosts = app.switcherHosts
-        guard hosts.count >= 2 else { return nil }
-        let on = app.shownDevices
-        let title = on.count == 1 ? on[0].name : on.count == hosts.count ? "All devices" : "\(on.count) devices"
-        // The choice as words: a bar item with an image shows only the image.
-        let item = current ?? UIBarButtonItem()
-        item.title = title
-        item.accessibilityIdentifier = "sessions-devices"
-        item.accessibilityLabel = "Devices: \(title)"
-        item.menu = UIMenu(title: "Devices", children: [
-            UIDeferredMenuElement.uncached { [weak app] done in
-                guard let app else { return done([]) }
-                let on = Set(app.shownDevices.map(\.id))
-                done(app.switcherHosts.map { host in
-                    let action = UIAction(
-                        title: host.name,
-                        subtitle: host.online ? nil : "Offline",
-                        image: UIImage(systemName: symbol(host.platform)),
-                        attributes: .keepsMenuPresented,
-                        state: on.contains(host.id) ? .on : .off,
-                    ) { _ in app.toggleDevice(host.id) }
-                    return action
-                })
-            },
+/// stays open for several). Chats keeps the chats of the devices on;
+/// Projects gives each a card when several are. The last one on can't be
+/// switched off.
+final class DeviceSwitcher: UIView {
+    private let app: AppModel
+    private let button = UIButton(configuration: .plain())
+
+    init(app: AppModel) {
+        self.app = app
+        super.init(frame: .zero)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.showsMenuAsPrimaryAction = true
+        button.contentHorizontalAlignment = .leading
+        button.accessibilityIdentifier = "sessions-devices"
+        addSubview(button)
+        NSLayoutConstraint.activate([
+            button.topAnchor.constraint(equalTo: topAnchor),
+            button.bottomAnchor.constraint(equalTo: bottomAnchor),
+            button.leadingAnchor.constraint(equalTo: leadingAnchor),
+            button.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
         ])
-        return item
+        button.menu = UIMenu(title: "Devices", children: [
+            UIDeferredMenuElement.uncached { [weak self] done in done(self?.actions() ?? []) },
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// Redraw for the current devices; false when there's nothing to pick
+    /// (fewer than two devices).
+    @discardableResult
+    func reload() -> Bool {
+        let hosts = app.switcherHosts
+        guard hosts.count >= 2 else { return false }
+        let on = app.shownDevices
+        var c = UIButton.Configuration.plain()
+        c.title = on.count == 1 ? on[0].name : on.count == hosts.count ? "All devices" : "\(on.count) devices"
+        c.image = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+        c.imagePlacement = .trailing
+        c.imagePadding = 4
+        c.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
+        c.baseForegroundColor = Palette.secondary
+        button.configuration = c
+        return true
+    }
+
+    private func actions() -> [UIMenuElement] {
+        let on = Set(app.shownDevices.map(\.id))
+        return app.switcherHosts.map { host in
+            UIAction(
+                title: host.name,
+                subtitle: host.online ? nil : "Offline",
+                image: UIImage(systemName: Self.symbol(host.platform)),
+                attributes: .keepsMenuPresented,
+                state: on.contains(host.id) ? .on : .off,
+            ) { [weak self] action in
+                guard let self else { return }
+                self.app.toggleDevice(host.id)
+                // The open menu redraws this row (the last one on stays checked).
+                action.state = self.app.shownDevices.contains { $0.id == host.id } ? .on : .off
+                self.reload()
+            }
+        }
     }
 
     /// A device's kind, as the desktop draws it.
