@@ -1087,6 +1087,51 @@ fn detail(
     })
 }
 
+/// Older glab (1.112 on Debian/Ubuntu) prints `glab mr diff` as bare
+/// `--- path` / `+++ path` sections, with no `diff --git` line and no `a/`
+/// `b/` prefixes; clients split files on `diff --git`, so give it one.
+// ponytail: a file starts at `--- `, `+++ `, `@@` in a row; a removed `-- x`
+// line right before an added `++ y` and a new hunk would be misread.
+fn with_git_headers(patch: &str) -> String {
+    if patch.starts_with("diff --git ") || patch.contains("\ndiff --git ") {
+        return patch.to_owned();
+    }
+    let lines: Vec<&str> = patch.split_inclusive('\n').collect();
+    let mut out = String::with_capacity(patch.len() + lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let header = lines[i].strip_prefix("--- ").zip(
+            lines
+                .get(i + 1)
+                .and_then(|l| l.strip_prefix("+++ "))
+                .filter(|_| lines.get(i + 2).is_some_and(|l| l.starts_with("@@"))),
+        );
+        let Some((old, new)) = header else {
+            out.push_str(lines[i]);
+            i += 1;
+            continue;
+        };
+        let (old, new) = (old.trim_end(), new.trim_end());
+        let side = |p: &str, prefix: &str| {
+            if p == "/dev/null" { p.to_owned() } else { format!("{prefix}{p}") }
+        };
+        let (a, b) = match (old, new) {
+            ("/dev/null", n) => (n, n),
+            (o, "/dev/null") => (o, o),
+            (o, n) => (o, n),
+        };
+        out.push_str(&format!("diff --git a/{a} b/{b}\n"));
+        if old == "/dev/null" {
+            out.push_str("new file mode 100644\n");
+        } else if new == "/dev/null" {
+            out.push_str("deleted file mode 100644\n");
+        }
+        out.push_str(&format!("--- {}\n+++ {}\n", side(old, "a/"), side(new, "b/")));
+        i += 2;
+    }
+    out
+}
+
 /// A note as the REST API returns one.
 fn rest_note(
     project: &GitLabProject,
@@ -1160,9 +1205,9 @@ impl GitHubCli {
         if output.stdout_truncated {
             return Err(ChangeRequestError::Decode);
         }
-        Ok(serde_json::Value::String(
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-        ))
+        Ok(serde_json::Value::String(with_git_headers(
+            &String::from_utf8_lossy(&output.stdout),
+        )))
     }
 
     fn gitlab_endpoint(project: &GitLabProject, iid: u64, rest: &str) -> String {
@@ -1375,6 +1420,18 @@ const GITLAB_DIFF_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bare_glab_diffs_get_git_headers() {
+        let bare = "--- a.md\n+++ a.md\n@@ -1,2 +1,2 @@\n--- x\n+++ y\n same\n--- /dev/null\n+++ b.md\n@@ -0,0 +1 @@\n+new\n";
+        assert_eq!(
+            with_git_headers(bare),
+            "diff --git a/a.md b/a.md\n--- a/a.md\n+++ b/a.md\n@@ -1,2 +1,2 @@\n--- x\n+++ y\n same\n\
+             diff --git a/b.md b/b.md\nnew file mode 100644\n--- /dev/null\n+++ b/b.md\n@@ -0,0 +1 @@\n+new\n"
+        );
+        let git = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n";
+        assert_eq!(with_git_headers(git), git);
+    }
 
     #[test]
     fn remotes_keep_nested_groups_and_skip_github() {
