@@ -350,11 +350,20 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
                 let art = p.projectIds[p.main.id].flatMap { ProjectArt.tile(spaceId: $0, side: 20) }
                 return art ?? ProjectTile.image(name: p.name, colorIndex: p.colorIndex, side: 20)
             }
+            // The rest of the account's projects after them, greyed: nothing listed there.
+            let listed = Set(keys.values.map { "project:" + $0 })
+            let idle = projects.filter { !listed.contains($0.id) }.map { p in
+                UIAction(
+                    title: p.name,
+                    image: p.projectIds[p.main.id].flatMap { ProjectArt.tile(spaceId: $0, side: 20) } ?? ProjectTile.image(name: p.name, colorIndex: p.colorIndex, side: 20),
+                    attributes: .disabled
+                ) { _ in }
+            }
             return UIMenu(options: .singleSelection, children: [
                 UIAction(title: "All projects", image: UIImage(systemName: "square.stack"), state: f.repository.isEmpty ? .on : .off) { [weak self] _ in self?.set { $0.repository = "" } },
             ] + ordered.map { repo in
                 UIAction(title: repo, image: icon(repo), state: repo == f.repository ? .on : .off) { [weak self] _ in self?.set { $0.repository = repo } }
-            })
+            } + idle)
         }
 
         /// Labels: any of the picked, the menu staying open while you tick.
