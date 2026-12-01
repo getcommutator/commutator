@@ -1,8 +1,12 @@
-# The Windows desktop app as a portable zip, commutator-<version>-windows-x86_64.zip (commutator.exe and
-# commutator-engine.exe), by hand from the Actions tab (any branch) or as part of a release. Built on Windows itself:
-# from a Mac, cargo-xwin trips on gpui's llvm-rc (a relative manifest path) and ghostty-vt's zig (no MSVC headers).
-# ponytail: unsigned, and with no commutator-update.json beside the exe, so the updater treats it as a source build;
-# add both (and dist/windows/commutator.iss) when Windows users need updates
+# The Windows desktop app, by hand from the Actions tab (any branch) or as part of a release. One commutator.exe:
+# without a commutator-engine.exe beside it, the app runs its engine as `commutator.exe engine` (crates/launch), so
+# an update swaps the one file (crates/update/src/windows.rs). Two files:
+# - Commutator-<version>-windows.zip, to install: Commutator\commutator.exe and the commutator-update.json that
+#   marks the folder update-managed (without it the updater treats the exe as a source build);
+# - commutator-<version>-windows-x86_64.exe, what the updater downloads; release.yml lists its sha256 in manifest.json.
+# Built on Windows itself: from a Mac, cargo-xwin trips on gpui's llvm-rc (a relative manifest path) and
+# ghostty-vt's zig (no MSVC headers).
+# ponytail: unsigned (SmartScreen warns on first run); sign when there's a certificate
 name: windows
 
 on:
@@ -27,17 +31,22 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          cargo build --release --locked -p commutator --bins
+          cargo build --release --locked -p commutator --bin commutator
           ./target/release/commutator.exe --version
 
       - name: Package
         shell: bash
         run: |
           VERSION=$(grep -m1 -oP '^version = "\K[^"]+' Cargo.toml)
-          cd target/release
-          7z a "../commutator-$VERSION-windows-x86_64.zip" commutator.exe commutator-engine.exe
+          mkdir -p target/dist/Commutator
+          cp target/release/commutator.exe "target/dist/commutator-$VERSION-windows-x86_64.exe"
+          cp target/release/commutator.exe target/dist/Commutator/
+          echo '{}' > target/dist/Commutator/commutator-update.json
+          cd target/dist && 7z a "Commutator-$VERSION-windows.zip" Commutator
 
       - uses: actions/upload-artifact@v4
         with:
           name: Commutator-windows
-          path: target/commutator-*-windows-*.zip
+          path: |
+            target/dist/Commutator-*-windows.zip
+            target/dist/commutator-*-windows-*.exe

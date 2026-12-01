@@ -7,6 +7,9 @@
 //! no subcommand it opens the desktop window (`commutator_ui`, the GPUI
 //! interface), which connects to a running engine or embeds one.
 
+// No console from Explorer; the command line attaches to its parent's (commutator_cli).
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use commutator_cli::{Engines, Launch};
 
 fn main() -> anyhow::Result<()> {
