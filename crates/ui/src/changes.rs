@@ -275,14 +275,19 @@ impl FileDiff {
     }
 }
 
+/// One digit of a line number at [`DIFF_TEXT_SIZE`] mono.
+pub(crate) const GUTTER_DIGIT_WIDTH: f32 = DIFF_TEXT_SIZE * 0.6;
+
 /// Width of one line-number gutter column, fitted to the file's largest
-/// line number: 11px mono ≈ 6.6px per digit, the 8px right pad, and a 6px
+/// line number: numbers in the code's 13px mono ≈ 7.8px per digit, the 8px right pad, and a 6px
 /// left gap so the number never abuts the accent bar (at 4 digits the old
 /// formula left 1.6px — visually touching; user report). Never narrower
 /// than the classic 36px column.
 pub fn gutter_width(file: &FileDiff) -> f32 {
     let digits = file.max_line.max(1).ilog10() + 1;
-    (digits as f32 * 6.6 + 8.0 + 6.0).max(GUTTER_WIDTH)
+    // ponytail: sized for the default code size; a larger code font setting
+    // eats into the 6px gap. Pass the theme's diff_text_size here if it shows.
+    (digits as f32 * GUTTER_DIGIT_WIDTH + 8.0 + 6.0).max(GUTTER_WIDTH)
 }
 
 /// Width inputs that are independent of the active window's font metrics.
@@ -5390,7 +5395,7 @@ fn diff_line_row(
             .w(px(gutter_px))
             .flex_none()
             .font_family(theme.font_mono.clone())
-            .text_size(px(11.0))
+            .text_size(px(diff_text_size(theme)))
             .line_height(px(diff_line_height(theme)))
             .text_color(color)
             .flex()
@@ -5563,7 +5568,7 @@ fn split_line_cell(
                 .w(px(gutter_px))
                 .flex_none()
                 .font_family(theme.font_mono.clone())
-                .text_size(px(11.0))
+                .text_size(px(diff_text_size(theme)))
                 .line_height(px(diff_line_height(theme)))
                 .text_color(number_color)
                 .flex()

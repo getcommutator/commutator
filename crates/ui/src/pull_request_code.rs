@@ -116,7 +116,7 @@ pub(super) fn code_gutter(rows: &[CodeRow]) -> f32 {
         .map(|number| number.checked_ilog10().unwrap_or(0) as usize + 1)
         .max()
         .unwrap_or(1);
-    (digits as f32 * 6.6 + 14.0).max(crate::changes::GUTTER_WIDTH)
+    (digits as f32 * crate::changes::GUTTER_DIGIT_WIDTH + 14.0).max(crate::changes::GUTTER_WIDTH)
 }
 
 fn diff_line(row: &CodeRow) -> crate::changes::DiffLine {
