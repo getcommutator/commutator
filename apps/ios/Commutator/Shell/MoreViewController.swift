@@ -110,19 +110,10 @@ final class MoreViewController: SettingsListController {
         var out: [(title: String, rows: [Row])] = [
             ("Account", [Row(id: "account", title: app.accountName, subtitle: app.accountDetail, symbol: "person.crop.circle", accessory: .none)]),
         ]
-        // The account's machines (its server's list): the one this phone drives checked, a tap on another switches.
+        // The account's machines, on a page of their own.
         if !devices.isEmpty {
-            out.append(("Devices", devices.map { d in
-                let driving = d.id == app.host?.id
-                let seen = relativeTimeLabel(atMs: d.lastSeen * 1000, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
-                return Row(
-                    id: "device:\(d.id)",
-                    title: d.name,
-                    subtitle: driving ? "Connected" : d.online ? "Online" : "Offline · last seen \(seen)",
-                    symbol: "desktopcomputer",
-                    accessory: driving ? .check(true) : .dot(d.online)
-                )
-            }))
+            let online = devices.filter(\.online).count
+            out[0].rows.append(Row(id: "devices", title: "Devices", subtitle: "\(devices.count) · \(online) online", symbol: "desktopcomputer"))
         }
         if !usage.isEmpty { out.append(("Agents", [usageRow])) }
         var display = [
@@ -140,13 +131,8 @@ final class MoreViewController: SettingsListController {
 
     override func didSelect(_ row: Row, at path: IndexPath) {
         switch row.id {
-        case let id where id.hasPrefix("device:"):
-            guard let d = devices.first(where: { "device:\($0.id)" == id }), d.id != app.host?.id else { return }
-            let alert = UIAlertController(title: "Switch to \(d.name)?", message: d.online ? nil : "It's offline: its chats load once it's back.", preferredStyle: .actionSheet)
-            alert.addAction(UIAlertAction(title: "Switch", style: .default) { [weak self] _ in self?.app.switchMachine(to: d) })
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-            alert.popoverPresentationController?.sourceView = collectionView.cellForItem(at: path)
-            present(alert, animated: true)
+        case "devices":
+            navigationController?.pushViewController(DevicesViewController(app: app, devices: devices), animated: true)
         case "usage":
             navigationController?.pushViewController(UsageViewController(app: app, accounts: usage), animated: true)
         case "appearance":

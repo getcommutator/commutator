@@ -37,6 +37,9 @@ class SettingsListController: UIViewController, UICollectionViewDelegate {
 
     func toggled(_ id: String, _ on: Bool) {}
 
+    /// A row's long-press menu; none by default.
+    func contextMenu(_ row: Row) -> UIMenu? { nil }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Palette.background
@@ -124,6 +127,11 @@ class SettingsListController: UIViewController, UICollectionViewDelegate {
         collectionView.deselectItem(at: path, animated: true)
         guard let row = dataSource.itemIdentifier(for: path) else { return }
         didSelect(row, at: path)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt paths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
+        guard let path = paths.first, let row = dataSource.itemIdentifier(for: path), let menu = contextMenu(row) else { return nil }
+        return UIContextMenuConfiguration(actionProvider: { _ in menu })
     }
 
     /// A row of overlapping colour dots, ringed so they read on any background.
