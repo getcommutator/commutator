@@ -47,6 +47,9 @@ struct SessionRowVM: Hashable {
     var projectId: String? = nil
     /// The device it runs on (the device switcher filters and groups by it).
     var deviceId = ""
+    /// That device's name when it isn't the machine this phone drives (a
+    /// project's chat there reads "project @ device").
+    var elsewhere: String? = nil
 }
 
 /// Folder row ("Pinned 2 ›", "P0 3 ›").
@@ -168,6 +171,9 @@ final class SessionCell: UICollectionViewListCell {
         if !hidesProject {
             metaText.append(NSAttributedString(attachment: tile))
             metaText.append(NSAttributedString(string: "  " + vm.projectName, attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
+            if let elsewhere = vm.elsewhere {
+                metaText.append(NSAttributedString(string: " @ " + elsewhere, attributes: [.font: metaFont, .foregroundColor: Palette.subline]))
+            }
         }
         if let b = vm.branch, !b.isEmpty, let icon = BranchIcon.image?.withTintColor(Palette.subline, renderingMode: .alwaysOriginal) {
             // Desktop line 3: git-branch icon + branch in the subline tone.

@@ -76,22 +76,32 @@ final class DeviceSwitcher: UIView {
         }
     }
 
-    /// The devices' glyphs side by side (up to three): one template image
-    /// for the pill's leading slot.
+    /// The devices as an avatar stack (up to three): each glyph in a round
+    /// tile, the first in front, each one behind it shifted over and fainter,
+    /// a gap cut around the one in front. One template image for the pill's
+    /// leading slot.
     private static func glyphs(_ platforms: [String]) -> UIImage? {
-        let config = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        let config = UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
         let symbols = platforms.prefix(3).compactMap { UIImage(systemName: symbol($0), withConfiguration: config) }
-        let gap: CGFloat = 3
-        let height = max(symbols.map(\.size.height).max() ?? 0, 14)
-        let width = symbols.map(\.size.width).reduce(0, +) + gap * CGFloat(max(0, symbols.count - 1))
-        let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: height)).image { _ in
-            var x: CGFloat = 0
-            for s in symbols {
-                s.draw(at: CGPoint(x: x, y: (height - s.size.height) / 2))
-                x += s.size.width + gap
+        guard !symbols.isEmpty else { return nil }
+        let side: CGFloat = 20, step: CGFloat = 12, ring: CGFloat = 1.5
+        let fades: [CGFloat] = [1, 0.6, 0.35]
+        let size = CGSize(width: side + step * CGFloat(symbols.count - 1), height: side)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            let cg = ctx.cgContext
+            // Back to front: each later tile further right, under the ones before it.
+            for (i, glyph) in symbols.enumerated().reversed() {
+                let tile = CGRect(x: step * CGFloat(i), y: 0, width: side, height: side)
+                // The gap around it: clear what's behind before drawing.
+                cg.setBlendMode(.clear)
+                cg.fillEllipse(in: tile.insetBy(dx: -ring, dy: -ring))
+                cg.setBlendMode(.normal)
+                UIColor.black.withAlphaComponent(0.22 * fades[i]).setFill()
+                cg.fillEllipse(in: tile)
+                let g = CGRect(x: tile.midX - glyph.size.width / 2, y: tile.midY - glyph.size.height / 2, width: glyph.size.width, height: glyph.size.height)
+                glyph.draw(in: g, blendMode: .normal, alpha: fades[i])
             }
         }.withRenderingMode(.alwaysTemplate)
-        return image
     }
 
     /// A device's kind, as the desktop draws it.

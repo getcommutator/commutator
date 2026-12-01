@@ -600,6 +600,7 @@ final class AppModel {
         guard let client else { return }
         let ws = client.workspace()
         workspaceRevision = ws.revision
+        Self.drivenHostId = host?.id
         var all: [String: SessionRow] = [:]
         func vm(_ r: SessionRow) -> SessionRowVM {
             all[r.id] = r
@@ -850,6 +851,9 @@ final class AppModel {
         }
     }
 
+    /// The machine this phone drives, for `vm`'s "@ device" (set on each rebuild).
+    private static var drivenHostId: String?
+
     static func vm(_ r: SessionRow) -> SessionRowVM {
         SessionRowVM(
             id: r.id,
@@ -879,7 +883,9 @@ final class AppModel {
             wokeAt: r.wokeAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) },
             lastActivity: Date(timeIntervalSince1970: TimeInterval(r.lastActivityMs) / 1000),
             projectId: r.project?.id,
-            deviceId: r.deviceId
+            deviceId: r.deviceId,
+            // A project-less chat already names its device.
+            elsewhere: r.project != nil && drivenHostId != nil && r.deviceId != drivenHostId ? r.deviceName : nil
         )
     }
 
