@@ -1,3 +1,1 @@
-#define RT_MANIFEST 24
 1 ICON "commutator.ico"
-1 RT_MANIFEST "commutator.manifest"

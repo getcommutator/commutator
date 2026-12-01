@@ -18,7 +18,6 @@ fn main() {
         // every build, and dist/windows isn't in every checkout.
         println!("cargo:rerun-if-changed=../../dist/windows/commutator.rc");
         println!("cargo:rerun-if-changed=../../dist/windows/commutator.ico");
-        println!("cargo:rerun-if-changed=../../dist/windows/commutator.manifest");
         embed_resource::compile_for(
             "../../dist/windows/commutator.rc",
             &["commutator"],
