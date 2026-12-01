@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -169,6 +170,36 @@ fun liveSummary(ws: WorkspaceSnapshot): String? {
         if (awaiting > 0) "$awaiting need${if (awaiting == 1) "s" else ""} you" else null,
     )
     return parts.joinToString(" · ").ifEmpty { null }
+}
+
+/**
+ * The devices as an avatar stack (iOS's): each glyph in a round tile, the
+ * first in front, the rest behind it shifted over and fainter, a ring of
+ * [pill] (the pill's color) cut around each; three at most.
+ */
+@Composable
+private fun DeviceStack(platforms: List<String>, pill: androidx.compose.ui.graphics.Color) {
+    val shown = platforms.take(3)
+    val fades = listOf(1f, 0.6f, 0.35f)
+    val fg = androidx.compose.material3.LocalContentColor.current
+    Box(Modifier.size(width = (20 + 12 * (shown.size - 1)).dp, height = 20.dp)) {
+        // Back to front: each later tile further right, under the ones before it.
+        for (i in shown.indices.reversed()) {
+            Box(
+                Modifier
+                    .offset(x = (12 * i).dp)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(pill)
+                    .padding(1.5.dp)
+                    .clip(CircleShape)
+                    .background(fg.copy(alpha = 0.22f * fades[i])),
+                contentAlignment = Alignment.Center,
+            ) {
+                ZIcon(deviceGlyph(shown[i]), null, Modifier.size(11.dp), tint = fg.copy(alpha = fades[i]))
+            }
+        }
+    }
 }
 
 /** A device's kind, as the desktop draws it. */
@@ -354,7 +385,7 @@ fun SessionsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    on.take(3).forEach { ZIcon(deviceGlyph(it.platform), null, Modifier.size(18.dp)) }
+                                    DeviceStack(on.map { it.platform }, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
                                     Spacer(Modifier.width(2.dp))
                                     Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     ZIcon(ZIcons.ChevronDown, null, Modifier.size(16.dp))
@@ -673,7 +704,7 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions) {
                 containerColor = if (row.id == actions.selected) MaterialTheme.colorScheme.secondaryContainer else cardColor(),
             ),
             leadingContent = { HarnessTile(row) },
-            supportingContent = { Subline(row) },
+            supportingContent = { Subline(row, actions.model.host?.id) },
             trailingContent = {
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatusLabel(row)
@@ -742,7 +773,7 @@ fun HarnessTile(row: SessionRow) {
 
 /** Project monogram + name, then the branch — the desktop sidebar subline. */
 @Composable
-private fun Subline(row: SessionRow) {
+private fun Subline(row: SessionRow, drivenHost: String?) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(verticalAlignment = Alignment.CenterVertically) {
         val project = row.project
@@ -758,6 +789,13 @@ private fun Subline(row: SessionRow) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
+        // A project's chat on a machine other than the one this phone drives
+        // (a project-less one already names its device).
+        if (project != null && drivenHost != null && row.deviceId != drivenHost) {
+            row.deviceName?.let {
+                Text(" @ $it", style = MaterialTheme.typography.bodyMedium, color = muted.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
         row.branch?.takeIf { it.isNotEmpty() }?.let { branch ->
             Spacer(Modifier.width(10.dp))
             ZIcon(ZIcons.Branch, null, Modifier.size(14.dp), tint = muted.copy(alpha = 0.7f))
