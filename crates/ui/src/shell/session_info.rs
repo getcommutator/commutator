@@ -558,6 +558,14 @@ impl Shell {
         let frosted =
             |card| crate::frost::frosted(popover::CARD_RADIUS, crate::frost::MENU_BLUR, card);
 
+        let height = self.session_info_height.clone();
+        let measure = gpui::canvas(
+            move |bounds, _, _| height.set(f32::from(bounds.size.height)),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+
         // Docked, the card slides in from the right beside the column;
         // floating, it drops in from just above. Either way it is placed from
         // the column's right edge, so it rides that edge while panes animate.
@@ -589,10 +597,21 @@ impl Shell {
                         cx.listener(|this, _, _, cx| this.close_session_info_overlay(cx)),
                     )
                 })
+                .child(measure)
                 .child(frosted(card.into_any_element()))
                 .child(frosted(lanes))
                 .into_any_element(),
         )
+    }
+
+    /// How far the chat's find bar, which sits where the card does, drops to
+    /// clear the card: with the card's own reveal, so the two move together.
+    pub(super) fn session_find_drop(&self, reveal: f32) -> f32 {
+        if reveal <= 0.001 {
+            return 0.0;
+        }
+        let ease = crate::motion::RESIZE.progress(reveal.clamp(0.0, 1.0));
+        (self.session_info_height.get() + SESSION_CARDS_GAP) * ease
     }
 
     /// The Actions section: a row per project action (click runs it; the

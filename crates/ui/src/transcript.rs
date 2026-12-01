@@ -3564,6 +3564,8 @@ pub struct Transcript {
     selection_scroll_task: Option<Task<()>>,
     /// The Cmd+F bar, when it is open.
     find: Option<FindBar>,
+    /// How far the find bar drops to clear the shell's session card.
+    find_drop: f32,
     /// MessageRail width gate (set by the shell from the container width).
     rail_enabled: bool,
     /// Height of the shell's composer/status/terminal stack overlaying the
@@ -3906,6 +3908,7 @@ impl Transcript {
             selection_drag_position: None,
             selection_scroll_task: None,
             find: None,
+            find_drop: 0.0,
             rail_enabled,
             bottom_clearance: 0.0,
             rail_hover: None,
@@ -11385,6 +11388,17 @@ impl Transcript {
         cx.notify();
     }
 
+    /// The shell's session card, per frame of its reveal: the find bar sits
+    /// where the card does and drops below it while it shows.
+    pub fn set_find_drop(&mut self, drop: f32, cx: &mut Context<Self>) {
+        if (self.find_drop - drop).abs() > 0.01 {
+            self.find_drop = drop;
+            if self.find.is_some() {
+                cx.notify();
+            }
+        }
+    }
+
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(find) = self.find.take() {
             render::set_find(cx.entity_id().as_u64(), None);
@@ -11496,9 +11510,18 @@ impl Transcript {
             div()
                 .id("transcript-find")
                 .absolute()
-                .top(px(Theme::TITLEBAR_HEIGHT + 8.0))
-                .right(px(20.0 + self.right_reserve))
-                .w(px(340.0))
+                // Where the shell's session card sits, and as wide (272px,
+                // 12px in), below it while it shows. A subagent tab's
+                // transcript starts below the pane's tabs; the main and side
+                // chats scroll under the titlebar.
+                .top(px(self.find_drop
+                    + if self.doc_override.is_some() {
+                        12.0
+                    } else {
+                        Theme::TITLEBAR_HEIGHT + 12.0
+                    }))
+                .right(px(12.0))
+                .w(px(272.0))
                 .flex()
                 .items_center()
                 .gap(px(8.0))

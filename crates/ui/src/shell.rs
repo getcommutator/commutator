@@ -2252,6 +2252,9 @@ pub struct Shell {
     session_lanes: session_lanes::LaneState,
     /// The working-tree diffs behind the card's branch-row totals.
     session_diffs: session_info::SessionDiffs,
+    /// The session card stack's height as last laid out: the chat's find
+    /// bar drops below it.
+    session_info_height: std::rc::Rc<std::cell::Cell<f32>>,
     files_content_tween: Option<WidthTween>,
     /// The last tracked frame: its chat, the window fit, and for each of
     /// `[sidebar, surface host, Files]` the width painted and the width its
@@ -2687,6 +2690,7 @@ impl Shell {
             session_info_last_reserve: 0.0,
             session_lanes: session_lanes::LaneState::default(),
             session_diffs: session_info::SessionDiffs::default(),
+            session_info_height: Default::default(),
             files_content_tween: None,
             painted_columns: None,
             fit_exits: [None; 3],
@@ -11093,8 +11097,11 @@ impl Shell {
         // over a column too tight for that, it floats once opened.
         let (session_docked, session_reveal, session_reserve) =
             self.session_info_frame(has_selection, cx);
-        self.transcript
-            .update(cx, |transcript, cx| transcript.set_right_reserve(session_reserve, cx));
+        let find_drop = self.session_find_drop(session_reveal);
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.set_right_reserve(session_reserve, cx);
+            transcript.set_find_drop(find_drop, cx);
+        });
         // Panel open/close glides the composer width; a window resize or a
         // seam drag is direct manipulation, so the width tracks the pointer.
         let direct_width =
@@ -11867,7 +11874,20 @@ impl Shell {
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.capture_navigation_focus(true, false, window, cx);
             }))
-            .on_key_down(|event, _, cx| navigation_focus::copy_transcript_selection(event, cx))
+            // Cmd+F in a side chat or subagent tab finds in its transcript;
+            // the pane's other surfaces keep the key.
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let ks = &event.keystroke;
+                if ks.key == "f"
+                    && crate::terminal::view::app_shortcut(&ks.modifiers)
+                    && let Some(transcript) = this.right_transcript(cx)
+                {
+                    transcript.update(cx, |transcript, cx| transcript.open_find(window, cx));
+                    cx.stop_propagation();
+                    return;
+                }
+                navigation_focus::copy_transcript_selection(event, cx)
+            }))
             .size_full()
             .flex()
             .flex_col()

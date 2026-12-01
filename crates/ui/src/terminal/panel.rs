@@ -1687,13 +1687,10 @@ impl TerminalPanel {
     fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.is_none() {
             let input = cx.new(|cx| ComposerInput::new("Find", cx).with_single_line());
-            let events = cx.subscribe(&input, |this, _, event, cx| match event {
-                ComposerInputEvent::Edited => this.refresh_search(cx),
-                // Enter steps deeper into history; Shift+Enter back toward
-                // the live end, as Shepherd's bar does.
-                ComposerInputEvent::Submitted => this.step_search(true, cx),
-                ComposerInputEvent::ModifiedSubmitted => this.step_search(false, cx),
-                _ => {}
+            let events = cx.subscribe(&input, |this, _, event, cx| {
+                if matches!(event, ComposerInputEvent::Edited) {
+                    this.refresh_search(cx);
+                }
             });
             self.search = Some(SearchBar { input, _events: events });
         }
@@ -1772,11 +1769,15 @@ impl TerminalPanel {
             // cell selection under the bar.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
-            // Captured before the input: Escape closes, Cmd+G steps.
+            // Captured before the input: Escape closes; Enter steps deeper
+            // into history, Shift+Enter back toward the live end, as
+            // Shepherd's bar does (the input would take Shift+Enter as a
+            // newline, a space single-line); Cmd+G steps too.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let ks = &event.keystroke;
                 match ks.key.as_str() {
                     "escape" => this.close_search(window, cx),
+                    "enter" => this.step_search(!ks.modifiers.shift, cx),
                     "g" if app_shortcut(&ks.modifiers) => {
                         this.step_search(!search_back(&ks.modifiers), cx)
                     }

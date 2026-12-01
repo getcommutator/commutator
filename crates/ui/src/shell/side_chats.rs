@@ -305,6 +305,16 @@ impl Shell {
         }
     }
 
+    /// The transcript the right pane shows, when its surface is a side chat
+    /// or a subagent tab (Cmd+F finds in it).
+    pub(super) fn right_transcript(&self, cx: &App) -> Option<Entity<Transcript>> {
+        match self.resolved_right_active(cx) {
+            RightSurface::SideChat(id) => self.side_chats.get(&id).map(|tab| tab.transcript.clone()),
+            RightSurface::Subagent(id) => self.subagent_tabs.get(&id).map(|tab| tab.transcript.clone()),
+            _ => None,
+        }
+    }
+
     pub(super) fn render_side_chat(&mut self, id: u64, cx: &mut Context<Self>) -> AnyElement {
         let Some(tab) = self
             .side_chats
