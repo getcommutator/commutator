@@ -292,6 +292,8 @@ icon_assets![
     (ANTIGRAVITY_MARK, "antigravity-mark"),
     // Muse Code's mark (Meta's infinity), tinted its brand blue at call sites.
     (MUSE_MARK, "muse-mark"),
+    // ZCode's mark (Z.ai's "Z"), traced from its app icon, monochrome.
+    (ZCODE_MARK, "zcode-mark"),
     // Settings → MCP's service marks: Simple Icons, CC0-1.0 (trademarks of
     // their owners); tinted at the call site.
     (MCP_LINEAR, "mcp/linear"),

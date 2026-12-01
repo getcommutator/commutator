@@ -56,7 +56,7 @@
 //!
 //! Failure surfacing (the #169 class): a dying provider is VISIBLE here —
 //! `session.status{type:"retry", attempt, message}` streams per attempt.
-//! Attempt ≥ [`RETRY_ABORT_ATTEMPT`] aborts after three total provider attempts
+//! Attempt ≥ [`RETRY_ABORT_ATTEMPT`] aborts after five total provider attempts
 //! instead of retrying forever.
 //! A prompt that produces NO session-scoped event within
 //! [`default_stall_bound`] (`COMMUTATOR_OPENCODE_STALL_MS`, 0 disables) of the
@@ -168,8 +168,8 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Budget for aborting a stopped turn's subagent sessions.
 const CHILD_ABORT_BUDGET: Duration = Duration::from_secs(15);
 
-/// Stop after two retries following the original provider request.
-const RETRY_ABORT_ATTEMPT: u64 = 3;
+/// Stop after four retries following the original provider request.
+const RETRY_ABORT_ATTEMPT: u64 = 5;
 
 /// Default bound on prompt-send → first session-scoped bus event.
 const DEFAULT_STALL_BOUND: Duration = Duration::from_secs(60);

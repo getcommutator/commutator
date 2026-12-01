@@ -15,15 +15,14 @@
 //! - MODELS come from a throwaway session: `session/create` with deferred
 //!   persistence in an empty temporary directory, its `settings.model`, then
 //!   `session/close` — nothing is left in ZCode's history. They are the
-//!   personal providers' (an API key added in ZCode): the app-server never
-//!   loads account plans itself, it expects its host to push them
-//!   (`provider/updateAccountConfig`) and sign each request
-//!   (`interaction/requestProviderRuntimeHeaders`), as the desktop app does
-//!   from its own account service — Commutator doesn't.
+//!   personal providers' (an API key added in ZCode) and, when ZCode itself
+//!   is signed in on this device, the plan models the account push serves
+//!   (see [`account`]).
 //! - ACCESS. Supervised runs in ZCode's `build` mode (it asks before risky
 //!   or side-effecting tools), auto-accept edits in `edit`, full access in
 //!   `yolo`, plan in `plan`. What it asks reaches the person as a yes/no;
 //!   ZCode's "always allow" options are not offered.
+mod account;
 mod protocol;
 mod session;
 
@@ -35,6 +34,7 @@ use futures::{StreamExt, stream::BoxStream};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+pub use account::Login;
 use commutator_proto::{
     AccessMode, AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode, ToolCall,
     UserInputQuestion,
@@ -45,6 +45,13 @@ use crate::{Harness, HarnessError, RunControls};
 
 const INSTALL_HINT: &str = "ZCode CLI: install the ZCode desktop app (zcode.z.ai) or the CLI, \
                             or set ZCODE_EXECUTABLE";
+
+/// The account ZCode itself signed in with (its own store, one login per
+/// device), for the engine's account list. `None` when signed out or when
+/// the keychain keeps the credential key from Commutator.
+pub fn detect_login() -> Option<Login> {
+    account::discover("").map(|account| account.login())
+}
 
 pub struct ZcodeHarness {
     executable: Option<PathBuf>,
@@ -119,10 +126,30 @@ impl ZcodeHarness {
             std::env::temp_dir().join(format!("commutator-zcode-models-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir)?;
         let cwd = dir.to_string_lossy().into_owned();
-        let env = crate::catalog_env::get(HarnessId::Zcode);
+        let version = cli_version_string(&exe);
+        let account = tokio::task::spawn_blocking(move || account::discover(&version))
+            .await
+            .unwrap_or(None);
+        let mut env = crate::catalog_env::get(HarnessId::Zcode);
+        if let Some(account) = &account {
+            for (name, value) in account.env(&crate::executable::home_or_current_dir()) {
+                env.insert(name, value);
+            }
+        }
         let mut host = Host::spawn(&exe, &dir, &env)?;
         let grace = self.kill_grace;
         let result = tokio::time::timeout(Duration::from_secs(25), async {
+            if let Some(account) = &account {
+                let _ = host
+                    .call(protocol::UPDATE_ACCOUNT_CONFIG, account.push_params())
+                    .await;
+                let _ = host
+                    .call(
+                        protocol::REFRESH_REGISTRY,
+                        serde_json::json!({ "reason": "session_create" }),
+                    )
+                    .await;
+            }
             let create = protocol::create_params(&protocol::Create {
                 cwd: &cwd,
                 mcp: vec![],
@@ -150,23 +177,34 @@ impl ZcodeHarness {
         let models = catalog(&result?);
         if models.is_empty() {
             return Err(HarnessError::Protocol(
-                "ZCode offers no models to Commutator. A Z.ai or BigModel plan signed in with \
-                 `zcode login` is not available through ZCode's app-server (only its own app \
-                 and CLI reach it); add a provider with your own API key in ZCode instead."
+                "ZCode offers no models to Commutator. Sign in with `zcode login` (the CLI or \
+                 the ZCode app), or add a provider with your own API key in ZCode."
                     .into(),
             ));
         }
         Ok(models)
     }
 
-    fn start(
+    async fn start(
         &self,
         request: RunRequest,
         controls: RunControls,
         read_only: bool,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let exe = self.checked_executable()?;
-        let host = Host::spawn(&exe, Path::new(&request.cwd), &request.env)?;
+        // The account first (its env points the child at the built-in config
+        // the push's revision names), then the child, then the session.
+        let version = cli_version_string(&exe);
+        let account = tokio::task::spawn_blocking(move || account::discover(&version))
+            .await
+            .unwrap_or(None);
+        let mut env = request.env.clone();
+        if let Some(account) = &account {
+            for (name, value) in account.env(&crate::executable::home_or_current_dir()) {
+                env.insert(name, value);
+            }
+        }
+        let host = Host::spawn(&exe, Path::new(&request.cwd), &env)?;
         let (tx, rx) = mpsc::channel(256);
         let kill_grace = self.kill_grace;
         let interrupt_grace = self.interrupt_grace;
@@ -178,7 +216,14 @@ impl ZcodeHarness {
                 tail,
                 ..
             } = host;
-            let mut runner = session::Runner::new(client.clone(), incoming, tx, request, read_only);
+            let mut runner = session::Runner::new(
+                client.clone(),
+                incoming,
+                tx,
+                request,
+                read_only,
+                account.map(std::sync::Arc::new),
+            );
             let RunControls {
                 execution_lease: _lease,
                 request_input,
@@ -302,14 +347,14 @@ impl Harness for ZcodeHarness {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        self.start(request, controls, true)
+        self.start(request, controls, true).await
     }
     async fn run(
         &self,
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        self.start(request, controls, false)
+        self.start(request, controls, false).await
     }
 }
 
@@ -454,14 +499,15 @@ pub(super) fn cap(text: &str) -> String {
 }
 
 /// A ZCode failure (a turn's, a sign-in's) in words a person can act on:
-/// the missing login, or a keychain ZCode cannot reach — the CLI's
+/// the missing login, a keychain ZCode cannot reach — the CLI's
 /// "System credential storage is unavailable", which a standalone build
-/// missing its `@napi-rs/keyring` binding also prints.
+/// missing its `@napi-rs/keyring` binding also prints — or an account
+/// problem the request auth ran into (the `project_token_*` codes).
 pub fn explain_failure(message: &str) -> String {
     if message.contains("System credential storage is unavailable") {
         return "ZCode has no access to the system keychain, where it keeps its login. Unlock \
-                the keychain and retry; if it keeps failing, reinstall ZCode (a build without \
-                its keyring module cannot store a login)."
+                 the keychain and retry; if it keeps failing, reinstall ZCode (a build without \
+                 its keyring module cannot store a login)."
             .into();
     }
     if message.contains("Select a model") {
@@ -469,6 +515,33 @@ pub fn explain_failure(message: &str) -> String {
             "{message}: ZCode has no model to run. Sign in with `zcode login` (or add a provider \
              in ZCode), then pick a model."
         );
+    }
+    if message.contains("Insufficient balance") {
+        return "Z.ai has no quota for this account: buy a GLM Coding Plan or add balance on \
+                z.ai, then retry."
+            .into();
+    }
+    if message.contains("project_token_login_failed") {
+        return "Z.ai rejected the login ZCode stored. Sign in again (`zcode login`) and retry."
+            .into();
+    }
+    if message.contains("project_token_login_required") {
+        return "ZCode is signed out on this device. Sign in with `zcode login` and retry.".into();
+    }
+    if message.contains("project_token_timeout") || message.contains("project_token_network_error")
+    {
+        return "Z.ai was too slow to issue the request's credentials. Retry in a moment.".into();
+    }
+    if message.contains("project_token_scope_invalidated") {
+        return "The Z.ai account changed under the running turn. Retry the message.".into();
+    }
+    if message.contains("project_token_disabled") {
+        return "Z.ai disabled this account's API key. Check the key on z.ai and retry.".into();
+    }
+    if message.contains("project_token_project_unavailable") {
+        return "Z.ai has no project for this account. Open z.ai once so the default project is \
+                created, then retry."
+            .into();
     }
     message.to_owned()
 }
@@ -542,6 +615,14 @@ pub(super) fn tool_call(name: &str, input: &Value) -> ToolCall {
             },
         },
     }
+}
+
+/// The CLI's version as a string, reported when a project token is issued;
+/// `0.0.0-dev` when the probe cannot read it.
+fn cli_version_string(exe: &Path) -> String {
+    cli_version(exe)
+        .map(|(a, b, c)| format!("{a}.{b}.{c}"))
+        .unwrap_or_else(|| "0.0.0-dev".into())
 }
 
 /// `zcode version` (the CLI's own version; cached per executable identity

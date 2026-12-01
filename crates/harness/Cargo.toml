@@ -40,6 +40,7 @@ thiserror.workspace = true
 tracing.workspace = true
 sha2.workspace = true
 semver = "1"
+aes-gcm = "0.10"
 chrono.workspace = true
 filetime = "0.2"
 zip.workspace = true

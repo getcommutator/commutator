@@ -1,11 +1,28 @@
 # ZCode (Z.ai) as a Commutator harness: research notes
 
-Status, 2026-11-27: paused. A working driver over `zcode app-server --stdio`
+Status, 2026-12-01: the account push is implemented. Commutator now acts as
+the app-server's host the way the desktop app does
+(`crates/harness/src/zcode/account.rs`): the signed-in plan is pushed into
+the child's provider registry before every session
+(`provider/updateAccountConfig` + `provider/refreshRegistry`) and
+`interaction/requestProviderRuntimeHeaders` is answered with a project token
+exchanged from the OAuth login (business login → customer info → api_keys →
+access_tokens, `packages/shared/src/project-access-token-client.ts`). Live
+verified end-to-end: model discovery lists the plan models
+(`account:zai-individual-coding-plan/GLM-5.4|GLM-5.3|GLM-5.3-Flash`), and a
+run turn reaches `https://api.z.ai/api/anthropic` signed with the exchanged
+token — the answer without a paid plan is `429 [1113] Insufficient balance`
+(the Start Plan covers only the official app; its quota is neither spent
+nor suspended through other clients — a suspension would read `405/3012`).
+The engine lists ZCode's login as an account row (`detect_login`:
+family, Z.ai account id, `user_info` email/name); nothing is ever written to
+ZCode's store. What a paid plan buys, then, is simply the quota.
+
+Earlier state, 2026-11-27: paused. A working driver over `zcode app-server --stdio`
 was built and verified live on branch `zcode-harness` (last commit
 `0087b8b`, "Match the ZCode driver to its live wire, replay recorded turns";
-three commits before it: `9ce22e0`, `40a694c`, `d8f1344`). The branch may be
-gone; the commits are what to look for. Z.ai coding-plan accounts do not work
-through it (see "Accounts"); personal providers do.
+three commits before it: `9ce22e0`, `40a694c`, `d8f1344`), since merged to
+main (`8724fed`).
 
 Sources read: ZCode repo `zai-org/ZCode` at `a4b44451` (2026-11-23, CLI 0.18.0)
 and the desktop app 3.14.0 (CLI 0.16.9), download
@@ -68,7 +85,7 @@ Everything below about ZCode's internals is its internal format, checked on
 - Modes: `plan`, `build` (asks before risky/side-effecting tools), `edit`,
   `yolo`, `guarded`, `auto` (unimplemented).
 
-## Accounts (why Z.ai plans don't work over app-server)
+## Accounts (now: pushed by Commutator as the host)
 
 - The app-server builds its provider registry without the standalone account
   layer (`zcode-protocol-entrypoint.ts` → `startProcessProviderRegistryRuntime`
@@ -77,13 +94,18 @@ Everything below about ZCode's internals is its internal format, checked on
 - Over app-server the host must push the plan (`provider/updateAccountConfig`,
   then `provider/refreshRegistry`) and answer
   `interaction/requestProviderRuntimeHeaders`, as the desktop's
-  `services/src/zcode-agent/zcodeAgentService.ts` does. Without it: "Provider
-  Registry 中不存在 Model: account:zai-individual-coding-plan/GLM-5.3".
-- Personal providers (`~/.zcode/v2/provider_config.json` `providerRules`,
-  `group:"standard-personal"`, `access:{type:"api-key", apiKey}`,
-  `api:{type:"openai-chat-completions", baseUrl}`, `personalModelIds`) need no
-  host and work. `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` points the CLI at
-  another file (used for tests).
+  `services/src/zcode-agent/zcodeAgentService.ts` does. **Commutator now does
+  both** (`account.rs`): the push covers every `zhipu-account` provider the
+  builtin declares (fail-closed `entitled: false`) with the signed-in
+  family's `individual-coding-plan` provider entitled and
+  `states {availability: "available", entitled: true, current: true}`;
+  the headers answer carries `{apiKey, apiKeyId, accountScope}` from the
+  exchanged project token (or the manual key, for a key sign-in).
+- Entitlement rule (the standalone layer's): a provider is entitled when its
+  `account-provider:<id>:identity` credential and the auth credential
+  (`oauth:<family>:access_token`, or the manual key) are present. Which plan
+  the account actually has is decided server-side at request time (`[1113]`
+  without quota).
 
 ### If the account layer is ever reimplemented ("option C")
 
@@ -128,3 +150,35 @@ Everything below about ZCode's internals is its internal format, checked on
 - Driver verified live (personal vLLM provider, 0.18.0 and 0.16.9): catalog,
   supervised Bash turn with a permission, resume in a new process, stop mid
   command. Not verified: a prompt sent mid-turn, the Commutator app UI.
+- 2026-12-01: the account push verified live against the real CLI 0.18.0,
+  quota-free (catalog only): `provider/updateAccountConfig` answered with
+  the echoed revision and `provider/refreshRegistry` with `refreshed: true`;
+  `session/create` then lists the three plan models. The Start Plan claimed
+  in the desktop app (2026-12-01, five days, 3M GLM-5.4 + 5M GLM-5.3-Flash
+  tokens/day) was deliberately NOT routed through Commutator: Z.ai suspends
+  a Start Plan used from other tools (`405/3012`), so the first full turn
+  waits for a paid plan.
+
+## Credential mechanics Commutator relies on
+
+- `~/.zcode/v2/credentials.json`: `{key: "enc:v2:os:<sha256(key)[..24] hex>:<iv>.<tag>.<ct>"}`,
+  base64url parts, AES-256-GCM, IV 12, tag 16
+  (`packages/shared/src/credential-security/systemCredentialCipher.ts`).
+- Key: Keychain generic password, service `ZCode Credential Encryption`,
+  account = hex sha256 of the absolute credentials.json path, value =
+  base64url of 32 bytes. Reading it from another process (Commutator's
+  engine, via `/usr/bin/security find-generic-password -w`) prompts once —
+  Always Allow covers the tool. `ZCODE_CREDENTIAL_SECRET(_FILE)` bypasses the
+  keychain entirely (sha256 of the secret is the key).
+- The builtin revision the push must name:
+  `zcode-builtin:<release.revision>:<sha256(active file path)>`; the active
+  file is the CLI's CDN cache
+  `~/.zcode/v2/runtime/provider/<platform>/<appVersion>/endpoint-<sha256("https://zcode.z.ai")[:32]>/zcode-builtin.json`.
+  Commutator picks the newest one and points the child at exactly it with
+  `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` (which requires the companion
+  `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE`), so the child's revision and ours
+  always match.
+- The desktop app re-writing credentials (its own sign-in) breaks the
+  standalone CLI's token exchange (`project_token_login_failed` in
+  `zcode -p`): the CLI then needs its own `zcode login` again. Commutator's
+  read is unaffected — it decrypts whatever is there.

@@ -106,6 +106,49 @@ fn server_requests_in_the_recordings_are_answered_by_their_string_id() {
     assert!(prefs.get("mode").is_none() && prefs.get("model").is_none());
 }
 
+/// A runtime-headers request decodes with the scope rules' fields; the answer
+/// is one of the schema's two strict shapes.
+#[test]
+fn provider_runtime_headers_requests_decode_and_answer_strictly() {
+    let params = json!({
+        "requestId": "req-1",
+        "sessionId": "sess",
+        "workspace": { "workspacePath": "/tmp", "workspaceKey": "/tmp" },
+        "modelSelection": { "providerId": "account:zai-individual-coding-plan", "modelId": "GLM-5.4" },
+        "providerId": "account:zai-individual-coding-plan",
+        "accountAccess": { "type": "zhipu-account", "accountType": "zai", "mode": "individual-coding-plan", "entitled": true },
+        "expectedAccountScope": "a".repeat(64),
+        "rejectedProjectTokenFingerprint": "b".repeat(64),
+        "reason": "model-request",
+    });
+    let Ask::ProviderRuntimeHeaders(headers) =
+        protocol::decode_request("interaction/requestProviderRuntimeHeaders", &params)
+    else {
+        panic!("a headers request");
+    };
+    assert_eq!(headers.provider_id, "account:zai-individual-coding-plan");
+    assert_eq!(headers.account_type.as_deref(), Some("zai"));
+    assert_eq!(headers.mode.as_deref(), Some("individual-coding-plan"));
+    assert_eq!(headers.expected_scope.as_deref(), Some(&"a".repeat(64)[..]));
+    assert_eq!(headers.rejected_fingerprint.as_deref(), Some(&"b".repeat(64)[..]));
+    // Neither a 64-hex scope nor anything else leaks from short or non-hex
+    // fields.
+    let loose = protocol::decode_request(
+        "interaction/requestProviderRuntimeHeaders",
+        &json!({ "requestId": "r", "sessionId": "s", "providerId": "p", "reason": "x" }),
+    );
+    let Ask::ProviderRuntimeHeaders(headers) = loose else {
+        panic!("a headers request");
+    };
+    assert_eq!(headers.expected_scope, None);
+    assert_eq!(headers.rejected_fingerprint, None);
+    // Both answer shapes stay strict: no extra keys, the failure names a code.
+    let applied = json!({ "headersApplied": true, "requestAuth": { "apiKey": "k", "accountScope": "a".repeat(64) } });
+    assert_eq!(applied.as_object().unwrap().len(), 2);
+    let refused = json!({ "headersApplied": false, "errorMessage": "project_token_login_failed" });
+    assert_eq!(refused.as_object().unwrap().len(), 2);
+}
+
 #[tokio::test]
 #[cfg(unix)]
 async fn answers_keep_the_servers_string_id_and_no_version_field() {

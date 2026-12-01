@@ -124,6 +124,19 @@ async fn models_come_from_a_throwaway_session() {
     assert!(!models.is_empty());
 }
 
+/// The login ZCode's own store holds, as the engine's account list reads it
+/// (who signed in, no secrets).
+#[tokio::test]
+async fn the_login_zcode_itself_holds_is_detected() {
+    if !live() {
+        return;
+    }
+    let login = commutator_harness::zcode::detect_login().expect("a signed-in ZCode");
+    eprintln!("LOGIN {login:?}");
+    assert!(!login.identity.is_empty());
+    assert!(!login.family.is_empty());
+}
+
 #[tokio::test]
 async fn a_supervised_tool_turn_asks_then_resumes_with_context() {
     if !live() {

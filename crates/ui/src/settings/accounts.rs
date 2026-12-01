@@ -1781,7 +1781,7 @@ impl Render for AccountsPage {
             HarnessId::Opencode => (crate::icons::OPENCODE_MARK, None),
             HarnessId::Antigravity => (crate::icons::ANTIGRAVITY_MARK, None),
             HarnessId::Muse => (crate::icons::MUSE_MARK, Some(crate::icons::muse_brand())),
-            HarnessId::Zcode => (crate::icons::TERMINAL, None),
+            HarnessId::Zcode => (crate::icons::ZCODE_MARK, None),
             _ => (
                 crate::icons::CLAUDE_MARK,
                 Some(crate::icons::claude_brand()),

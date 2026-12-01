@@ -761,7 +761,10 @@ impl Shell {
                 )
                 .into_any_element()
             } else {
-                crate::surface_chrome::tab_chip_icon(icons::PULL_REQUEST, is_active, &theme)
+                icon(icons::PULL_REQUEST)
+                    .size(px(crate::surface_chrome::TAB_CHIP_ICON))
+                    .text_color(theme.danger)
+                    .into_any_element()
             };
             let tooltip = label.clone();
             let ghost_title: SharedString = title.clone().into();

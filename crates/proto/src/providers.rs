@@ -53,9 +53,14 @@ pub fn keeps_one_login(_harness: HarnessId) -> bool {
 }
 
 /// Whether commutator switches this agent's logins. Hermes rotates through its
-/// own credential pool (listed, never reordered); fx has none.
+/// own credential pool (listed, never reordered); fx has none. ZCode keeps one
+/// login per device in its own store — signed in is signed in, nothing to add
+/// or switch (`zcode login` again re-logins).
 pub fn switches_accounts(harness: HarnessId) -> bool {
-    !matches!(harness, HarnessId::Hermes | HarnessId::Fx)
+    !matches!(
+        harness,
+        HarnessId::Hermes | HarnessId::Fx | HarnessId::Zcode
+    )
 }
 
 /// A standing note under a provider's Accounts label, for an agent whose

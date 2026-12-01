@@ -1136,6 +1136,15 @@ impl AgentAccounts {
         let mut detected_more: Vec<(HarnessId, Detected)> = Vec::new();
         detected_more.extend(self.detect_grok().map(|d| (HarnessId::Grok, d)));
         detected_more.extend(self.detect_devin().map(|d| (HarnessId::Devin, d)));
+        // ZCode's own store: one login per device, read (and decrypted) by the
+        // harness; the engine never writes it. A keychain the harness cannot
+        // read reads as signed out — the row appears once it can.
+        let zcode = tokio::task::spawn_blocking(commutator_harness::zcode::detect_login)
+            .await
+            .unwrap_or(None);
+        if let Some(login) = zcode {
+            detected_more.push((HarnessId::Zcode, zcode_detected(login)));
+        }
         let antigravity_file = self.detect_antigravity_file().await;
         let antigravity_in_file = antigravity_file.is_some();
         detected_more.extend(antigravity_file.map(|d| (HarnessId::Antigravity, d)));
@@ -1186,6 +1195,7 @@ impl AgentAccounts {
             HarnessId::Pi,
             HarnessId::Antigravity,
             HarnessId::Muse,
+            HarnessId::Zcode,
         ]
         .into_iter()
         .map(|harness| (harness, self.read_slots(harness)))
@@ -1557,6 +1567,7 @@ impl AgentAccounts {
             HarnessId::Grok => self.detect_grok().map(|d| d.account_key),
             HarnessId::Devin => self.detect_devin().map(|d| d.account_key),
             HarnessId::Antigravity => self.detect_antigravity_file().await.map(|d| d.account_key),
+            HarnessId::Zcode => commutator_harness::zcode::detect_login().map(|l| l.identity),
             HarnessId::Opencode | HarnessId::Pi => self
                 .detect_keyed_entry(harness, store_key?)
                 .await
@@ -2821,6 +2832,15 @@ impl AgentAccounts {
             });
         }
         if completion == SpawnedCompletion::ExitSuccess && exited == Some(Some(0)) {
+            // `zcode login` writes its own store and exits 0; the account the
+            // engine lists is that store's, so detect it now (the same read
+            // the accounts scan does) — the row is there when Done returns.
+            if harness == HarnessId::Zcode
+                && let Some(login) = commutator_harness::zcode::detect_login()
+            {
+                let detected = zcode_detected(login);
+                self.snapshot_detected(HarnessId::Zcode, &detected)?;
+            }
             self.cancel_login(login_id);
             return Ok(AgentLoginPoll {
                 code: None,
@@ -4323,6 +4343,34 @@ fn jwt_claims(jwt: &str) -> Option<serde_json::Value> {
         .or_else(|_| BASE64.decode(payload))
         .ok()?;
     serde_json::from_slice(&bytes).ok()
+}
+
+/// ZCode's login as a detected account: keyed by Z.ai's own account id,
+/// shown as `user_info` names it. The login itself stays in ZCode's store —
+/// the slot keeps only the fact of it (an empty credential envelope), never
+/// a secret to write back.
+fn zcode_detected(login: commutator_harness::zcode::Login) -> Detected {
+    let email = login
+        .email
+        .clone()
+        .unwrap_or_else(|| login.identity.clone());
+    Detected {
+        account_key: login.identity,
+        profile: SlotProfile {
+            email,
+            display_name: login.name,
+            organization: None,
+            plan: None,
+            auth_kind: AgentAuthKind::Oauth,
+        },
+        credentials: Some(serde_json::json!({
+            "family": login.family,
+            "login": "zcode",
+        })),
+        claude_config: None,
+        store_key: None,
+        identity_known: true,
+    }
 }
 
 fn slot_id_for(harness: HarnessId, account_key: &str) -> String {

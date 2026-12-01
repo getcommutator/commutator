@@ -37,6 +37,9 @@ pub(super) struct Runner {
     pub input: Option<Arc<Input>>,
     pub turn: TurnControl,
     pub read_only: bool,
+    /// The account pushed into the child's registry; also what its plan-model
+    /// requests are signed from.
+    pub account: Option<Arc<super::account::Account>>,
     session: String,
     assistant: String,
     /// A turn is running (or its `session/send` is in flight).
@@ -57,6 +60,7 @@ impl Runner {
         tx: mpsc::Sender<Result<AgentEvent, HarnessError>>,
         request: RunRequest,
         read_only: bool,
+        account: Option<Arc<super::account::Account>>,
     ) -> Self {
         Self {
             client,
@@ -66,6 +70,7 @@ impl Runner {
             input: None,
             turn: TurnControl::default(),
             read_only,
+            account,
             session: String::new(),
             assistant: uuid::Uuid::new_v4().to_string(),
             active: false,
@@ -159,6 +164,7 @@ impl Runner {
     }
 
     async fn open(&mut self) -> Result<Value, HarnessError> {
+        self.push_account().await?;
         let cwd = self.request.cwd.clone();
         let mcp = self.mcp();
         if let Some(id) = self.request.resume.clone() {
@@ -271,6 +277,41 @@ impl Runner {
                 _ = self.turn.stop_requested() => self.stop(),
             }
         }
+    }
+
+    /// Push the account into the child's provider registry and refresh it, as
+    /// the desktop host does before every session. A push the child refuses
+    /// (an older CLI without the methods) leaves its own fail-closed overlay:
+    /// warned, not fatal — personal providers still work.
+    async fn push_account(&mut self) -> Result<(), HarnessError> {
+        let Some(account) = self.account.clone() else {
+            return Ok(());
+        };
+        let push = async {
+            let ack = self
+                .call(protocol::UPDATE_ACCOUNT_CONFIG, account.push_params())
+                .await?;
+            tracing::debug!(
+                target: "commutator_harness::zcode",
+                status = %ack["status"],
+                providers = %ack["providerCount"],
+                "ZCode account config delivered"
+            );
+            self.call(
+                protocol::REFRESH_REGISTRY,
+                serde_json::json!({ "reason": "session_create" }),
+            )
+            .await
+            .map(drop)
+        };
+        if let Err(error) = push.await {
+            tracing::warn!(
+                target: "commutator_harness::zcode",
+                error = %error,
+                "ZCode did not take the account config; plan models stay unavailable"
+            );
+        }
+        Ok(())
     }
 
     async fn send(&mut self, prompt: &str) -> Result<(), HarnessError> {
@@ -541,6 +582,39 @@ impl Runner {
                         })
                         .collect();
                     client.respond(&id, protocol::questions_answer(&questions, &labels));
+                });
+            }
+            Ask::ProviderRuntimeHeaders(headers) => {
+                let Some(account) = self.account.clone() else {
+                    client.respond(
+                        &id,
+                        serde_json::json!({ "headersApplied": false, "errorMessage":
+                            "project_token_account_required" }),
+                    );
+                    return;
+                };
+                tokio::spawn(async move {
+                    let answer = match account
+                        .request_auth(
+                            &headers.provider_id,
+                            headers.account_type.as_deref(),
+                            headers.mode.as_deref(),
+                            headers.expected_scope.as_deref(),
+                            headers.rejected_fingerprint.as_deref(),
+                        )
+                        .await
+                    {
+                        // The result schema is strict: one of the two shapes.
+                        Ok(auth) => serde_json::json!({
+                            "headersApplied": true,
+                            "requestAuth": auth,
+                        }),
+                        Err(code) => serde_json::json!({
+                            "headersApplied": false,
+                            "errorMessage": code,
+                        }),
+                    };
+                    client.respond(&id, answer);
                 });
             }
             Ask::Other => client.respond_error(&id, -32601, &format!("Method not found: {method}")),

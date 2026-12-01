@@ -27,6 +27,10 @@ pub const READ: &str = "session/read";
 pub const CLOSE: &str = "session/close";
 pub const SET_MODEL: &str = "session/setModel";
 pub const SET_MODE: &str = "session/setMode";
+/// The account push the desktop host makes before every session opens
+/// (`zcodeAgentService.ts` `ensureAccountProviderConfigSynced`).
+pub const UPDATE_ACCOUNT_CONFIG: &str = "provider/updateAccountConfig";
+pub const REFRESH_REGISTRY: &str = "provider/refreshRegistry";
 
 /// The server answers "no such session" with this code (`Session is not
 /// active` / not found) — a resume falls back to a fresh session on it.
@@ -382,10 +386,25 @@ pub enum Ask {
     RuntimePreferences,
     Permission(Permission),
     Questions(Vec<Question>),
-    /// Anything else (provider headers, browser control, automation, …):
+    /// The auth a plan model's request is signed with
+    /// (`interaction/requestProviderRuntimeHeaders`); answered from the
+    /// account, off the event loop.
+    ProviderRuntimeHeaders(ProviderRuntimeHeaders),
+    /// Anything else (browser control, automation, credential cipher, …):
     /// answered "method not found", which the server reads as an older host
     /// and falls back from.
     Other,
+}
+
+/// A runtime-headers request: which account provider the child wants auth
+/// for, and the scope rules of the standalone port.
+#[derive(Debug, Clone)]
+pub struct ProviderRuntimeHeaders {
+    pub provider_id: String,
+    pub account_type: Option<String>,
+    pub mode: Option<String>,
+    pub expected_scope: Option<String>,
+    pub rejected_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -455,6 +474,23 @@ pub fn decode_request(method: &str, params: &Value) -> Ask {
                 });
             }
             Ask::Questions(questions)
+        }
+        "interaction/requestProviderRuntimeHeaders" => {
+            let scope = |key: &str| {
+                params[key]
+                    .as_str()
+                    .filter(|value| value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit()))
+                    .map(str::to_owned)
+            };
+            Ask::ProviderRuntimeHeaders(ProviderRuntimeHeaders {
+                provider_id: params["providerId"].as_str().unwrap_or_default().to_owned(),
+                account_type: params["accountAccess"]["accountType"]
+                    .as_str()
+                    .map(str::to_owned),
+                mode: params["accountAccess"]["mode"].as_str().map(str::to_owned),
+                expected_scope: scope("expectedAccountScope"),
+                rejected_fingerprint: scope("rejectedProjectTokenFingerprint"),
+            })
         }
         _ => Ask::Other,
     }

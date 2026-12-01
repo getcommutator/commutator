@@ -10037,6 +10037,12 @@ fn retry_prompt_before_error(
         .iter()
         .rev()
         .find(|entry| entry.role == MessageRole::User)
+        .filter(|entry| {
+            !entry
+                .parts
+                .iter()
+                .any(|part| matches!(part, MessagePart::Image { .. }))
+        })
         .map(|entry| {
             entry
                 .parts
@@ -10075,8 +10081,12 @@ fn error_chip(
         None => "Error",
     };
     let action = match problem {
-        Some(ProviderProblem::SignedOut) => sign_in.map(|handler| (handler, "Log in")),
-        Some(ProviderProblem::LimitReached) => retry.map(|handler| (handler, "Retry")),
+        Some(ProviderProblem::SignedOut) => sign_in.map(|handler| {
+            (handler, ProviderProblem::SignedOut.action_label())
+        }),
+        Some(ProviderProblem::LimitReached) => retry.map(|handler| {
+            (handler, ProviderProblem::LimitReached.action_label())
+        }),
         None => None,
     };
     let button = action.map(|(on_click, label)| {
@@ -10084,7 +10094,7 @@ fn error_chip(
         // tinted in the card's red rather than a solid fill.
         let danger = theme.danger;
         div()
-            .id("error-sign-in")
+            .id("error-action")
             .flex_none()
             .px(px(10.0))
             .py(px(4.0))

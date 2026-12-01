@@ -498,6 +498,9 @@ pub struct PullRequestsPage {
     /// The list's floating scrollbar.
     list_bar: popover::MenuScrollbarState,
     scroll_repaint: popover::ScrollRepaintThrottle,
+    shift_held: bool,
+    armed_action: Option<String>,
+    acting_action: Option<String>,
     /// The filter whose submenu shows beside the Filters card.
     opened: Option<FilterKey>,
     /// The Author and Labels submenus' search.
@@ -581,6 +584,9 @@ impl PullRequestsPage {
             project_icons: Default::default(),
             list_bar: Default::default(),
             scroll_repaint: Default::default(),
+            shift_held: false,
+            armed_action: None,
+            acting_action: None,
             opened: None,
             sub_search,
             sub_query: String::new(),
@@ -615,6 +621,69 @@ impl PullRequestsPage {
         self.sort_menu = popover::Popup::default();
         self.filter_menu = popover::Popup::default();
         self.opened = None;
+        self.shift_held = false;
+        self.armed_action = None;
+    }
+
+    fn act_on_row(
+        &mut self,
+        url: String,
+        device: String,
+        action: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let key = format!("{url}#{action}");
+        if self.armed_action.as_deref() != Some(key.as_str()) {
+            self.armed_action = Some(key);
+            cx.notify();
+            return;
+        }
+        self.armed_action = None;
+        let state = self.state.read(cx);
+        let Some(engine) = state.engine().cloned() else {
+            crate::toast::error(cx, "Connect to the pull request’s device first.");
+            return;
+        };
+        let target = (state.local_device_id.as_deref() != Some(device.as_str())).then_some(device);
+        let mut params = match action {
+            "merge" => serde_json::json!({"action": "merge", "method": "squash"}),
+            "ready" => serde_json::json!({"action": "ready"}),
+            _ => serde_json::json!({"action": "close"}),
+        };
+        params["url"] = url.into();
+        if let Some(target) = target {
+            params["targetDeviceId"] = target.into();
+        }
+        self.acting_action = Some(key);
+        cx.spawn(async move |page, cx| {
+            let result = engine
+                .client()
+                .call(methods::ACT_ON_CHANGE_REQUEST, params)
+                .await;
+            let _ = page.update(cx, |page, cx| {
+                page.acting_action = None;
+                match result {
+                    Ok(_) => crate::toast::success(
+                        cx,
+                        match action {
+                            "merge" => "Merged pull request",
+                            "ready" => "Marked pull request as ready",
+                            _ => "Closed pull request",
+                        },
+                    ),
+                    Err(commutator_rpc::RpcError::Failed(why)) => crate::toast::error(cx, why),
+                    Err(commutator_rpc::RpcError::UnknownMethod(_)) => crate::toast::error(
+                        cx,
+                        "Update Commutator on the pull request’s device to do this here.",
+                    ),
+                    Err(error) => crate::toast::error(cx, failure_text(&error)),
+                }
+                page.load(Read::Refresh, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn set_picks(&mut self, change: impl FnOnce(&mut PullRequestPicks), cx: &mut Context<Self>) {
@@ -882,6 +951,18 @@ pub(crate) fn thousands(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+/// Compact diff counts the way the Zeron pull-request board does: `1.2k`
+/// below ten thousand, then whole thousands.
+fn short_count(n: u64) -> String {
+    if n >= 10_000 {
+        format!("{}k", n / 1_000)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
 }
 
 /// "5m ago", "3h ago", "2d ago", "1y ago".
@@ -1268,15 +1349,26 @@ impl PullRequestsPage {
             .gap(px(6.0))
             .rounded(px(8.0))
             .border_1()
-            .border_color(if set { theme.accent.opacity(0.5) } else { theme.border })
+            .border_color(if set { theme.accent } else { theme.border })
             .text_size(px(12.5))
             .text_color(theme.text)
             .cursor_pointer()
-            .when(open, |el| el.bg(hover))
-            .hover(move |s| s.bg(hover))
-            .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
+            .when(set, |el| el.bg(theme.accent).text_color(theme.on_accent))
+            .when(open, |el| {
+                if set { el.opacity(0.9) } else { el.bg(hover) }
+            })
+            .hover(move |s| if set { s.opacity(0.9) } else { s.bg(hover) })
+            .child(
+                icon(glyph)
+                    .size(px(14.0))
+                    .text_color(if set { theme.on_accent } else { theme.text_muted }),
+            )
             .child(div().max_w(px(160.0)).truncate().child(value))
-            .child(icon(icons::ALT_ARROW_DOWN).size(px(12.0)).text_color(theme.text_muted))
+            .child(
+                icon(icons::ALT_ARROW_DOWN)
+                    .size(px(12.0))
+                    .text_color(if set { theme.on_accent } else { theme.text_muted }),
+            )
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |page, _, _, _| page.quick_menu.note_trigger_press_matching(|k| *k == key)),
@@ -1805,6 +1897,8 @@ impl PullRequestsPage {
     fn render_row(&self, i: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[i];
         let item = &row.item;
+        // `row` names the element below; the actions still need its device.
+        let row_device = row.device.clone();
         let now = Utc::now();
         let selected = self.selected_url.as_deref() == Some(item.url.as_str());
         let mono = theme.font_mono.clone();
@@ -1909,7 +2003,7 @@ impl PullRequestsPage {
                             .text_color(theme.success)
                             .child(SharedString::from(format!(
                                 "+{}",
-                                thousands(item.additions)
+                                short_count(item.additions)
                             ))),
                     )
                     .child(
@@ -1917,7 +2011,7 @@ impl PullRequestsPage {
                             .text_color(theme.danger)
                             .child(SharedString::from(format!(
                                 "−{}",
-                                thousands(item.deletions)
+                                short_count(item.deletions)
                             ))),
                     ),
             )
@@ -1952,6 +2046,73 @@ impl PullRequestsPage {
             )))
             .child(div().flex_1().min_w_0().child(line1).child(line2))
             .child(side)
+            .when(
+                self.shift_held && item.state == ChangeRequestState::Open,
+                |row| {
+                    let actions: Vec<AnyElement> = (if item.is_draft {
+                        vec![("ready", "Ready"), ("close", "Close")]
+                    } else {
+                        vec![("merge", "Merge"), ("close", "Close")]
+                    })
+                    .into_iter()
+                    .map(|(action, label)| {
+                        let key = format!("{}#{action}", item.url);
+                        let armed = self.armed_action.as_deref() == Some(key.as_str());
+                        let busy = self.acting_action.as_deref() == Some(key.as_str());
+                        let danger = action == "close";
+                        div()
+                            .id(SharedString::from(format!("pr-row-action-{i}-{action}")))
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(if danger {
+                                theme.danger.opacity(0.35)
+                            } else {
+                                theme.border
+                            })
+                            .text_size(px(11.0))
+                            .text_color(if danger { theme.danger } else { theme.text })
+                            .when(busy, |el| el.opacity(0.55))
+                            .when(!busy, |el| el.cursor_pointer())
+                            .hover({
+                                let hover = theme.element_hover;
+                                move |s| s.bg(hover)
+                            })
+                            .child(if busy {
+                                "Working…".to_owned()
+                            } else if armed {
+                                format!("Confirm {label}")
+                            } else if action == "ready" {
+                                "Mark ready".to_owned()
+                            } else {
+                                label.to_owned()
+                            })
+                            .on_click(cx.listener({
+                                let url = item.url.clone();
+                                let device = row_device.clone();
+                                move |page, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if !busy {
+                                        page.act_on_row(url.clone(), device.clone(), action, cx);
+                                    }
+                                }
+                            }))
+                            .into_any_element()
+                    })
+                    .collect();
+                    row.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .children(actions),
+                    )
+                },
+            )
             .into_any_element()
     }
 
@@ -1990,6 +2151,7 @@ impl Render for PullRequestsPage {
         // Drawn means shown: a page made on the route itself never heard
         // `on_visible`.
         self.visible = true;
+        self.shift_held = window.modifiers().shift;
         if self.loaded_at.is_none() && self.task.is_none() {
             self.load(Read::Stored, cx);
         }
@@ -2158,6 +2320,17 @@ impl Render for PullRequestsPage {
             .flex()
             .flex_col()
             .bg(theme.bg)
+            .on_modifiers_changed(cx.listener(
+                |page, event: &gpui::ModifiersChangedEvent, _, cx| {
+                    if page.shift_held != event.modifiers.shift {
+                        page.shift_held = event.modifiers.shift;
+                        if !page.shift_held {
+                            page.armed_action = None;
+                        }
+                        cx.notify();
+                    }
+                },
+            ))
             .child(header)
             .child(div().flex_1().min_h_0().pb(px(16.0)).child(body))
     }
@@ -2263,7 +2436,10 @@ mod tests {
         let picks = PullRequestPicks::default();
         assert!(quick_keys(&picks, 400.0).is_empty());
         assert_eq!(quick_keys(&picks, 620.0), [FilterKey::Project]);
-        assert_eq!(quick_keys(&picks, 2000.0), [FilterKey::State, FilterKey::Project, FilterKey::Author]);
+        assert_eq!(
+            quick_keys(&picks, 2000.0),
+            [FilterKey::State, FilterKey::Project, FilterKey::Author]
+        );
     }
 
     #[test]

@@ -8,7 +8,7 @@ import SwiftUI
 import UIKit
 
 enum BrandMark {
-    case claude, openai, cursor, devin, grok, hermes, pi, opencode, antigravity, muse
+    case claude, openai, cursor, devin, grok, hermes, pi, opencode, antigravity, muse, zcode
 
     var viewBox: CGSize {
         switch self {
@@ -22,6 +22,7 @@ enum BrandMark {
         case .opencode: return CGSize(width: 24, height: 30)
         case .antigravity: return CGSize(width: 24, height: 24)
         case .muse: return CGSize(width: 287.56, height: 191)
+        case .zcode: return CGSize(width: 352.2, height: 300)
         }
     }
 
@@ -29,7 +30,7 @@ enum BrandMark {
     /// asset says so or the mark's holes fill in solid.
     var evenOddFill: Bool {
         switch self {
-        case .hermes, .pi, .opencode, .antigravity: return true
+        case .hermes, .pi, .opencode, .antigravity, .zcode: return true
         default: return false
         }
     }
@@ -60,6 +61,9 @@ enum BrandMark {
         case .muse:
             // muse-mark.svg (Meta's infinity): its three paths in one.
             return "M31.06,125.96c0,10.98 2.41,19.41 5.56,24.51 4.13,6.68 10.29,9.51 16.57,9.51 8.1,0 15.51-2.01 29.79-21.76 11.44-15.83 24.92-38.05 33.99-51.98l15.36-23.6c10.67-16.39 23.02-34.61 37.18-46.96 11.56-10.08 24.03-15.68 36.58-15.68 21.07,0 41.14,12.21 56.5,35.11 16.81,25.08 24.97,56.67 24.97,89.27 0,19.38-3.82,33.62-10.32,44.87-6.28,10.88-18.52,21.75-39.11,21.75l0-31.02c17.63,0 22.03-16.2 22.03-34.74 0-26.42-6.16-55.74-19.73-76.69-9.63-14.86-22.11-23.94-35.84-23.94-14.85,0-26.8,11.2-40.23,31.17-7.14,10.61-14.47,23.54-22.7,38.13l-9.06,16.05c-18.2,32.27-22.81,39.62-31.91,51.75-15.95,21.24-29.57,29.29-47.5,29.29-21.27,0-34.72-9.21-43.05-23.09-6.8-11.31-10.14-26.15-10.14-43.06z M24.49,37.3c14.24-21.95 34.79-37.3 58.36-37.3 13.65,0 27.22,4.04 41.39,15.61 15.5,12.65 32.02,33.48 52.63,67.81l7.39,12.32c17.84,29.72 27.99,45.01 33.93,52.22 7.64,9.26 12.99,12.02 19.94,12.02 17.63,0 22.03-16.2 22.03-34.74l27.4-.86c0,19.38-3.82,33.62-10.32,44.87-6.28,10.88-18.52,21.75-39.11,21.75-12.8,0-24.14-2.78-36.68-14.61-9.64-9.08-20.91-25.21-29.58-39.71l-25.79-43.08c-12.94-21.62-24.81-37.74-31.68-45.04-7.39-7.85-16.89-17.33-32.05-17.33-12.27,0-22.69,8.61-31.41,21.78z M82.35,31.23c-12.27,0-22.69,8.61-31.41,21.78-12.33,18.61-19.88,46.33-19.88,72.95 0,10.98 2.41,19.41 5.56,24.51l-26.48,17.44c-6.8-11.31-10.14-26.15-10.14-43.06 0-30.75 8.44-62.8 24.49-87.55 14.24-21.95 34.79-37.3 58.36-37.3z"
+        case .zcode:
+            // zcode-mark.svg (Z.ai's "Z", traced from ZCode's app icon).
+            return "M9 22 L9 44 L79.8 43.8 L150.6 43.5 L154.3 41 C157.6 38.8 181.9 6 183.6 1.5 C184.1 0.2 174 0 96.6 0 L9 0 L9 22 Z M106.5 148.7 C48.7 230.4 1.1 297.9 0.7 298.7 C0 299.8 11.9 300 70.3 300 L140.6 300 L244.6 152.8 C301.7 71.9 349.3 4.4 350.3 2.8 L352.2 0 L281.8 0 L211.5 0 L106.5 148.7 Z M200 258 C198.1 259 195.3 261.1 193.8 262.7 C190.8 266 168.1 298.1 168 299.2 C168 299.7 207.4 300 255.5 300 L343 300 L343 278 L343 256 L273.3 256 C207.1 256.1 203.3 256.2 200 258 Z"
         }
     }
 
@@ -74,6 +78,7 @@ enum BrandMark {
         case "opencode": return .opencode
         case "antigravity": return .antigravity
         case "muse": return .muse
+        case "zcode": return .zcode
         default: return .claude  // claude-code + mock share the mark, like the desktop
         }
     }

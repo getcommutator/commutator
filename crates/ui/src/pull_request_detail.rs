@@ -1405,6 +1405,11 @@ impl PullRequestDetailPage {
     fn render_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let item = |id: &'static str, glyph: &'static str, label: String| {
             let hover = theme.element_hover;
+            let icon_color = if id == "pr-menu-close" {
+                theme.danger
+            } else {
+                theme.text_muted
+            };
             div()
                 .id(id)
                 .h(px(28.0))
@@ -1421,7 +1426,7 @@ impl PullRequestDetailPage {
                     icon(glyph)
                         .size(px(14.0))
                         .flex_none()
-                        .text_color(theme.text_muted),
+                        .text_color(icon_color),
                 )
                 .child(div().flex_1().min_w_0().truncate().child(label))
         };
@@ -1429,7 +1434,7 @@ impl PullRequestDetailPage {
             .detail
             .as_ref()
             .map_or(self.url.clone(), |d| d.url.clone());
-        let (web, link, inside) = (url.clone(), url.clone(), url.clone());
+        let (web, link) = (url.clone(), url.clone());
         // A self-hosted GitLab needn't name itself in its host; its links do.
         let gitlab = handoff::is_gitlab(&url);
         let (noun, host, sigil) = if gitlab { ("MR", "GitLab", "!") } else { ("PR", "GitHub", "#") };
@@ -1442,7 +1447,10 @@ impl PullRequestDetailPage {
                 item("pr-menu-inside", icons::GLOBE, format!("Open {noun} here")).on_click(
                     cx.listener(move |page, _, window, cx| {
                         page.close_menu(cx);
-                        window.dispatch_action(Box::new(OpenPullRequestInBrowser(inside.clone())), cx);
+                        window.dispatch_action(
+                            Box::new(OpenPullRequest(page.url.clone(), page.target.clone())),
+                            cx,
+                        );
                     }),
                 ),
             )
@@ -2884,7 +2892,9 @@ fn action(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Statefu
         .border_color(gpui::transparent_black())
         .cursor_pointer()
         .when(icon_only, |el| {
-            el.size(px(24.0))
+            el.w(px(24.0))
+                .h(px(24.0))
+                .min_h(px(24.0))
                 .flex_none()
                 .rounded(px(6.0))
                 .occlude()
