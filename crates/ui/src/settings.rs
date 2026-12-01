@@ -995,6 +995,11 @@ pub enum SidebarOrganization {
     /// with their worktrees nested under them, as in Shepherd.
     ByWorktree,
     ByDevice,
+    /// By project and by device both checked under Organize: each project's
+    /// chats split by the device they run on, nested under it.
+    ProjectThenDevice,
+    /// The same with devices outside, their projects nested under them.
+    DeviceThenProject,
     #[default]
     InOneList,
 }

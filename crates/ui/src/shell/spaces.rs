@@ -2679,12 +2679,120 @@ impl SidebarViewRow {
             self,
             Self::ChatsView
                 | Self::ProjectsView
-                | Self::ByProject
-                | Self::ByDevice
                 | Self::InOneList
                 | Self::LastUpdated
                 | Self::Created
         )
+    }
+}
+
+/// By project and By device are checkboxes: checking one beside the other
+/// nests the new one inside; unchecking one leaves the other.
+fn toggle_organization(organization: SidebarOrganization, device: bool) -> SidebarOrganization {
+    use SidebarOrganization::*;
+    match (organization, device) {
+        (ByProject, false) | (ByDevice, true) => InOneList,
+        (ProjectThenDevice | DeviceThenProject, false) => ByDevice,
+        (ProjectThenDevice | DeviceThenProject, true) => ByProject,
+        (ByDevice, false) => DeviceThenProject,
+        (ByProject, true) => ProjectThenDevice,
+        (_, false) => ByProject,
+        (_, true) => ByDevice,
+    }
+}
+
+fn organized_by_device(organization: SidebarOrganization) -> bool {
+    use SidebarOrganization::*;
+    matches!(organization, ByDevice | ProjectThenDevice | DeviceThenProject)
+}
+
+fn organized_by_project(organization: SidebarOrganization) -> bool {
+    use SidebarOrganization::*;
+    matches!(organization, ByProject | ProjectThenDevice | DeviceThenProject)
+}
+
+/// The view-menu row shown in slot `ix`: Organize lists By project above By
+/// device when projects are the outer level.
+fn sidebar_view_row_at(ix: usize, organization: SidebarOrganization) -> usize {
+    match (organization, ix) {
+        (SidebarOrganization::ProjectThenDevice, 2) => 3,
+        (SidebarOrganization::ProjectThenDevice, 3) => 2,
+        _ => ix,
+    }
+}
+
+/// Dragging By project or By device by its handle (`device` says which)
+/// over the other swaps which level is outside.
+#[derive(Clone, Copy)]
+struct OrganizeDrag {
+    device: bool,
+}
+
+impl Render for OrganizeDrag {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+/// In a two-level organization, a chat's inner group and the outer one it
+/// nests under, as (key, label, parent key, parent label). Project-less
+/// chats share one "No project" project.
+fn sidebar_nested_group(
+    state: &AppState,
+    organization: SidebarOrganization,
+    chat: &commutator_proto::Chat,
+) -> Option<(String, String, String, String)> {
+    let (project, project_label) = match sidebar_project_group(state, chat) {
+        (key, _) if key.starts_with("home:") => ("home".to_string(), "No project".to_string()),
+        group => group,
+    };
+    let device = chat.device_id.clone();
+    let device_label = state
+        .device_name(&device)
+        .unwrap_or("Unknown device")
+        .to_string();
+    match organization {
+        SidebarOrganization::ProjectThenDevice => Some((
+            format!("{project}@{device}"),
+            device_label,
+            project,
+            project_label,
+        )),
+        SidebarOrganization::DeviceThenProject => Some((
+            format!("{device}/{project}"),
+            project_label,
+            device,
+            device_label,
+        )),
+        _ => None,
+    }
+}
+
+/// Gives each nested group whose outer group has no chat of its own that
+/// outer group, empty, just before it, so the nesting has a header to
+/// hang from.
+fn insert_parent_groups<T>(
+    groups: &mut Vec<(Option<(String, String)>, Vec<T>)>,
+    parents: &HashMap<String, String>,
+    labels: &HashMap<String, String>,
+) {
+    let mut ix = 0;
+    while ix < groups.len() {
+        let parent = groups[ix]
+            .0
+            .as_ref()
+            .and_then(|(key, _)| parents.get(key))
+            .cloned();
+        if let Some(parent) = parent
+            && let Some(label) = labels.get(&parent)
+            && !groups
+                .iter()
+                .any(|(group, _)| group.as_ref().is_some_and(|(key, _)| *key == parent))
+        {
+            groups.insert(ix, (Some((parent, label.clone())), Vec::new()));
+            ix += 1;
+        }
+        ix += 1;
     }
 }
 
@@ -4682,6 +4790,14 @@ impl Shell {
         }
         self.cancel_sidebar_session_transfer(cx);
         self.cancel_pinned_session_drag(cx);
+        // From the Projects sidebar, a pick sets the grouping outright: its
+        // checks were not showing, so there is nothing to toggle.
+        let was_chats = self.settings.sidebar_view == SidebarView::Chats;
+        let organize = |device: bool, current: SidebarOrganization| match (was_chats, device) {
+            (true, _) => toggle_organization(current, device),
+            (false, true) => SidebarOrganization::ByDevice,
+            (false, false) => SidebarOrganization::ByProject,
+        };
         if matches!(
             row,
             SidebarViewRow::ByProject | SidebarViewRow::ByDevice | SidebarViewRow::InOneList
@@ -4690,7 +4806,8 @@ impl Shell {
         }
         match row {
             SidebarViewRow::ByProject => {
-                self.settings.sidebar_organization = SidebarOrganization::ByProject
+                self.settings.sidebar_organization =
+                    organize(false, self.settings.sidebar_organization)
             }
             SidebarViewRow::ChatsView => self.settings.sidebar_view = SidebarView::Chats,
             SidebarViewRow::ProjectsView => {
@@ -4708,7 +4825,8 @@ impl Shell {
                 self.settings.sidebar_show_project_icon = !self.settings.sidebar_show_project_icon
             }
             SidebarViewRow::ByDevice => {
-                self.settings.sidebar_organization = SidebarOrganization::ByDevice
+                self.settings.sidebar_organization =
+                    organize(true, self.settings.sidebar_organization)
             }
             SidebarViewRow::InOneList => {
                 self.settings.sidebar_organization = SidebarOrganization::InOneList
@@ -4860,8 +4978,10 @@ impl Shell {
                 if let Some(group) = menu.submenu {
                     if key == "enter" {
                         if let Some(choice) = menu.submenu_active {
-                            let row =
-                                SIDEBAR_VIEW_ROWS[SIDEBAR_VIEW_GROUPS[group].1.start + choice];
+                            let row = SIDEBAR_VIEW_ROWS[sidebar_view_row_at(
+                                SIDEBAR_VIEW_GROUPS[group].1.start + choice,
+                                self.settings.sidebar_organization,
+                            )];
                             self.activate_sidebar_view_row(row, cx);
                         }
                     }
@@ -4935,8 +5055,8 @@ impl Shell {
         let selected = [
             chats_view,
             view == SidebarView::Projects,
-            chats_view && organization == SidebarOrganization::ByDevice,
-            chats_view && organization == SidebarOrganization::ByProject,
+            chats_view && organized_by_device(organization),
+            chats_view && organized_by_project(organization),
             chats_view && organization == SidebarOrganization::InOneList,
             sort == SidebarSort::LastUpdated,
             sort == SidebarSort::Created,
@@ -4951,11 +5071,16 @@ impl Shell {
         let values = [
             labels[selected[..2].iter().position(|v| *v).unwrap_or(0)].to_string(),
             // Organize applies to the Chats sidebar only.
-            selected[2..5]
-                .iter()
-                .position(|v| *v)
-                .map_or("—", |ix| labels[2 + ix])
-                .to_string(),
+            match organization {
+                _ if !chats_view => "—",
+                SidebarOrganization::ProjectThenDevice => "Project, device",
+                SidebarOrganization::DeviceThenProject => "Device, project",
+                _ => selected[2..5]
+                    .iter()
+                    .position(|v| *v)
+                    .map_or("—", |ix| labels[2 + ix]),
+            }
+            .to_string(),
             labels[5 + selected[5..7].iter().position(|v| *v).unwrap_or(0)].to_string(),
         ];
         let mut groups: Vec<AnyElement> = Vec::new();
@@ -5056,8 +5181,18 @@ impl Shell {
             );
             if open {
                 let mut choices = Vec::new();
-                for (choice, ix) in range.clone().enumerate() {
+                // Both levels checked: their rows wear a handle, and dragging
+                // one over the other swaps which is outside.
+                let nested = chats_view
+                    && matches!(
+                        organization,
+                        SidebarOrganization::ProjectThenDevice
+                            | SidebarOrganization::DeviceThenProject
+                    );
+                for (choice, slot) in range.clone().enumerate() {
+                    let ix = sidebar_view_row_at(slot, organization);
                     let row = SIDEBAR_VIEW_ROWS[ix];
+                    let level = (nested && (ix == 2 || ix == 3)).then_some(ix == 2);
                     choices.push(
                         popover::menu_row_nav(
                             theme,
@@ -5070,11 +5205,44 @@ impl Shell {
                             this.activate_sidebar_view_row(row, cx);
                             cx.stop_propagation();
                         }))
+                        .when_some(level, |el, device| {
+                            el.cursor_grab()
+                                .on_drag(OrganizeDrag { device }, |drag, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let drag = *drag;
+                                    cx.new(|_| drag)
+                                })
+                                .on_drag_move::<OrganizeDrag>(cx.listener(
+                                    move |this,
+                                          event: &gpui::DragMoveEvent<OrganizeDrag>,
+                                          _,
+                                          cx| {
+                                        if !event.bounds.contains(&event.event.position)
+                                            || event.drag(cx).device == device
+                                        {
+                                            return;
+                                        }
+                                        this.settings.sidebar_organization =
+                                            match this.settings.sidebar_organization {
+                                                SidebarOrganization::ProjectThenDevice => {
+                                                    SidebarOrganization::DeviceThenProject
+                                                }
+                                                _ => SidebarOrganization::ProjectThenDevice,
+                                            };
+                                        this.schedule_save(cx);
+                                        cx.notify();
+                                    },
+                                ))
+                        })
                         .child(
-                            icon(icons[ix])
-                                .size(px(15.0))
-                                .flex_none()
-                                .text_color(theme.text_muted),
+                            icon(if level.is_some() {
+                                icons::DRAG_HANDLE
+                            } else {
+                                icons[ix]
+                            })
+                            .size(px(15.0))
+                            .flex_none()
+                            .text_color(theme.text_muted),
                         )
                         .child(div().flex_1().child(labels[ix]))
                         .child(div().w(px(14.0)).flex_none().when(selected[ix], |el| {
@@ -5691,6 +5859,7 @@ impl Shell {
             .into_iter()
             .partition(|chat| pinned_order.contains(&chat.id));
         let worktree_parents = self.sidebar_worktree_parents(state, &chats);
+        let parent_labels = self.sidebar_parent_labels(state, &chats);
         let ordered = if self.sidebar_organization() != SidebarOrganization::InOneList {
             let mut groups: Vec<(Option<(String, String)>, Vec<commutator_proto::Chat>)> = Vec::new();
             for chat in chats {
@@ -5703,7 +5872,11 @@ impl Shell {
                     groups.push((key, vec![chat]));
                 }
             }
-            if self.sidebar_organization() == SidebarOrganization::ByDevice {
+            insert_parent_groups(&mut groups, &worktree_parents, &parent_labels);
+            if matches!(
+                self.sidebar_organization(),
+                SidebarOrganization::ByDevice | SidebarOrganization::DeviceThenProject
+            ) {
                 promote_local_device_group(&mut groups, state.local_device_id.as_deref());
             }
             let groups = nest_worktree_groups(groups, &worktree_parents);
@@ -5784,6 +5957,10 @@ impl Shell {
             SidebarOrganization::ByDevice => Some(chat.device_id.clone()),
             SidebarOrganization::ByProject => Some(sidebar_project_group(state, chat).0),
             SidebarOrganization::ByWorktree => Some(sidebar_worktree_group(state, &self.settings.worktree_names, chat).0),
+            organization @ (SidebarOrganization::ProjectThenDevice
+            | SidebarOrganization::DeviceThenProject) => {
+                sidebar_nested_group(state, organization, chat).map(|(key, ..)| key)
+            }
             SidebarOrganization::InOneList => sidebar_working(state.display_status_for(chat, Utc::now()))
                 .then(|| SIDEBAR_WORKING_GROUP.to_owned()),
         }
@@ -5798,14 +5975,19 @@ impl Shell {
         }
     }
 
-    /// Worktree group key → its project group key, in worktree mode only.
+    /// Nested group key → the outer group's key: a worktree's project, or
+    /// in a two-level organization the project or device it sits under.
     fn sidebar_worktree_parents(
         &self,
         state: &AppState,
         chats: &[commutator_proto::Chat],
     ) -> HashMap<String, String> {
         if self.sidebar_organization() != SidebarOrganization::ByWorktree {
-            return HashMap::new();
+            return chats
+                .iter()
+                .filter_map(|chat| sidebar_nested_group(state, self.sidebar_organization(), chat))
+                .map(|(key, _, parent, _)| (key, parent))
+                .collect();
         }
         chats
             .iter()
@@ -5813,6 +5995,20 @@ impl Shell {
                 (key, _, Some(parent)) => Some((key, parent)),
                 _ => None,
             })
+            .collect()
+    }
+
+    /// An outer group's label by key, in a two-level organization (its
+    /// groups can have no chat of their own to name them).
+    fn sidebar_parent_labels(
+        &self,
+        state: &AppState,
+        chats: &[commutator_proto::Chat],
+    ) -> HashMap<String, String> {
+        chats
+            .iter()
+            .filter_map(|chat| sidebar_nested_group(state, self.sidebar_organization(), chat))
+            .map(|(_, _, parent, label)| (parent, label))
             .collect()
     }
 
@@ -6651,6 +6847,8 @@ impl Shell {
             SidebarOrganization::ByDevice => "device",
             SidebarOrganization::ByProject => "project",
             SidebarOrganization::ByWorktree => "worktree",
+            SidebarOrganization::ProjectThenDevice => "project-device",
+            SidebarOrganization::DeviceThenProject => "device-project",
             SidebarOrganization::InOneList => "list",
         };
         format!("{organization}:{group}")
@@ -6703,6 +6901,15 @@ impl Shell {
                     self.queue_sidebar_reveal("pinned");
                 }
             } else if let Some(group) = self.sidebar_group_key(self.state.read(cx), chat) {
+                // Its outer group too, in two levels.
+                let parent =
+                    sidebar_nested_group(self.state.read(cx), self.sidebar_organization(), chat)
+                        .map(|(_, _, parent, _)| self.sidebar_group_collapse_key(&parent));
+                if let Some(parent) = parent
+                    && self.sidebar_collapsed_groups.remove(&parent)
+                {
+                    self.queue_sidebar_reveal(&format!("group:{parent}"));
+                }
                 let collapse_key = self.sidebar_group_collapse_key(&group);
                 if self.sidebar_collapsed_groups.remove(&collapse_key) {
                     self.queue_sidebar_reveal(&format!("group:{collapse_key}"));
@@ -6800,6 +7007,10 @@ impl Shell {
                 let (key, label, _) = sidebar_worktree_group(state, &self.settings.worktree_names, &chat);
                 Some((key, label))
             }
+            organization @ (SidebarOrganization::ProjectThenDevice
+            | SidebarOrganization::DeviceThenProject) => {
+                sidebar_nested_group(state, organization, &chat).map(|(key, label, ..)| (key, label))
+            }
             SidebarOrganization::InOneList => sidebar_working(status)
                 .then(|| (SIDEBAR_WORKING_GROUP.to_owned(), "Working".to_owned())),
         };
@@ -6833,6 +7044,7 @@ impl Shell {
             })
             .map(|drag| drag.visible_ids.clone());
         let worktree_parents;
+        let parent_labels;
         let mut rows: Vec<ActiveChatRow> = {
             let state = self.state.read(cx);
             let mut chats: Vec<_> = state
@@ -6845,6 +7057,7 @@ impl Shell {
             });
             let plain: Vec<_> = chats.iter().map(|(_, chat)| chat.clone()).collect();
             worktree_parents = self.sidebar_worktree_parents(state, &plain);
+            parent_labels = self.sidebar_parent_labels(state, &plain);
             chats
                 .into_iter()
                 .map(|(status, chat)| self.sidebar_chat_data(status, chat, state))
@@ -6902,7 +7115,11 @@ impl Shell {
                 regular_groups.push((row.group.clone(), vec![row]));
             }
         }
-        if self.sidebar_organization() == SidebarOrganization::ByDevice {
+        insert_parent_groups(&mut regular_groups, &worktree_parents, &parent_labels);
+        if matches!(
+            self.sidebar_organization(),
+            SidebarOrganization::ByDevice | SidebarOrganization::DeviceThenProject
+        ) {
             let local_device_id = self.state.read(cx).local_device_id.clone();
             promote_local_device_group(&mut regular_groups, local_device_id.as_deref());
         }
@@ -7140,10 +7357,36 @@ impl Shell {
                 })
                 .collect()
         };
+        // A folded outer group counts the chats of the groups nested in it.
+        let mut nested_counts: HashMap<String, usize> = HashMap::new();
+        for (group, rows) in &sections {
+            if let Some((key, _)) = group
+                && nested_groups.contains(key)
+                && let Some(parent) = worktree_parents.get(key)
+            {
+                *nested_counts.entry(parent.clone()).or_default() += rows.len();
+            }
+        }
+        let organization = self.sidebar_organization();
+        let two_level = matches!(
+            organization,
+            SidebarOrganization::ProjectThenDevice | SidebarOrganization::DeviceThenProject
+        );
         let mut slot = 0usize;
         let mut rendered = Vec::new();
         let mut moving_row = None;
         for (section_ix, (group, rows)) in sections.into_iter().enumerate() {
+            // Under a folded outer group, a nested one is hidden whole.
+            if two_level
+                && let Some((key, _)) = group.as_ref()
+                && nested_groups.contains(key)
+                && worktree_parents.get(key).is_some_and(|parent| {
+                    self.sidebar_collapsed_groups
+                        .contains(&self.sidebar_group_collapse_key(parent))
+                })
+            {
+                continue;
+            }
             let pinned_group = slot < pinned_count;
             let drag_group = if pinned_group {
                 "pinned".to_owned()
@@ -7154,14 +7397,19 @@ impl Shell {
             };
             // A project group wears the project icon on its header instead
             // of repeating it on every row.
-            let project_group = matches!(
-                self.sidebar_organization(),
-                SidebarOrganization::ByProject | SidebarOrganization::ByWorktree
-            ) && group.is_some();
+            let project_group = (two_level
+                || matches!(
+                    organization,
+                    SidebarOrganization::ByProject | SidebarOrganization::ByWorktree
+                ))
+                && group.is_some();
             let project_space = group
                 .as_ref()
                 .and_then(|(key, _)| project_spaces.get(key))
                 .cloned();
+            // The rows are drawn (and moved) below; the header still asks
+            // after the first one's device and checkout.
+            let first_chat = rows.first().map(|row| row.chat.clone());
             let header_icon_chat = (project_group && self.settings.sidebar_show_project_icon)
                 .then(|| rows.first().map(|row| row.chat.id.clone()))
                 .flatten();
@@ -7411,7 +7659,15 @@ impl Shell {
                     )
                 });
             let nested = nested_groups.contains(&key);
-            let visible_label: SharedString = if nested {
+            let worktree = nested && organization == SidebarOrganization::ByWorktree;
+            // In two levels, a device's header: the outer one devices-first,
+            // the nested one projects-first.
+            let device_header = match organization {
+                SidebarOrganization::ProjectThenDevice => nested,
+                SidebarOrganization::DeviceThenProject => !nested,
+                _ => false,
+            };
+            let visible_label: SharedString = if worktree {
                 label
                     .rsplit(" / ")
                     .next()
@@ -7424,17 +7680,41 @@ impl Shell {
             let chevron = self.sidebar_disclosure_chevron(&motion_key, !collapsed, theme);
             let toggle_key = collapse_key.clone();
             let toggle_motion_key = motion_key.clone();
-            let group_icon = if nested {
+            let group_icon = if worktree || device_header {
+                let glyph = if worktree {
+                    icons::WORKTREE
+                } else {
+                    let state = self.state.read(cx);
+                    let device_id = if nested {
+                        first_chat.as_ref().map(|chat| chat.device_id.as_str())
+                    } else {
+                        Some(key.as_str())
+                    };
+                    state
+                        .devices
+                        .iter()
+                        .find(|device| Some(device.id.as_str()) == device_id)
+                        .map_or(icons::LAPTOP, |device| device_glyph(&device.platform))
+                };
                 Some(
-                    icon(icons::WORKTREE)
+                    icon(glyph)
                         .size(px(SIDEBAR_ACTIVE_HARNESS_ICON_SIZE))
                         .text_color(sidebar_header_glyph(theme))
                         .into_any_element(),
                 )
             } else {
-                header_icon_chat.map(|chat_id| {
-                    self.render_project_group_icon(&chat_id, SIDEBAR_ACTIVE_HARNESS_ICON_SIZE, cx)
-                })
+                match (header_icon_chat, project_space.as_ref()) {
+                    (Some(chat_id), _) => Some(self.render_project_group_icon(
+                        &chat_id,
+                        SIDEBAR_ACTIVE_HARNESS_ICON_SIZE,
+                        cx,
+                    )),
+                    // An outer project with no chat of its own.
+                    (None, Some(space)) if project_group && self.settings.sidebar_show_project_icon => {
+                        Some(self.render_space_icon(space, SIDEBAR_ACTIVE_HARNESS_ICON_SIZE, cx))
+                    }
+                    _ => None,
+                }
             };
             // A real project's group gets a hover-revealed `+` that opens a new
             // chat homed on it — on this device's checkout when it has one
@@ -7442,16 +7722,26 @@ impl Shell {
             // possibly offline machine just because it cloned first. The
             // device chip still switches among the repository's checkouts.
             let group_name = SharedString::from(format!("sidebar-group-hover-{collapse_key}"));
-            let group_space = (self.sidebar_organization() == SidebarOrganization::ByProject)
-                .then(|| {
-                    let state = self.state.read(cx);
+            let group_space = {
+                let state = self.state.read(cx);
+                if two_level && nested {
+                    // A project on one device: that checkout.
+                    first_chat
+                        .as_ref()
+                        .and_then(|chat| state.space_for_chat(chat))
+                        .map(|space| space.id.clone())
+                } else if organization == SidebarOrganization::ByProject
+                    || (organization == SidebarOrganization::ProjectThenDevice && !nested)
+                {
                     state
                         .spaces
                         .iter()
                         .find(|space| commutator_proto::view::project_key(space) == key)
                         .and_then(|space| state.project_members(space).first().map(|m| m.id.clone()))
-                })
-                .flatten();
+                } else {
+                    None
+                }
+            };
             let new_chat_button = group_space.map(|project| {
                 div()
                     .id(SharedString::from(format!(
@@ -7488,7 +7778,7 @@ impl Shell {
                     theme,
                     group_icon,
                     visible_label,
-                    collapsed.then_some(row_count),
+                    collapsed.then_some(row_count + nested_counts.get(&key).copied().unwrap_or(0)),
                     new_chat_button,
                     chevron,
                 )
@@ -9865,6 +10155,45 @@ mod tests {
         );
         let order: Vec<u8> = nested.into_iter().flat_map(|(_, rows)| rows).collect();
         assert_eq!(order, [3, 1, 2]);
+    }
+
+    #[test]
+    fn organize_checks_nest_and_hang_under_their_outer_group() {
+        use super::{insert_parent_groups, toggle_organization};
+        use std::collections::HashMap;
+        use crate::settings::SidebarOrganization::*;
+        assert_eq!(toggle_organization(ByProject, true), ProjectThenDevice);
+        assert_eq!(toggle_organization(ByDevice, false), DeviceThenProject);
+        assert_eq!(toggle_organization(ProjectThenDevice, false), ByDevice);
+        assert_eq!(toggle_organization(DeviceThenProject, true), ByProject);
+        assert_eq!(toggle_organization(ByProject, false), InOneList);
+        assert_eq!(toggle_organization(InOneList, true), ByDevice);
+
+        // Chats only in nested groups: each outer group gets an empty header
+        // before its first, and its nested groups gather under it.
+        let parents: HashMap<String, String> = [
+            ("app@mac".to_string(), "app".to_string()),
+            ("app@pi".to_string(), "app".to_string()),
+            ("web@mac".to_string(), "web".to_string()),
+        ]
+        .into();
+        let labels: HashMap<String, String> =
+            [("app".to_string(), "App".to_string()), ("web".to_string(), "Web".to_string())].into();
+        let mut groups = vec![
+            (Some(("app@mac".to_string(), String::new())), vec![1u8]),
+            (Some(("web@mac".to_string(), String::new())), vec![2]),
+            (Some(("app@pi".to_string(), String::new())), vec![3]),
+        ];
+        insert_parent_groups(&mut groups, &parents, &labels);
+        let keys = |groups: &[(Option<(String, String)>, Vec<u8>)]| {
+            groups
+                .iter()
+                .map(|(group, _)| group.as_ref().unwrap().0.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(&groups), ["app", "app@mac", "web", "web@mac", "app@pi"]);
+        let groups = nest_worktree_groups(groups, &parents);
+        assert_eq!(keys(&groups), ["app", "app@mac", "app@pi", "web", "web@mac"]);
     }
 
     fn group(device: &str, value: u8) -> (Option<(String, String)>, Vec<u8>) {
