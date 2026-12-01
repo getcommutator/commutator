@@ -195,6 +195,9 @@ pub(crate) fn render_comment_draft<T: 'static>(
     cancel: fn(&mut T, &mut Context<T>),
     commit: fn(&mut T, &mut Context<T>),
     column: Option<CommentContentColumn>,
+    // A second destination (a pull request's review), which then takes the
+    // primary button and leaves `commit` as "Add to agent".
+    post: Option<(&'static str, fn(&mut T, &mut Context<T>))>,
 ) -> AnyElement {
     div()
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -277,12 +280,20 @@ pub(crate) fn render_comment_draft<T: 'static>(
                         .child(
                             comment_action(
                                 "cmt-commit",
-                                if editing { "Save" } else { "Comment" },
-                                true,
+                                match (post.is_some(), editing) {
+                                    (true, _) => "Add to agent",
+                                    (false, true) => "Save",
+                                    (false, false) => "Comment",
+                                },
+                                post.is_none(),
                                 theme,
                             )
                             .on_click(cx.listener(move |this, _, _, cx| commit(this, cx))),
-                        ),
+                        )
+                        .children(post.map(|(label, post)| {
+                            comment_action("cmt-post", label, true, theme)
+                                .on_click(cx.listener(move |this, _, _, cx| post(this, cx)))
+                        })),
                 ),
         )
         .into_any_element()

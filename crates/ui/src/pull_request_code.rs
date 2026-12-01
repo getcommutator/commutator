@@ -3,6 +3,7 @@
 //! convention), the current file's header stays pinned while its body
 //! scrolls, and the tree follows the scroll position.
 use super::*;
+use crate::comments::{CommentSide, ReviewComment};
 use std::ops::Range;
 
 const FILES_WIDTH: f32 = 260.0;
@@ -44,6 +45,15 @@ fn stream_viewport() -> gpui::Stateful<gpui::Div> {
         .flex_1()
         .min_h_0()
         .overflow_hidden()
+}
+
+/// A line comment being written: where it goes and its words.
+pub(super) struct LineDraft {
+    path: String,
+    side: CommentSide,
+    line: u32,
+    input: Entity<crate::composer::ComposerInput>,
+    _events: Subscription,
 }
 
 /// One entry of the virtualized review stream.
@@ -362,6 +372,301 @@ impl PullRequestDetailPage {
         self.rebuild_stream(cx);
     }
 
+    /// The line stream row `index` takes comments on: its file's path, the
+    /// side and the number. A split row comments on its new side when it
+    /// has one, as the Changes pane does.
+    fn comment_anchor(&self, index: usize) -> Option<(String, CommentSide, u32)> {
+        let diff = self.diff.as_ref()?;
+        let line = |ix: u32| {
+            let row = diff.rows.get(ix as usize)?;
+            (row.role == RowRole::Line)
+                .then(|| crate::changes::line_anchor(&diff_line(row)))
+                .flatten()
+        };
+        let (side, number) = match *self.review.stream.get(index)? {
+            StreamRow::File(_) => None,
+            StreamRow::Row(ix) => line(ix as u32),
+            StreamRow::Pair(file, pair) => {
+                let (left, right) = *diff.pairs.get(file)?.get(pair)?;
+                right.and_then(line).or_else(|| left.and_then(line))
+            }
+        }?;
+        let file = file_at(&self.review.ranges, index)?;
+        Some((diff.files.get(file)?.0.clone(), side, number))
+    }
+
+    /// Re-measure the stream rows on one line after its cards change.
+    fn remeasure_line(&self, path: &str, side: CommentSide, line: u32) {
+        // ponytail: a scan of the stream per change, an index map if diffs get huge.
+        for index in 0..self.review.stream.len() {
+            if self
+                .comment_anchor(index)
+                .is_some_and(|(p, s, l)| p == path && s == side && l == line)
+            {
+                self.review.list.remeasure_items(index..index + 1);
+            }
+        }
+    }
+
+    fn open_line_draft(
+        &mut self,
+        path: String,
+        side: CommentSide,
+        line: u32,
+        body: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_line_draft(cx);
+        let input = cx.new(|cx| crate::composer::ComposerInput::new("Add a comment…", cx));
+        if let Some(body) = body {
+            input.update(cx, |input, cx| input.set_text(body, cx));
+        }
+        let events = cx.subscribe(&input, |page: &mut Self, _, event, cx| {
+            if matches!(event, crate::composer::ComposerInputEvent::Submitted) {
+                page.stage_line_draft(cx);
+            }
+        });
+        window.focus(&input.read(cx).focus_handle(cx), cx);
+        self.remeasure_line(&path, side, line);
+        self.review.line_draft = Some(LineDraft {
+            path,
+            side,
+            line,
+            input,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn cancel_line_draft(&mut self, cx: &mut Context<Self>) {
+        if let Some(draft) = self.review.line_draft.take() {
+            self.remeasure_line(&draft.path, draft.side, draft.line);
+            cx.notify();
+        }
+    }
+
+    /// The draft's words, or `None` (and the draft stays) when it has none.
+    fn line_draft_body(&self, cx: &App) -> Option<String> {
+        let draft = self.review.line_draft.as_ref()?;
+        let body = draft.input.read(cx).text().trim().to_owned();
+        (!body.is_empty()).then_some(body)
+    }
+
+    /// "Add to agent": keep the comment on the page for a later handoff.
+    fn stage_line_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(body) = self.line_draft_body(cx) else {
+            return;
+        };
+        let Some(draft) = self.review.line_draft.take() else {
+            return;
+        };
+        self.review
+            .agent_comments
+            .push(ReviewComment::new(draft.path.clone(), draft.side, draft.line, body));
+        self.remeasure_line(&draft.path, draft.side, draft.line);
+        cx.notify();
+    }
+
+    /// Post the draft on the pull request's line at its head commit.
+    fn post_line_draft(&mut self, cx: &mut Context<Self>) {
+        if self.review.posting.is_some() {
+            return;
+        }
+        let Some(body) = self.line_draft_body(cx) else {
+            return;
+        };
+        let Some(draft) = &self.review.line_draft else {
+            return;
+        };
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            crate::toast::error(cx, "Connect to the pull request’s device first.");
+            return;
+        };
+        let Some(detail) = &self.detail else {
+            return;
+        };
+        let mut params = serde_json::json!({
+            "url": detail.url,
+            "commitId": detail.head_ref_oid,
+            "path": draft.path,
+            "line": draft.line,
+            "side": match draft.side {
+                CommentSide::Old => "LEFT",
+                CommentSide::New => "RIGHT",
+            },
+            "body": body,
+        });
+        if let Some(target) = &self.target {
+            params["targetDeviceId"] = target.clone().into();
+        }
+        self.review.posting = Some(cx.spawn(async move |page, cx| {
+            let result = engine
+                .client()
+                .call(methods::POST_CHANGE_REQUEST_REVIEW_COMMENT, params)
+                .await;
+            let _ = page.update(cx, |page, cx| {
+                page.review.posting = None;
+                match result {
+                    Ok(_) => {
+                        crate::toast::success(cx, "Comment posted");
+                        page.cancel_line_draft(cx);
+                        page.refresh(cx);
+                    }
+                    // The draft stays, so nothing typed is lost.
+                    Err(commutator_rpc::RpcError::Failed(why)) => crate::toast::error(cx, why),
+                    Err(error) => crate::toast::error(cx, failure_reason(&error)),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn remove_line_comment(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(at) = self.review.agent_comments.iter().position(|c| c.id == id) else {
+            return;
+        };
+        let comment = self.review.agent_comments.remove(at);
+        if let Some((side, line)) = comment.diff_anchor() {
+            self.remeasure_line(&comment.path, side, line);
+        }
+        cx.notify();
+    }
+
+    fn edit_line_comment(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(comment) = self.review.agent_comments.iter().find(|c| c.id == id).cloned() else {
+            return;
+        };
+        let Some((side, line)) = comment.diff_anchor() else {
+            return;
+        };
+        self.remove_line_comment(id, cx);
+        self.open_line_draft(comment.path, side, line, Some(comment.body), window, cx);
+    }
+
+    pub(super) fn clear_agent_comments(&mut self) {
+        for comment in std::mem::take(&mut self.review.agent_comments) {
+            if let Some((side, line)) = comment.diff_anchor() {
+                self.remeasure_line(&comment.path, side, line);
+            }
+        }
+    }
+
+    /// Hand every kept comment to an agent in a new session on a checkout
+    /// of the pull request.
+    fn send_line_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.review.agent_comments.is_empty() {
+            return;
+        }
+        let (url, branch) = self
+            .detail
+            .as_ref()
+            .map_or((self.url.clone(), String::new()), |d| {
+                (d.url.clone(), d.head_ref_name.clone())
+            });
+        let intro = if branch.is_empty() {
+            format!("Address these review comments on {url}.")
+        } else {
+            format!("Address these review comments on {url} (branch `{branch}`).")
+        };
+        let prompt = crate::comments::with_comments(&intro, &self.review.agent_comments);
+        self.review.sending_comments = true;
+        self.prepare_handoff(prompt, window, cx);
+        if self.handoff_task.is_none() {
+            self.review.sending_comments = false;
+        }
+    }
+
+    /// A line row with its `+` (shown on hover), its kept comments and the
+    /// open draft under it.
+    fn commentable(
+        &self,
+        index: usize,
+        row: AnyElement,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some((path, side, line)) = self.comment_anchor(index) else {
+            return row;
+        };
+        let gutter = self.parsed_diff().gutter;
+        let group = SharedString::from(format!("pr-line-{index}"));
+        let target = path.clone();
+        let adder = crate::comment_ui::render_comment_adder(
+            format!("pr-cmt-add-{index}").into(),
+            theme,
+            cx,
+            move |page, window, cx| {
+                page.open_line_draft(target.clone(), side, line, None, window, cx)
+            },
+        );
+        let left = crate::changes::comment_adder_left(gutter);
+        // A split row's new side starts past the middle and its divider.
+        let right_column = self.review.split && side == CommentSide::New;
+        let adder = div()
+            .absolute()
+            .top(px(0.0))
+            .h_full()
+            .flex()
+            .items_center()
+            .when(right_column, |el| {
+                el.left(gpui::relative(0.5))
+                    .pl(px(crate::changes::SPLIT_DIVIDER_WIDTH / 2.0 + left))
+            })
+            .when(!right_column, |el| el.left(px(left)))
+            .opacity(0.0)
+            .group_hover(group.clone(), |style| style.opacity(1.0))
+            .child(adder);
+        let cards = self
+            .review
+            .agent_comments
+            .iter()
+            .filter(|c| c.path == path && c.diff_anchor() == Some((side, line)))
+            .map(|comment| {
+                crate::comment_ui::render_comment_card(
+                    comment,
+                    theme,
+                    cx,
+                    Self::edit_line_comment,
+                    Self::remove_line_comment,
+                    None,
+                )
+            })
+            .collect::<Vec<_>>();
+        let gitlab = handoff::is_gitlab(&self.url);
+        let draft = self
+            .review
+            .line_draft
+            .as_ref()
+            .filter(|d| d.path == path && d.side == side && d.line == line)
+            .map(|draft| {
+                crate::comment_ui::render_comment_draft(
+                    &draft.path,
+                    draft.line,
+                    draft.input.clone(),
+                    false,
+                    theme,
+                    cx,
+                    Self::cancel_line_draft,
+                    Self::stage_line_draft,
+                    None,
+                    Some((
+                        if gitlab { "Comment on MR" } else { "Comment on PR" },
+                        Self::post_line_draft,
+                    )),
+                )
+            });
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(div().group(group).relative().w_full().child(row).child(adder))
+            .children(cards)
+            .children(draft)
+            .into_any_element()
+    }
+
     /// A stream row. The list owns virtualization; rows are pure functions
     /// of the cached patch.
     pub(super) fn render_code_row(
@@ -397,7 +702,7 @@ impl PullRequestDetailPage {
             ),
             _ => None,
         };
-        match row {
+        let element = match row {
             StreamRow::File(file) => self.file_header(file, false, &theme, cx),
             StreamRow::Row(ix) => {
                 let row = &rows[ix];
@@ -447,7 +752,8 @@ impl PullRequestDetailPage {
                     )
                 })
             }
-        }
+        };
+        self.commentable(index, element, &theme, cx)
     }
 
     /// The shared horizontal extent of every code plane in the stream.
@@ -995,6 +1301,29 @@ impl PullRequestDetailPage {
                         format!("File {position} of {file_count}")
                     }),
             )
+            .when(!self.review.agent_comments.is_empty(), |el| {
+                let count = self.review.agent_comments.len();
+                el.child(
+                    widgets::ghost_action(theme)
+                        .id("pr-send-comments")
+                        .debug_selector(|| "pr-send-comments".into())
+                        .role(gpui::Role::Button)
+                        .tab_index(0)
+                        .flex_none()
+                        .cursor_pointer()
+                        .gap(px(6.0))
+                        .child(
+                            icon(icons::CHAT_ROUND_LINE)
+                                .size(px(14.0))
+                                .text_color(theme.text_muted),
+                        )
+                        .child(format!("Send {} to agent", crate::comments::chip_label(count)))
+                        .when(self.handoff_task.is_some(), |el| el.opacity(0.5))
+                        .on_click(cx.listener(|page, _, window, cx| {
+                            page.send_line_comments(window, cx)
+                        })),
+                )
+            })
             .child(
                 action(
                     "pr-fold-all",

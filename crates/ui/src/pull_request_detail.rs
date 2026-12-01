@@ -416,6 +416,14 @@ struct CodeReview {
     /// The floating scrollbars of the review stream and the file tree.
     stream_bar: crate::popover::MenuScrollbarState,
     tree_bar: crate::popover::MenuScrollbarState,
+    /// The line comment being written, under its line.
+    line_draft: Option<code::LineDraft>,
+    /// Line comments kept for an agent, handed off together.
+    agent_comments: Vec<crate::comments::ReviewComment>,
+    /// The agent comments went into a handoff; they clear once it starts.
+    sending_comments: bool,
+    /// A line comment is being posted to the pull request.
+    posting: Option<Task<()>>,
 }
 
 impl Default for CodeReview {
@@ -432,6 +440,10 @@ impl Default for CodeReview {
             last_viewed: None,
             stream_bar: Default::default(),
             tree_bar: Default::default(),
+            line_draft: None,
+            agent_comments: Vec::new(),
+            sending_comments: false,
+            posting: None,
         }
     }
 }

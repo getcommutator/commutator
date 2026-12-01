@@ -86,8 +86,10 @@ pub(crate) fn diff(split: bool, view: EntityId, theme: &Theme, cx: &mut App) -> 
                     } else {
                         crate::changes::UNIFIED_CODE_PADDING_LEFT
                     }))
+                    // Code runs most of the card's width; the tree keeps the
+                    // shorter ladder.
                     .child(bar(
-                        relative(WIDTHS[index % WIDTHS.len()]),
+                        relative((WIDTHS[index % WIDTHS.len()] + 0.3).min(1.0)),
                         8.0,
                         index,
                         view,

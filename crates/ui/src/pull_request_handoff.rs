@@ -379,10 +379,16 @@ impl PullRequestDetailPage {
             };
             let _ = this.update_in(cx, |page, window, cx| {
                 page.handoff_task = None;
+                let sent_comments = std::mem::take(&mut page.review.sending_comments);
                 match result {
-                    Ok(Some(space)) => window.dispatch_action(Box::new(StartPullRequestSession {
-                        prompt, project_id: space.id, device: device.clone(), repository: repo.clone(),
-                    }), cx),
+                    Ok(Some(space)) => {
+                        if sent_comments {
+                            page.clear_agent_comments();
+                        }
+                        window.dispatch_action(Box::new(StartPullRequestSession {
+                            prompt, project_id: space.id, device: device.clone(), repository: repo.clone(),
+                        }), cx)
+                    }
                     Ok(None) => page.handoff_error = Some(format!(
                         "No checkout of {repo} is available on this device. Add its project, then try again.")),
                     Err(error) => page.handoff_error = Some(error),

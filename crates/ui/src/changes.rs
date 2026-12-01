@@ -3854,6 +3854,7 @@ impl Changes {
                         Self::cancel_draft,
                         Self::commit_draft,
                         None,
+                        None,
                     ),
                     None => gpui::Empty.into_any_element(),
                 }

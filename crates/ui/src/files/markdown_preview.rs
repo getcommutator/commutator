@@ -392,6 +392,7 @@ impl MarkdownPreview {
                     Self::cancel_comment,
                     Self::commit_comment,
                     column,
+                    None,
                 ));
             }
         }
