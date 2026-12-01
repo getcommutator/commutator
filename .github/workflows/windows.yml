@@ -39,7 +39,8 @@ jobs:
           field() { sed -n "s/^$1 = //p" "$LOCK"; }
           curl -fsSL "$(field url)" -o "$RUNNER_TEMP/ghostty.tar.gz"
           echo "$(field sha256)  $RUNNER_TEMP/ghostty.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/ghostty.tar.gz" -C "$RUNNER_TEMP"
+          # relative paths: GNU tar reads `D:\…` as a remote host
+          (cd "$RUNNER_TEMP" && tar -xzf ghostty.tar.gz)
           echo "GHOSTTY_SOURCE_DIR=$(cygpath -w "$RUNNER_TEMP/$(field root)")" >> "$GITHUB_ENV"
 
       - name: Build
