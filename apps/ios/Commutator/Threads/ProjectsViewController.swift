@@ -13,10 +13,14 @@ final class ProjectsViewController: UIViewController, UICollectionViewDelegate {
         case chat(String)
     }
 
-    private enum Section: String {
-        case projects = "Projects"
-        case chats = "Chats"
+    /// The Projects card (one per device while the device switcher groups
+    /// by device: that device's id) and the Chats card.
+    private enum Section: Hashable {
+        case projects(String?)
+        case chats
     }
+    /// Device names, for the per-device Projects cards' headers.
+    private var deviceNames: [String: String] = [:]
 
     private let app: AppModel
     var openChat: (String) -> Void = { _ in }
@@ -67,7 +71,12 @@ final class ProjectsViewController: UIViewController, UICollectionViewDelegate {
             let section = self.dataSource.sectionIdentifier(for: path.section)
             // As the Chats view's section headers (Activity, Working).
             var c = UIListContentConfiguration.groupedHeader()
-            c.text = section?.rawValue
+            c.text = switch section {
+            case let .projects(device?): self.deviceNames[device] ?? "Projects"
+            case .projects(nil): "Projects"
+            case .chats: "Chats"
+            case nil: nil
+            }
             c.textProperties.font = Fonts.ui(.sansSemibold, TypeScale.size(13.5))
             c.textProperties.color = Palette.secondary
             c.textProperties.transform = .none
@@ -92,28 +101,45 @@ final class ProjectsViewController: UIViewController, UICollectionViewDelegate {
     }
 
     private func reload() {
-        let trees = app.frontPage.projects
-        projects = Dictionary(trees.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // The device switcher: with two or more devices, the ones on; a card
+        // per device when more than one is (a project there as it is there).
+        let switching = app.switcherHosts.count >= 2
+        let hosts = app.shownDevices
+        deviceNames = Dictionary(hosts.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        let cards: [(device: String?, trees: [AppModel.ProjectTreeVM])] = switch (switching, hosts.count) {
+        case (true, 2...): hosts.map { ($0.id, app.projects(on: $0.id)) }
+        case (true, _): [(nil, hosts.first.map { app.projects(on: $0.id) } ?? [])]
+        default: [(nil, app.frontPage.projects)]
+        }
+        // A project on two devices is in two cards: its rows are keyed per card.
+        func key(_ device: String?, _ tree: AppModel.ProjectTreeVM) -> String { (device.map { $0 + "#" } ?? "") + tree.id }
+        projects = Dictionary(cards.flatMap { card in card.trees.map { (key(card.device, $0), $0) } }, uniquingKeysWith: { a, _ in a })
+        let trees = cards.flatMap(\.trees)
         checkouts = Dictionary(trees.flatMap { [$0.main] + $0.worktrees }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let all = app.allChats
+        let on = Set(hosts.map(\.id))
+        let all = app.allChats.filter { !switching || on.contains($0.deviceId) }
         chats = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
 
         var outer = NSDiffableDataSourceSnapshot<Section, Item>()
-        outer.appendSections([.projects, .chats])
+        outer.appendSections(cards.map { .projects($0.device) } + [.chats])
         // Rows draw from the dictionaries: redraw them all on every change.
         let old = Set(dataSource.snapshot().itemIdentifiers)
         dataSource.apply(outer, animatingDifferences: false)
 
-        var tree = NSDiffableDataSourceSectionSnapshot<Item>()
-        for p in trees {
-            tree.append([.project(p.id)])
-            if !p.worktrees.isEmpty {
-                tree.append(p.worktrees.map { .checkout($0.id) }, to: .project(p.id))
-                if !folded.contains(p.id) { tree.expand([.project(p.id)]) }
+        for (i, card) in cards.enumerated() {
+            var tree = NSDiffableDataSourceSectionSnapshot<Item>()
+            for p in card.trees {
+                let id = key(card.device, p)
+                tree.append([.project(id)])
+                if !p.worktrees.isEmpty {
+                    tree.append(p.worktrees.map { .checkout($0.id) }, to: .project(id))
+                    if !folded.contains(id) { tree.expand([.project(id)]) }
+                }
             }
+            // New project closes the last card.
+            if i == cards.count - 1 { tree.append([.newProject]) }
+            dataSource.apply(tree, to: .projects(card.device), animatingDifferences: false)
         }
-        tree.append([.newProject])
-        dataSource.apply(tree, to: .projects, animatingDifferences: false)
         var list = NSDiffableDataSourceSectionSnapshot<Item>()
         list.append(needsYouFirst(all).map { .chat($0.id) })
         dataSource.apply(list, to: .chats, animatingDifferences: false)

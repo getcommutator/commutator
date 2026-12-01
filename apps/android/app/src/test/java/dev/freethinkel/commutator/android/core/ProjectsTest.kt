@@ -82,4 +82,18 @@ class ProjectsTest {
         assertEquals(ChatStatus.Done, urgentStatus(rows.filter { it.id != "input" }))
         assertEquals(null, urgentStatus(listOf(chat("idle", 1))))
     }
+
+    @Test
+    fun deviceSwitcherKeepsOneOnAndForgetsGoneDevices() {
+        val hosts = listOf("mac", "pi")
+        assertEquals(hosts, shownHosts(hosts, emptySet()))
+        val offPi = toggleHidden(emptySet(), "pi", hosts)
+        assertEquals(setOf("pi"), offPi)
+        assertEquals(listOf("mac"), shownHosts(hosts, offPi))
+        // The last one on stays on.
+        assertEquals(offPi, toggleHidden(offPi, "mac", hosts))
+        assertEquals(emptySet<String>(), toggleHidden(offPi, "pi", hosts))
+        // A device gone from the list is dropped from the hidden set.
+        assertEquals(setOf("pi"), toggleHidden(setOf("old"), "pi", hosts))
+    }
 }

@@ -157,6 +157,20 @@ class AppModel(private val app: Application) {
         settings.edit().putString("sessionsView", if (on) "projects" else "chats").apply()
     }
 
+    /** Devices switched off in the switcher over the list (Chats and Projects). Kept on this phone. */
+    private val _hiddenDevices = MutableStateFlow(settings.getStringSet("hiddenDevices", emptySet())!!.toSet())
+    val hiddenDevices: StateFlow<Set<String>> = _hiddenDevices.asStateFlow()
+
+    /** Switches [deviceId] on or off in the switcher; the last one on stays on. */
+    fun toggleDevice(deviceId: String, hosts: List<String>) {
+        _hiddenDevices.value = toggleHidden(_hiddenDevices.value, deviceId, hosts)
+        settings.edit().putStringSet("hiddenDevices", _hiddenDevices.value).apply()
+    }
+
+    /** The Projects view's repositories as they are on one device only. */
+    fun projectsOn(deviceId: String): List<ProjectTree> =
+        projectTree(_workspace.value?.projects.orEmpty().filter { it.deviceId == deviceId }, gitWorktrees, worktreeNames)
+
     /** Chats' project filter (a [ProjectTree.id]); null, every project. */
     private val _activityProject = MutableStateFlow(settings.getString("activity.project", null))
     val activityProject: StateFlow<String?> = _activityProject.asStateFlow()

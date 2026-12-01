@@ -228,3 +228,27 @@ object ProjectArt {
         }
     }
 }
+
+/**
+ * The devices the switcher over the list offers: those holding a project or
+ * running a chat, in the workspace's order.
+ */
+fun switcherHosts(ws: uniffi.commutator_core.WorkspaceSnapshot): List<uniffi.commutator_core.DeviceView> {
+    val used = HashSet<String>()
+    ws.projects.forEach { used.add(it.deviceId) }
+    (ws.front.pinned + ws.front.recent + ws.projectless).forEach { used.add(it.deviceId) }
+    return ws.devices.filter { it.id in used }
+}
+
+/** Of [hosts], the ones switched on; all of them when none is. */
+fun shownHosts(hosts: List<String>, hidden: Set<String>): List<String> =
+    hosts.filter { it !in hidden }.ifEmpty { hosts }
+
+/** [hidden] with [deviceId] switched; the last device on can't be switched off. */
+fun toggleHidden(hidden: Set<String>, deviceId: String, hosts: List<String>): Set<String> {
+    if (deviceId in hidden) return hidden - deviceId
+    val shown = shownHosts(hosts, hidden)
+    if (shown == listOf(deviceId)) return hidden
+    // Hidden ids of devices gone from the list don't count against the rest.
+    return (hidden + deviceId).filterTo(HashSet()) { it in hosts }
+}

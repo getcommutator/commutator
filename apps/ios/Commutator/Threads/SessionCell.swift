@@ -45,6 +45,8 @@ struct SessionRowVM: Hashable {
     var lastActivity = Date(timeIntervalSince1970: 0)
     /// Its project (`ProjectRef.id`): the tile wears the repository's artwork.
     var projectId: String? = nil
+    /// The device it runs on (the device switcher filters and groups by it).
+    var deviceId = ""
 }
 
 /// Folder row ("Pinned 2 ›", "P0 3 ›").

@@ -52,6 +52,57 @@ final class AppModel {
         }
     }
 
+    /// Devices switched off in the switcher over the list (Chats and
+    /// Projects). Local to this phone.
+    var hiddenDevices: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: "hiddenDevices") ?? []) }
+        set {
+            guard newValue != hiddenDevices else { return }
+            UserDefaults.standard.set(Array(newValue), forKey: "hiddenDevices")
+            settingsChanged()
+        }
+    }
+
+    /// The devices the switcher offers: those holding a project or running
+    /// a chat, as the host list orders them. Shown only with two or more.
+    var switcherHosts: [DeviceView] {
+        var used = Set(rawProjects.map(\.deviceId))
+        for row in rows.values { used.insert(row.deviceId) }
+        return (client?.executionDevices() ?? []).filter { used.contains($0.id) }
+    }
+
+    /// Of `hosts`, the ones switched on; all of them when none is.
+    static func shownHosts(_ hosts: [String], hidden: Set<String>) -> [String] {
+        let on = hosts.filter { !hidden.contains($0) }
+        return on.isEmpty ? hosts : on
+    }
+
+    /// `hidden` with `id` switched; the last device on can't be switched off.
+    static func toggleHidden(_ hidden: Set<String>, _ id: String, hosts: [String]) -> Set<String> {
+        if hidden.contains(id) { return hidden.subtracting([id]) }
+        if shownHosts(hosts, hidden: hidden) == [id] { return hidden }
+        // Hidden ids of devices gone from the list don't count against the rest.
+        return hidden.union([id]).filter(hosts.contains)
+    }
+
+    /// The switcher's devices that are on (every device when it isn't shown).
+    var shownDevices: [DeviceView] {
+        let hosts = switcherHosts
+        guard hosts.count >= 2 else { return hosts }
+        let on = Set(Self.shownHosts(hosts.map(\.id), hidden: hiddenDevices))
+        return hosts.filter { on.contains($0.id) }
+    }
+
+    func toggleDevice(_ id: String) {
+        hiddenDevices = Self.toggleHidden(hiddenDevices, id, hosts: switcherHosts.map(\.id))
+    }
+
+    /// The Projects view's repositories as they are on one device only.
+    func projects(on deviceId: String) -> [ProjectTreeVM] {
+        var sections: [String: [SessionRowVM]] = [:]
+        return Self.projectTree(rawProjects.filter { $0.deviceId == deviceId }, worktrees: gitWorktrees, names: worktreeNames, sectionSessions: &sections)
+    }
+
     /// Activity's project filter (a `ProjectTreeVM.id`, t3code's): nil, every project.
     var activityProject: String? {
         get { UserDefaults.standard.string(forKey: "activity.project") }
@@ -827,7 +878,8 @@ final class AppModel {
             sleepUntil: r.sleepUntilMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) },
             wokeAt: r.wokeAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) },
             lastActivity: Date(timeIntervalSince1970: TimeInterval(r.lastActivityMs) / 1000),
-            projectId: r.project?.id
+            projectId: r.project?.id,
+            deviceId: r.deviceId
         )
     }
 

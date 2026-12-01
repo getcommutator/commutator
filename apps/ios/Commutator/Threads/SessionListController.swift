@@ -554,6 +554,8 @@ class SessionsViewController: SessionListController {
     /// Until the registry first arrives (and with nothing remembered) the
     /// list is empty because nothing has loaded, not because there are no chats.
     private let loading = UIActivityIndicatorView(style: .medium)
+    /// Under the large title: which devices' chats and projects show.
+    private lazy var devices = DeviceSwitcher(app: app)
 
     override func viewDidLoad() {
         collapsible = true
@@ -618,6 +620,8 @@ class SessionsViewController: SessionListController {
         // spinner is only for a launch with nothing remembered.
         let remembered = !app.frontPage.sessions.isEmpty || !app.frontPage.folders.isEmpty
         if app.synced || remembered { loading.stopAnimating() } else { loading.startAnimating() }
+        let switcher: UIView? = devices.reload() ? devices : nil
+        if navigationItem.largeSubtitleView !== switcher { navigationItem.largeSubtitleView = switcher }
         let wanted = app.sessionsView == .projects && query.trimmingCharacters(in: .whitespaces).isEmpty
         if wanted, projectsPage == nil {
             let page = ProjectsViewController(app: app)
@@ -662,7 +666,12 @@ class SessionsViewController: SessionListController {
         let owner = app.projectByChat()
         // A filter on a project that's gone shows everything.
         let filter = app.activityProject.flatMap { id in app.frontPage.projects.first { $0.id == id } }
+        // The device switcher: one device on keeps its chats, more group by device.
+        let hosts = app.shownDevices
+        let on = Set(hosts.map(\.id))
+        let switching = app.switcherHosts.count >= 2
         func keep(_ vm: SessionRowVM) -> Bool {
+            if switching, !on.contains(vm.deviceId) { return false }
             guard let filter else { return true }
             if let tree = owner[vm.id] { return tree.id == filter.id }
             // Archived chats sit in no checkout's list: by their project's name.
@@ -674,6 +683,18 @@ class SessionsViewController: SessionListController {
             rows += app.sessions(inFolder: f.id)
         }
         rows = rows.filter(keep)
+        if switching, hosts.count >= 2 {
+            // Every chat, Pinned and asleep too, the one back last first, a
+            // list per device in the switcher's order.
+            var seen = Set<String>()
+            let unique = (pinned + rows).filter { seen.insert($0.id).inserted }
+            let all = unique.map { (rank: ActivityList.rank($0, shelf: nil), vm: ActivityList.decorate($0, now: now)) }
+                .sorted { a, b in a.rank != b.rank ? a.rank > b.rank : a.vm.id < b.vm.id }.map(\.vm)
+            return hosts.compactMap { host in
+                let chats = all.filter { $0.deviceId == host.id }
+                return chats.isEmpty ? nil : ("activity.device." + host.id, host.name, [], chats)
+            }
+        }
         if app.activityGroupByProject {
             // Every chat, Pinned and asleep too, the one back last first; the
             // projects in the order their latest chat came back.
@@ -711,6 +732,11 @@ class SessionsViewController: SessionListController {
     override var compactRows: Bool { app.compactRows }
 
     override func headerIcon(_ id: String) -> UIImage? {
+        if id.hasPrefix("activity.device.") {
+            let platform = app.switcherHosts.first { "activity.device." + $0.id == id }?.platform ?? ""
+            return UIImage(systemName: DeviceSwitcher.symbol(platform))?
+                .withTintColor(Palette.secondary, renderingMode: .alwaysOriginal)
+        }
         guard id.hasPrefix("activity.project."), let tree = app.frontPage.projects.first(where: { "activity.project." + $0.id == id }) else { return nil }
         let side = (18 * TypeScale.factor).rounded()
         return tree.projectIds[tree.main.id].flatMap { ProjectArt.tile(spaceId: $0, side: side) }

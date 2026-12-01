@@ -18,6 +18,8 @@ import androidx.compose.ui.focus.focusRequester
 import dev.freethinkel.commutator.android.core.Checkout
 import dev.freethinkel.commutator.android.core.ChatStatus
 import dev.freethinkel.commutator.android.core.ProjectTree
+import dev.freethinkel.commutator.android.core.shownHosts
+import dev.freethinkel.commutator.android.core.switcherHosts
 import dev.freethinkel.commutator.android.core.activityGroups
 import dev.freethinkel.commutator.android.core.projectByChat
 import dev.freethinkel.commutator.android.core.status
@@ -168,6 +170,13 @@ fun liveSummary(ws: WorkspaceSnapshot): String? {
     return parts.joinToString(" · ").ifEmpty { null }
 }
 
+/** A device's kind, as the desktop draws it. */
+fun deviceGlyph(platform: String): Int = when (platform) {
+    "macos", "darwin" -> ZIcons.Laptop
+    "ios", "android" -> ZIcons.Phone
+    else -> ZIcons.Monitor
+}
+
 private fun frontRows(ws: WorkspaceSnapshot): List<SessionRow> {
     val seen = HashSet<String>()
     return (ws.front.pinned + ws.front.recent).filter { seen.add(it.id) }
@@ -201,7 +210,17 @@ fun SessionsScreen(
     val owner = remember(trees) { projectByChat(trees) }
     // A filter on a project that's gone shows everything.
     val filterTree = trees.firstOrNull { it.id == activityProject }
-    val keep: (SessionRow) -> Boolean = { row -> filterTree == null || owner[row.id]?.id == filterTree.id }
+    // The device switcher over the list: one device on filters to it, more
+    // group the list by device.
+    val hidden by model.hiddenDevices.collectAsState()
+    val hosts = remember(workspace) { workspace?.let(::switcherHosts).orEmpty() }
+    val hostIds = remember(hosts) { hosts.map { it.id } }
+    val switcher = hosts.size >= 2
+    val shown = if (switcher) shownHosts(hostIds, hidden) else hostIds
+    val byDevice = switcher && shown.size >= 2
+    val keep: (SessionRow) -> Boolean = { row ->
+        (filterTree == null || owner[row.id]?.id == filterTree.id) && (!switcher || row.deviceId in shown)
+    }
     val connectivity by model.connectivity.collectAsState()
     val groupByProject by model.groupByProject.collectAsState()
     val collapsedGroups by model.collapsed.collectAsState()
@@ -307,10 +326,31 @@ fun SessionsScreen(
                         }
                     }
                 }
+                if (switcher) {
+                    item("devices") {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            for (d in hosts) {
+                                Pill(d.name, d.id in shown, onClick = { model.toggleDevice(d.id, hostIds) }, icon = deviceGlyph(d.platform))
+                            }
+                        }
+                    }
+                }
                 if (projectsView) {
                     if (ws != null) {
+                        // Several devices on: a Projects card each, as they
+                        // are on that device.
+                        val groups = if (byDevice) {
+                            hosts.filter { it.id in shown }.map { it.name to model.projectsOn(it.id) }
+                        } else if (switcher) {
+                            listOf(null to model.projectsOn(shown.first()))
+                        } else {
+                            listOf(null to trees)
+                        }
                         projectsContent(
-                            model, trees, frontRows(ws), collapsedGroups, projectActions, scope,
+                            model, groups, frontRows(ws).filter(keep), collapsedGroups, projectActions, scope,
                             onOpenCheckout = onOpenCheckout, onNew = onNew, onNewProject = { newProject = true },
                         )
                     }
@@ -347,7 +387,26 @@ fun SessionsScreen(
                 val pinned = front.pinned.filter(keep)
                 val recent = front.recent.filter(keep)
                 val all = frontRows(ws).filter(keep)
-                when {
+                if (byDevice) {
+                    // One list per device, the filter's chats in it.
+                    val rows = when (filter) {
+                        Filter.All -> all
+                        Filter.NeedsYou -> all.filter { it.indicator == ChatIndicator.AWAITING_INPUT }
+                        Filter.Working -> all.filter { it.indicator == ChatIndicator.WORKING || it.indicator == ChatIndicator.WAITING }
+                        Filter.Pinned -> pinned
+                    }
+                    for (d in hosts) {
+                        val mine = rows.filter { it.deviceId == d.id }
+                        if (d.id !in shown || mine.isEmpty()) continue
+                        val id = "activity.device." + d.id
+                        group(
+                            id, d.name, mine, actions,
+                            collapsed = id in collapsedGroups,
+                            onToggle = { model.setGroupCollapsed(id, id !in collapsedGroups) },
+                            icon = { ZIcon(deviceGlyph(d.platform), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        )
+                    }
+                } else when {
                     filter == Filter.All && groupByProject -> {
                         // One list per project, Pinned and all, no shelves.
                         for ((tree, rows) in activityGroups(all, owner)) {

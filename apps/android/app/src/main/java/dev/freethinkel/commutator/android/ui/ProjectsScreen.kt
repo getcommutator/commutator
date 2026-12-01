@@ -185,7 +185,9 @@ private fun CardRow(
  */
 fun LazyListScope.projectsContent(
     model: AppModel,
-    trees: List<ProjectTree>,
+    // A Projects card per device when the list is grouped by device (its
+    // name heads it), else one, headed Projects.
+    groups: List<Pair<String?, List<ProjectTree>>>,
     chats: List<SessionRow>,
     folded: Set<String>,
     actions: RowActions,
@@ -197,12 +199,18 @@ fun LazyListScope.projectsContent(
     fun open(tree: ProjectTree, checkout: Checkout) {
         if (checkout.chats.isEmpty() && model.prepareNewChat(tree, checkout)) onNew() else onOpenCheckout(tree, checkout)
     }
-    item("projects-h") { SectionHeader("Projects", Modifier.padding(start = 8.dp)) }
-    val rows = trees.flatMap { t -> listOf(t to null) + (if (FOLD + t.id in folded) emptyList() else t.worktrees.map { t to it }) }
-    val count = rows.size + 1
+    groups.forEachIndexed { g, (device, trees) ->
+    // A project on two devices is in two cards: keys and folds per card.
+    val k = if (device == null) "" else "$g/"
+    val fold = FOLD + k
+    // The New project row closes the last card.
+    val last = g == groups.lastIndex
+    item("projects-h/$k") { SectionHeader(device ?: "Projects", Modifier.padding(start = 8.dp)) }
+    val rows = trees.flatMap { t -> listOf(t to null) + (if (fold + t.id in folded) emptyList() else t.worktrees.map { t to it }) }
+    val count = rows.size + if (last) 1 else 0
     rows.forEachIndexed { i, (tree, worktree) ->
         if (worktree == null) {
-            item("p/${tree.id}") {
+            item("p/$k${tree.id}") {
                 var menu by remember { mutableStateOf(false) }
                 var removing by remember { mutableStateOf(false) }
                 Box(Modifier.animateItem()) {
@@ -214,8 +222,8 @@ fun LazyListScope.projectsContent(
                     ) {
                         StatusGlyph(urgentStatus(tree.main.chats))
                         if (tree.worktrees.isNotEmpty()) {
-                            val shut = FOLD + tree.id in folded
-                            IconButton(onClick = { model.setGroupCollapsed(FOLD + tree.id, !shut) }, modifier = Modifier.size(28.dp)) {
+                            val shut = fold + tree.id in folded
+                            IconButton(onClick = { model.setGroupCollapsed(fold + tree.id, !shut) }, modifier = Modifier.size(28.dp)) {
                                 ZIcon(if (shut) ZIcons.ChevronRight else ZIcons.ChevronDown, if (shut) "Show worktrees" else "Hide worktrees", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
                             }
                         }
@@ -235,7 +243,7 @@ fun LazyListScope.projectsContent(
                 }
             }
         } else {
-            item("w/${worktree.id}") {
+            item("w/$k${worktree.id}") {
                 var menu by remember { mutableStateOf(false) }
                 var renaming by remember { mutableStateOf(false) }
                 var deleting by remember { mutableStateOf(false) }
@@ -273,7 +281,7 @@ fun LazyListScope.projectsContent(
             }
         }
     }
-    item("new-project") {
+    if (last) item("new-project") {
         val accent = MaterialTheme.colorScheme.primary
         CardRow(
             count - 1, count, "New project",
@@ -281,6 +289,7 @@ fun LazyListScope.projectsContent(
             icon = { ZIcon(ZIcons.Plus, null, Modifier.size(20.dp), tint = accent) },
             onClick = onNewProject,
         )
+    }
     }
     group("projects.chats", "Chats", needsYouFirst(chats), actions)
 }
