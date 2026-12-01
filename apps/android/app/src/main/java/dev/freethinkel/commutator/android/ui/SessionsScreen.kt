@@ -28,7 +28,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -218,6 +217,7 @@ fun SessionsScreen(
     val hostIds = remember(hosts) { hosts.map { it.id } }
     val switcher = hosts.size >= 2
     val shown = if (switcher) shownHosts(hostIds, hidden) else hostIds
+    // Projects gives each device on its own card when several are.
     val byDevice = switcher && shown.size >= 2
     val keep: (SessionRow) -> Boolean = { row ->
         (filterTree == null || owner[row.id]?.id == filterTree.id) && (!switcher || row.deviceId in shown)
@@ -327,6 +327,36 @@ fun SessionsScreen(
                         }
                     }
                 }
+                // The device picker at the top (iOS's, under the title):
+                // which devices' chats and projects show.
+                if (switcher) {
+                    item("devices") {
+                        var open by remember { mutableStateOf(false) }
+                        val on = hosts.filter { it.id in shown }
+                        val label = when (on.size) {
+                            1 -> on[0].name
+                            hosts.size -> "All devices"
+                            else -> "${on.size} devices"
+                        }
+                        Box(Modifier.padding(start = 12.dp)) {
+                            TextButton(onClick = { open = true }) {
+                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                ZIcon(ZIcons.ChevronDown, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            ChoiceMenu(
+                                open, { open = false },
+                                listOf(MenuSection("Devices", hosts.map { d ->
+                                    MenuChoice(
+                                        d.name, d.id in shown,
+                                        supporting = if (d.online) null else "Offline",
+                                        leading = { ZIcon(deviceGlyph(d.platform), null, Modifier.size(20.dp)) },
+                                    ) { model.toggleDevice(d.id, hostIds) }
+                                })),
+                                keepOpen = true,
+                            )
+                        }
+                    }
+                }
                 if (projectsView) {
                     if (ws != null) {
                         // Several devices on: a Projects card each, as they
@@ -376,26 +406,7 @@ fun SessionsScreen(
                 val pinned = front.pinned.filter(keep)
                 val recent = front.recent.filter(keep)
                 val all = frontRows(ws).filter(keep)
-                if (byDevice) {
-                    // One list per device, the filter's chats in it.
-                    val rows = when (filter) {
-                        Filter.All -> all
-                        Filter.NeedsYou -> all.filter { it.indicator == ChatIndicator.AWAITING_INPUT }
-                        Filter.Working -> all.filter { it.indicator == ChatIndicator.WORKING || it.indicator == ChatIndicator.WAITING }
-                        Filter.Pinned -> pinned
-                    }
-                    for (d in hosts) {
-                        val mine = rows.filter { it.deviceId == d.id }
-                        if (d.id !in shown || mine.isEmpty()) continue
-                        val id = "activity.device." + d.id
-                        group(
-                            id, d.name, mine, actions,
-                            collapsed = id in collapsedGroups,
-                            onToggle = { model.setGroupCollapsed(id, id !in collapsedGroups) },
-                            icon = { ZIcon(deviceGlyph(d.platform), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                        )
-                    }
-                } else when {
+                when {
                     filter == Filter.All && groupByProject -> {
                         // One list per project, Pinned and all, no shelves.
                         for ((tree, rows) in activityGroups(all, owner)) {
@@ -444,34 +455,6 @@ fun SessionsScreen(
             onSettings = onSettings,
             account = model.accountName,
             actions = {
-                // The device switcher: the choice in words, its devices
-                // checked on and off with the menu kept open.
-                if (switcher) {
-                    var open by remember { mutableStateOf(false) }
-                    val on = hosts.filter { it.id in shown }
-                    val label = when (on.size) {
-                        1 -> on[0].name
-                        hosts.size -> "All devices"
-                        else -> "${on.size} devices"
-                    }
-                    Box {
-                        TextButton(onClick = { open = true }) {
-                            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
-                            ZIcon(ZIcons.ChevronDown, null, Modifier.size(16.dp))
-                        }
-                        ChoiceMenu(
-                            open, { open = false },
-                            listOf(MenuSection("Devices", hosts.map { d ->
-                                MenuChoice(
-                                    d.name, d.id in shown,
-                                    supporting = if (d.online) null else "Offline",
-                                    leading = { ZIcon(deviceGlyph(d.platform), null, Modifier.size(20.dp)) },
-                                ) { model.toggleDevice(d.id, hostIds) }
-                            })),
-                            keepOpen = true,
-                        )
-                    }
-                }
                 IconButton(onClick = onPullRequests) { ZIcon(ZIcons.PullRequest, "Pull requests", Modifier.size(24.dp)) }
             },
             menu = { open, dismiss ->
