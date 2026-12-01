@@ -6295,6 +6295,25 @@ impl Shell {
             .is_none()
             .then(|| menu.as_ref().map(|menu| menu.space_id.clone()))
             .flatten();
+        // A project with no checkout on this machine (or another device's
+        // "No project") names where it lives, muted after its name.
+        let device_tag = (!nested)
+            .then(|| {
+                let state = self.state.read(cx);
+                let local = state.local_device_id.as_deref();
+                if let Some(device) = key.strip_prefix("home:") {
+                    return (local != Some(device)).then(|| {
+                        format!("@ {}", state.device_name(device).unwrap_or("Unknown device"))
+                    });
+                }
+                let space = space
+                    .as_ref()
+                    .or_else(|| rows.first().and_then(|row| state.space_for_chat(&row.chat)))?;
+                let members = state.project_members(space);
+                (!members.iter().any(|m| local == Some(m.device_id.as_str())))
+                    .then(|| state.project_device_tag(&members, Utc::now()).0)
+            })
+            .flatten();
         let header = project_tree_row(
             theme,
             SharedString::from(format!("sidebar-project-{key}")),
@@ -6302,7 +6321,14 @@ impl Shell {
             nested,
             active,
             mark,
-            div().child(SharedString::from(label.to_string())),
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .child(SharedString::from(label.to_string()))
+                .children(device_tag.map(|tag| {
+                    div().text_color(theme.text_muted).child(SharedString::from(tag))
+                })),
             subline,
             Some(status),
             fold,
