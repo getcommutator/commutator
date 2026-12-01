@@ -3151,6 +3151,13 @@ fn project_tree_row(
     // branch line sits its icon a few px lower).
     let icon_size = SIDEBAR_ACTIVE_HARNESS_ICON_SIZE;
     let pitch = height + SIDEBAR_LIST_GAP;
+    let mid = icon_size / 2.0;
+    // The elbow's leg across, and its corner's radius (gpui caps a radius at
+    // half the box's narrower side). The lines are translucent, so no two
+    // pieces overlap: a line running on stops where the next elbow starts,
+    // and leaves an elbow where its corner starts to bend.
+    let leg = SIDEBAR_TREE_INDENT - mid - 3.0;
+    let bend = leg / 2.0;
     let slot = mark.map(|mark| {
         div()
             .flex_none()
@@ -3163,29 +3170,33 @@ fn project_tree_row(
             .when(depth > 0, |el| {
                 let top = if tree_first {
                     icon_size + 2.0 - pitch
+                } else if depth == 1 {
+                    // The line from the device above runs down to here.
+                    mid - leg
                 } else {
-                    icon_size / 2.0 - pitch
+                    // Off the row above's elbow, where it bends away.
+                    mid - pitch - bend
                 };
                 el.child(
                     div()
                         .absolute()
-                        .left(px(icon_size / 2.0 - SIDEBAR_TREE_INDENT))
+                        .left(px(mid - SIDEBAR_TREE_INDENT))
                         .top(px(top))
-                        .w(px(SIDEBAR_TREE_INDENT - icon_size / 2.0 - 3.0))
-                        .h(px(icon_size / 2.0 - top))
+                        .w(px(leg))
+                        .h(px(mid - top))
                         .border_l_1()
                         .border_b_1()
-                        .rounded_bl(px(6.0))
+                        .rounded_bl(px(bend))
                         .border_color(theme.text_muted.opacity(0.25)),
                 )
             })
             .when(line_through, |el| {
-                // At the project's icon: on down from a device's middle, or
-                // through a worktree's whole row under it.
+                // At the project's icon: on down from where a device's elbow
+                // bends, or through a worktree's row, to the next row's elbow.
                 let (x, top) = if depth == 2 {
-                    (icon_size / 2.0 - 2.0 * SIDEBAR_TREE_INDENT, icon_size / 2.0 - pitch)
+                    (mid - 2.0 * SIDEBAR_TREE_INDENT, mid - leg)
                 } else {
-                    (icon_size / 2.0 - SIDEBAR_TREE_INDENT, icon_size / 2.0)
+                    (mid - SIDEBAR_TREE_INDENT, mid - bend)
                 };
                 el.child(
                     div()
@@ -3193,7 +3204,7 @@ fn project_tree_row(
                         .left(px(x))
                         .top(px(top))
                         .w(px(1.0))
-                        .h(px(icon_size / 2.0 + pitch - top))
+                        .h(px(mid + pitch - leg - top))
                         .bg(theme.text_muted.opacity(0.25)),
                 )
             })
