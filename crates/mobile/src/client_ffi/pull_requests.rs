@@ -109,6 +109,8 @@ pub struct PullRequestItem {
     pub branch: String,
     /// The computer that listed it: the one to ask for its detail.
     pub device_id: String,
+    /// The project it was listed for (`ProjectView::group_key`): its icon.
+    pub project_key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -174,6 +176,7 @@ impl CoreClient {
                 .iter()
                 .map(|p| PullRequestItem {
                     device_id: listing.devices.get(&p.url).cloned().unwrap_or_default(),
+                    project_key: listing.projects.get(&p.url).cloned().unwrap_or_default(),
                     ..item(p)
                 })
                 .collect(),
@@ -272,6 +275,7 @@ fn item(p: &ChangeRequestListItem) -> PullRequestItem {
         author_avatar_url: p.author.avatar(&p.provider),
         branch: p.head_ref_name.clone(),
         device_id: String::new(),
+        project_key: String::new(),
     }
 }
 

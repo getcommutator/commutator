@@ -26,6 +26,8 @@ pub struct PullRequestListing {
     pub items: Vec<ChangeRequestListItem>,
     /// The device that listed each item, by its url: the one to ask for its detail.
     pub devices: std::collections::HashMap<String, String>,
+    /// The project (its `group_key`) each item was listed for, by its url.
+    pub projects: std::collections::HashMap<String, String>,
     pub failures: Vec<PullRequestFailure>,
     /// No project repository on an online device that GitHub or GitLab knows.
     pub no_repositories: bool,
@@ -48,21 +50,21 @@ impl Client {
         // A GitHub repository by name; any other remote (GitLab) by one of
         // its checkouts, which that device resolves.
         let mut seen = HashSet::new();
-        let targets: Vec<(Target, String)> = self
+        let targets: Vec<(Target, String, String)> = self
             .workspace()
             .projects
             .iter()
             .filter(|p| p.device_online && p.git_detected)
-            .map(|p| match &p.github_repo {
-                Some(repo) => (Target::Repository(repo.clone()), p.device_id.clone()),
-                None => (
-                    Target::Checkout(p.path.clone(), p.group_key.clone()),
-                    p.device_id.clone(),
-                ),
+            .map(|p| {
+                let target = match &p.github_repo {
+                    Some(repo) => Target::Repository(repo.clone()),
+                    None => Target::Checkout(p.path.clone(), p.group_key.clone()),
+                };
+                (target, p.device_id.clone(), p.group_key.clone())
             })
-            .filter(|(target, _)| seen.insert(target.key()))
+            .filter(|(target, _, _)| seen.insert(target.key()))
             .collect();
-        let pages = futures::future::join_all(targets.iter().map(|(target, device)| {
+        let pages = futures::future::join_all(targets.iter().map(|(target, device, _)| {
             let mut params = serde_json::json!({
                 "targetDeviceId": device,
                 "filter": filter,
@@ -89,12 +91,13 @@ impl Client {
             no_repositories: true,
             ..Default::default()
         };
-        for ((target, device_id), page) in targets.into_iter().zip(pages) {
+        for ((target, device_id, project), page) in targets.into_iter().zip(pages) {
             let error = match page {
                 Ok(page) => {
                     listing.no_repositories = false;
                     for item in &page.items {
                         listing.devices.insert(item.url.clone(), device_id.clone());
+                        listing.projects.insert(item.url.clone(), project.clone());
                     }
                     listing.items.extend(page.items);
                     continue;

@@ -336,15 +336,24 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
             })
         }
         func label(_ choices: [Choice], _ picked: String) -> String { choices.first { $0.value == picked }?.title ?? picked }
-        /// Who or what the loaded rows have, the most frequent first.
-        func names(_ key: KeyPath<PullRequestItem, String>, any: String, _ picked: WritableKeyPath<Filters, String>) -> UIMenu {
-            let counts = Dictionary(all.map { ($0[keyPath: key], 1) }, uniquingKeysWith: +)
+        /// Projects, the most frequent first, each behind its icon: the repository's
+        /// artwork once loaded, else its monogram, as Sessions' project picker has them.
+        func projectsMenu() -> UIMenu {
+            let counts = Dictionary(all.map { ($0.repository, 1) }, uniquingKeysWith: +)
             let ordered = counts.keys.sorted { (counts[$0]!, $1) > (counts[$1]!, $0) }
-            let current = f[keyPath: picked]
+            let keys = Dictionary(all.map { ($0.repository, $0.projectKey) }, uniquingKeysWith: { a, b in a.isEmpty ? b : a })
+            let projects = app.frontPage.projects
+            func icon(_ repo: String) -> UIImage {
+                guard let p = projects.first(where: { $0.id == "project:" + (keys[repo] ?? "") }) else {
+                    return ProjectTile.image(name: String(repo.split(separator: "/").last ?? ""), colorIndex: 0, side: 20)
+                }
+                let art = p.projectIds[p.main.id].flatMap { ProjectArt.tile(spaceId: $0, side: 20) }
+                return art ?? ProjectTile.image(name: p.name, colorIndex: p.colorIndex, side: 20)
+            }
             return UIMenu(options: .singleSelection, children: [
-                UIAction(title: any, image: UIImage(systemName: "square.stack"), state: current.isEmpty ? .on : .off) { [weak self] _ in self?.set { $0[keyPath: picked] = "" } },
-            ] + ordered.map { name in
-                UIAction(title: name, subtitle: "\(counts[name]!)", state: name == current ? .on : .off) { [weak self] _ in self?.set { $0[keyPath: picked] = name } }
+                UIAction(title: "All projects", image: UIImage(systemName: "square.stack"), state: f.repository.isEmpty ? .on : .off) { [weak self] _ in self?.set { $0.repository = "" } },
+            ] + ordered.map { repo in
+                UIAction(title: repo, subtitle: "\(counts[repo]!)", image: icon(repo), state: repo == f.repository ? .on : .off) { [weak self] _ in self?.set { $0.repository = repo } }
             })
         }
 
@@ -397,7 +406,7 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
             Self.chip(nil, symbol: "line.3.horizontal.decrease", active: active > 0, menu: first, chevron: false, label: "Sort and filters"),
             Self.chip(label(Self.states, f.state), symbol: nil, active: f.state != "open", menu: menu(Self.states, f.state, \.state)),
             Self.chip(f.repository.isEmpty ? "Project" : String(f.repository.split(separator: "/").last ?? ""), symbol: nil, active: !f.repository.isEmpty,
-                      menu: names(\.repository, any: "All projects", \.repository)),
+                      menu: projectsMenu()),
             Self.chip(label(Self.involvements, f.involvement), symbol: nil, active: f.involvement != "all", menu: menu(Self.involvements, f.involvement, \.involvement)),
             Self.chip(f.author.isEmpty ? "Author" : f.author, symbol: nil, active: !f.author.isEmpty, menu: authorsMenu()),
             Self.chip(f.labels.isEmpty ? "Labels" : f.labels.count == 1 ? f.labels[0] : "\(f.labels.count) labels", symbol: nil, active: !f.labels.isEmpty, menu: labelsMenu()),

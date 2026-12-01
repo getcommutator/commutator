@@ -10773,6 +10773,10 @@ public struct PullRequestItem: Equatable, Hashable {
      * The computer that listed it: the one to ask for its detail.
      */
     public var deviceId: String
+    /**
+     * The project it was listed for (`ProjectView::group_key`): its icon.
+     */
+    public var projectKey: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -10803,7 +10807,10 @@ public struct PullRequestItem: Equatable, Hashable {
          */branch: String, 
         /**
          * The computer that listed it: the one to ask for its detail.
-         */deviceId: String) {
+         */deviceId: String, 
+        /**
+         * The project it was listed for (`ProjectView::group_key`): its icon.
+         */projectKey: String) {
         self.url = url
         self.repository = repository
         self.provider = provider
@@ -10827,6 +10834,7 @@ public struct PullRequestItem: Equatable, Hashable {
         self.authorAvatarUrl = authorAvatarUrl
         self.branch = branch
         self.deviceId = deviceId
+        self.projectKey = projectKey
     }
 
     
@@ -10867,7 +10875,8 @@ public struct FfiConverterTypePullRequestItem: FfiConverterRustBuffer {
                 labels: FfiConverterSequenceTypePullRequestLabel.read(from: &buf), 
                 authorAvatarUrl: FfiConverterOptionString.read(from: &buf), 
                 branch: FfiConverterString.read(from: &buf), 
-                deviceId: FfiConverterString.read(from: &buf)
+                deviceId: FfiConverterString.read(from: &buf), 
+                projectKey: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -10895,6 +10904,7 @@ public struct FfiConverterTypePullRequestItem: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.authorAvatarUrl, into: &buf)
         FfiConverterString.write(value.branch, into: &buf)
         FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterString.write(value.projectKey, into: &buf)
     }
 }
 
