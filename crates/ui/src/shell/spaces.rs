@@ -3122,6 +3122,8 @@ fn project_tree_row(
     // A worktree whose device has another after it, or such a device: the
     // line from the project's icon runs on past it.
     line_through: bool,
+    // A device row (a worktree steps in to depth 1 too while devices hide).
+    device: bool,
     active: bool,
     mark: Option<AnyElement>,
     label: gpui::Div,
@@ -3170,7 +3172,7 @@ fn project_tree_row(
             .when(depth > 0, |el| {
                 let top = if tree_first {
                     icon_size + 2.0 - pitch
-                } else if depth == 1 {
+                } else if depth == 1 && device {
                     // The line from the device above runs down to here.
                     mid - leg
                 } else {
@@ -6755,6 +6757,7 @@ impl Shell {
             if depth == 2 && !self.settings.sidebar_show_devices { 1 } else { depth },
             tree_first,
             line_through,
+            depth == 1,
             active,
             mark,
             div()
@@ -7032,6 +7035,7 @@ impl Shell {
             if self.settings.sidebar_show_devices { 2 } else { 1 },
             tree_first,
             line_through,
+            false,
             false,
             mark,
             label,
