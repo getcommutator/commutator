@@ -396,14 +396,14 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
         return [
             Self.chip(nil, symbol: "line.3.horizontal.decrease", active: active > 0, menu: first, chevron: false, label: "Sort and filters"),
             Self.chip(label(Self.states, f.state), symbol: nil, active: f.state != "open", menu: menu(Self.states, f.state, \.state)),
+            Self.chip(f.repository.isEmpty ? "Project" : String(f.repository.split(separator: "/").last ?? ""), symbol: nil, active: !f.repository.isEmpty,
+                      menu: names(\.repository, any: "All projects", \.repository)),
             Self.chip(label(Self.involvements, f.involvement), symbol: nil, active: f.involvement != "all", menu: menu(Self.involvements, f.involvement, \.involvement)),
             Self.chip(f.author.isEmpty ? "Author" : f.author, symbol: nil, active: !f.author.isEmpty, menu: authorsMenu()),
             Self.chip(f.labels.isEmpty ? "Labels" : f.labels.count == 1 ? f.labels[0] : "\(f.labels.count) labels", symbol: nil, active: !f.labels.isEmpty, menu: labelsMenu()),
             Self.chip(f.review == "all" ? "Review" : label(Self.reviews, f.review), symbol: nil, active: f.review != "all", menu: menu(Self.reviews, f.review, \.review)),
             Self.chip(f.checks == "all" ? "Checks" : label(Self.checks, f.checks), symbol: nil, active: f.checks != "all", menu: menu(Self.checks, f.checks, \.checks)),
             Self.chip(f.draft == "all" ? "Draft" : label(Self.drafts, f.draft), symbol: nil, active: f.draft != "all", menu: menu(Self.drafts, f.draft, \.draft)),
-            Self.chip(f.repository.isEmpty ? "Project" : String(f.repository.split(separator: "/").last ?? ""), symbol: nil, active: !f.repository.isEmpty,
-                      menu: names(\.repository, any: "All projects", \.repository)),
         ]
     }
 
