@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -338,10 +339,26 @@ fun SessionsScreen(
                             hosts.size -> "All devices"
                             else -> "${on.size} devices"
                         }
-                        Box(Modifier.padding(start = 12.dp)) {
-                            TextButton(onClick = { open = true }) {
-                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                ZIcon(ZIcons.ChevronDown, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        // The filter pill (Pull requests'): filled while some
+                        // devices are off, the devices on as glyphs.
+                        val active = on.size < hosts.size
+                        Box(Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp)) {
+                            Surface(
+                                onClick = { open = true },
+                                shape = RoundedCornerShape(50),
+                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            ) {
+                                Row(
+                                    Modifier.heightIn(min = 40.dp).padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    on.take(3).forEach { ZIcon(deviceGlyph(it.platform), null, Modifier.size(18.dp)) }
+                                    Spacer(Modifier.width(2.dp))
+                                    Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    ZIcon(ZIcons.ChevronDown, null, Modifier.size(16.dp))
+                                }
                             }
                             ChoiceMenu(
                                 open, { open = false },
