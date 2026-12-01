@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -326,18 +327,6 @@ fun SessionsScreen(
                         }
                     }
                 }
-                if (switcher) {
-                    item("devices") {
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            for (d in hosts) {
-                                Pill(d.name, d.id in shown, onClick = { model.toggleDevice(d.id, hostIds) }, icon = deviceGlyph(d.platform))
-                            }
-                        }
-                    }
-                }
                 if (projectsView) {
                     if (ws != null) {
                         // Several devices on: a Projects card each, as they
@@ -454,7 +443,37 @@ fun SessionsScreen(
             onSearch = onSearch,
             onSettings = onSettings,
             account = model.accountName,
-            actions = { IconButton(onClick = onPullRequests) { ZIcon(ZIcons.PullRequest, "Pull requests", Modifier.size(24.dp)) } },
+            actions = {
+                // The device switcher: the choice in words, its devices
+                // checked on and off with the menu kept open.
+                if (switcher) {
+                    var open by remember { mutableStateOf(false) }
+                    val on = hosts.filter { it.id in shown }
+                    val label = when (on.size) {
+                        1 -> on[0].name
+                        hosts.size -> "All devices"
+                        else -> "${on.size} devices"
+                    }
+                    Box {
+                        TextButton(onClick = { open = true }) {
+                            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
+                            ZIcon(ZIcons.ChevronDown, null, Modifier.size(16.dp))
+                        }
+                        ChoiceMenu(
+                            open, { open = false },
+                            listOf(MenuSection("Devices", hosts.map { d ->
+                                MenuChoice(
+                                    d.name, d.id in shown,
+                                    supporting = if (d.online) null else "Offline",
+                                    leading = { ZIcon(deviceGlyph(d.platform), null, Modifier.size(20.dp)) },
+                                ) { model.toggleDevice(d.id, hostIds) }
+                            })),
+                            keepOpen = true,
+                        )
+                    }
+                }
+                IconButton(onClick = onPullRequests) { ZIcon(ZIcons.PullRequest, "Pull requests", Modifier.size(24.dp)) }
+            },
             menu = { open, dismiss ->
                 val views = listOf(
                     MenuAction("Chats", ZIcons.Chat, checked = !projectsView) { model.setProjectsView(false) },

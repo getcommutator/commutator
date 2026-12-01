@@ -297,7 +297,13 @@ fun MentionSuggestions(model: ComposerModel, search: suspend (String) -> List<Fi
 
 /** An expressive choice menu: one group, inline section labels, a trailing check on the choice. */
 @Composable
-fun ChoiceMenu(expanded: Boolean, onDismiss: () -> Unit, sections: List<MenuSection>) {
+fun ChoiceMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    sections: List<MenuSection>,
+    // Checkboxes rather than a pick: a tap leaves the menu open for more.
+    keepOpen: Boolean = false,
+) {
     DropdownMenuPopup(expanded = expanded, onDismissRequest = onDismiss) {
         val groups = sections.filter { it.choices.isNotEmpty() }
         val all = groups.sumOf { it.choices.size }
@@ -310,7 +316,7 @@ fun ChoiceMenu(expanded: Boolean, onDismiss: () -> Unit, sections: List<MenuSect
                         selected = choice.selected,
                         onClick = {
                             choice.onClick()
-                            onDismiss()
+                            if (!keepOpen) onDismiss()
                         },
                         text = { Text(choice.label) },
                         supportingText = choice.supporting?.let { { Text(it) } },
