@@ -2711,6 +2711,48 @@ fn organized_by_project(organization: SidebarOrganization) -> bool {
     matches!(organization, ByProject | ProjectThenDevice | DeviceThenProject)
 }
 
+/// A two-level sidebar's nested group sits this far in from its outer one,
+/// room for the tree line's elbow.
+const SIDEBAR_TREE_INDENT: f32 = 20.0;
+/// Room between a header's icon and the tree line leaving it.
+const SIDEBAR_TREE_ICON_GAP: f32 = 8.5;
+/// How far above a nested group the line reaches up toward its outer
+/// header's icon (that group's empty body and the gap to the icon).
+const SIDEBAR_TREE_RISE: f32 = SIDEBAR_DISCLOSURE_BODY_INSET + SIDEBAR_DISCLOSURE_HEADER_HEIGHT / 2.0
+    - SIDEBAR_TREE_ICON_GAP;
+/// Where a header icon's middle sits across the row.
+const SIDEBAR_TREE_X: f32 = Theme::SPACE_SM + SIDEBAR_ACTIVE_HARNESS_ICON_SIZE / 2.0;
+
+/// The tree line's rounded `└` under a header icon, from `top` down to
+/// `bottom` and across to `right`.
+fn tree_elbow(top: f32, bottom: f32, right: f32, color: gpui::Hsla) -> gpui::Div {
+    div()
+        .absolute()
+        .left(px(SIDEBAR_TREE_X))
+        .top(px(top))
+        .w(px(right - SIDEBAR_TREE_X))
+        .h(px(bottom - top))
+        .border_l_1()
+        .border_b_1()
+        .rounded_bl(px(6.0))
+        .border_color(color)
+}
+
+/// The tree line straight down under a header icon from `top`: `height`
+/// long, or to the bottom when `None`.
+fn tree_stem(top: f32, height: Option<f32>, color: gpui::Hsla) -> gpui::Div {
+    div()
+        .absolute()
+        .left(px(SIDEBAR_TREE_X))
+        .top(px(top))
+        .w(px(1.0))
+        .bg(color)
+        .map(|el| match height {
+            Some(height) => el.h(px(height)),
+            None => el.bottom_0(),
+        })
+}
+
 /// The view-menu row shown in slot `ix`: Organize lists By project above By
 /// device when projects are the outer level.
 fn sidebar_view_row_at(ix: usize, organization: SidebarOrganization) -> usize {
@@ -7372,6 +7414,18 @@ impl Shell {
             organization,
             SidebarOrganization::ProjectThenDevice | SidebarOrganization::DeviceThenProject
         );
+        // Nested groups with a sibling after them: their tree line runs on
+        // past their chats to the next one's header.
+        let continued: HashSet<String> = sections
+            .iter()
+            .zip(sections.iter().skip(1))
+            .filter_map(|((group, _), (next, _))| {
+                let key = &group.as_ref()?.0;
+                let parent = worktree_parents.get(key)?;
+                (worktree_parents.get(&next.as_ref()?.0) == Some(parent)).then(|| key.clone())
+            })
+            .collect();
+        let tree_line = theme.text_muted.opacity(0.25);
         let mut slot = 0usize;
         let mut rendered = Vec::new();
         let mut moving_row = None;
@@ -7643,12 +7697,30 @@ impl Shell {
                     .sum::<f32>()
                 + SIDEBAR_LIST_GAP * row_count.saturating_sub(1) as f32;
             self.begin_queued_sidebar_reveal(&motion_key, !collapsed, body_height);
+            // A nested group in two levels hangs off its outer group's icon
+            // by a tree line, and its chats off its own.
+            let tree = two_level && nested_groups.contains(&key);
+            // Down to the last chat's middle, in the body's coordinates.
+            let last_row_middle = rendered_rows.last().map(|(_, last, _)| {
+                SIDEBAR_DISCLOSURE_BODY_INSET
+                    + rendered_rows
+                        .iter()
+                        .map(|(_, height, _)| height + SIDEBAR_LIST_GAP)
+                        .sum::<f32>()
+                    - SIDEBAR_LIST_GAP
+                    - last / 2.0
+            });
             let body = div()
                 .w_full()
+                .relative()
                 .flex()
                 .flex_col()
                 .pt(px(SIDEBAR_DISCLOSURE_BODY_INSET))
                 .gap(px(SIDEBAR_LIST_GAP))
+                .when(tree, |el| el.pl(px(SIDEBAR_TREE_INDENT)))
+                .when_some(last_row_middle.filter(|_| tree), |el, bottom| {
+                    el.child(tree_elbow(0.0, bottom, SIDEBAR_TREE_INDENT + 4.0, tree_line))
+                })
                 .children(rendered_rows.into_iter().map(|(_, _, row)| row))
                 .when(extra_gap > 0.0, |el| {
                     el.child(
@@ -7811,7 +7883,36 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .pt(px(SIDEBAR_SECTION_GAP))
-                .when(nested, |el| el.pl(px(SIDEBAR_WORKTREE_INDENT)))
+                .when(nested && !tree, |el| el.pl(px(SIDEBAR_WORKTREE_INDENT)))
+                .when(tree, |el| {
+                    let header_middle = SIDEBAR_SECTION_GAP + SIDEBAR_DISCLOSURE_HEADER_HEIGHT / 2.0;
+                    let header_bottom = SIDEBAR_SECTION_GAP + SIDEBAR_DISCLOSURE_HEADER_HEIGHT;
+                    // From under the outer header's icon, round into this
+                    // header just short of its icon.
+                    el.relative()
+                        .pl(px(SIDEBAR_TREE_INDENT))
+                        .child(tree_elbow(
+                            -SIDEBAR_TREE_RISE,
+                            header_middle,
+                            SIDEBAR_TREE_INDENT + Theme::SPACE_SM - 3.0,
+                            tree_line,
+                        ))
+                        .when(continued.contains(&key), |el| {
+                            el.child(tree_stem(header_middle, None, tree_line))
+                        })
+                        // Under this header's icon, down to its body.
+                        .when(!collapsed && row_count > 0, |el| {
+                            el.child(
+                                div().absolute().left(px(SIDEBAR_TREE_INDENT)).top_0().size_full().child(
+                                    tree_stem(
+                                        header_middle + SIDEBAR_TREE_ICON_GAP,
+                                        Some(header_bottom - header_middle - SIDEBAR_TREE_ICON_GAP),
+                                        tree_line,
+                                    ),
+                                ),
+                            )
+                        })
+                })
                 .child(header)
                 .child(body)
                 .into_any_element();
