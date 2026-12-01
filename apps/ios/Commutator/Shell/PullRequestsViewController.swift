@@ -353,7 +353,7 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
             return UIMenu(options: .singleSelection, children: [
                 UIAction(title: "All projects", image: UIImage(systemName: "square.stack"), state: f.repository.isEmpty ? .on : .off) { [weak self] _ in self?.set { $0.repository = "" } },
             ] + ordered.map { repo in
-                UIAction(title: repo, subtitle: "\(counts[repo]!)", image: icon(repo), state: repo == f.repository ? .on : .off) { [weak self] _ in self?.set { $0.repository = repo } }
+                UIAction(title: repo, image: icon(repo), state: repo == f.repository ? .on : .off) { [weak self] _ in self?.set { $0.repository = repo } }
             })
         }
 
