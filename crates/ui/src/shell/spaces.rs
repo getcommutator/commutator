@@ -1085,12 +1085,13 @@ mod pinned_session_tests {
                         "local:/src/wt/lucky-river".into(),
                         // Named after its first chat, the oldest one.
                         "app / tree-old".into(),
-                        Some("app".into())
+                        Some("app@local".into())
                     )
                 );
+                // The project's own checkout: its device's group, under it.
                 assert_eq!(
                     sidebar_worktree_group(state, &shell.settings.worktree_names, chat("main-mid")),
-                    ("app".into(), "app".into(), None)
+                    ("app@local".into(), "app".into(), Some("app".into()))
                 );
             })
             .unwrap();
@@ -2569,6 +2570,7 @@ pub(super) fn pinned_drag_snapshot_is_valid(
     snapshot_ids.iter().any(|id| id == dragged_id) && snapshot_ids == current_ids
 }
 
+#[derive(Clone)]
 struct ActiveChatRow {
     status: ChatIndicator,
     chat: commutator_proto::Chat,
@@ -2956,6 +2958,12 @@ fn sidebar_worktree_group(
     chat: &commutator_proto::Chat,
 ) -> (String, String, Option<String>) {
     let (project_key, project) = sidebar_project_group(state, chat);
+    // A project's chats sit under the device they run on: its own
+    // checkout's in the device's group, a worktree's nested under that.
+    // Its label stays the project's (the Agents panel's place); the
+    // Projects row names the device itself.
+    let device = (state.space_for_chat(chat).is_some())
+        .then(|| sidebar_device_group_key(&project_key, &chat.device_id));
     let trim = |path: &str| path.trim().trim_end_matches(['/', '\\']).to_string();
     let space_path = state.space_for_chat(chat).map(|space| trim(&space.path));
     let folder = chat.cwd.as_deref().map(trim).filter(|cwd| !cwd.is_empty());
@@ -2989,11 +2997,19 @@ fn sidebar_worktree_group(
             (
                 key.clone(),
                 format!("{project} / {name}"),
-                Some(project_key),
+                Some(device.unwrap_or(project_key)),
             )
         }
-        _ => (project_key, project, None),
+        _ => match device {
+            Some(device) => (device, project, Some(project_key)),
+            None => (project_key, project, None),
+        },
     }
+}
+
+/// The Projects sidebar's group for a project on one device.
+fn sidebar_device_group_key(project_key: &str, device_id: &str) -> String {
+    format!("{project_key}@{device_id}")
 }
 
 /// The listed worktrees of each project in `project_keys` that no group
@@ -3021,7 +3037,7 @@ fn sidebar_closed_worktrees(
             );
             if !group_keys.contains(key.as_str()) {
                 closed
-                    .entry(project.clone())
+                    .entry(sidebar_device_group_key(&project, &space.device_id))
                     .or_default()
                     .push((space.id.clone(), worktree.clone()));
             }
@@ -3044,11 +3060,14 @@ fn nest_worktree_groups<T>(
         .collect();
     let root = |key: &Option<String>| {
         key.as_ref().map(|key| {
-            parents
-                .get(key)
+            let mut root = key;
+            while let Some(parent) = parents
+                .get(root)
                 .filter(|parent| keys.iter().any(|k| k.as_ref() == Some(*parent)))
-                .unwrap_or(key)
-                .clone()
+            {
+                root = parent;
+            }
+            root.clone()
         })
     };
     let roots: Vec<Option<String>> = keys.iter().map(root).collect();
@@ -3085,8 +3104,12 @@ fn project_tree_row(
     theme: &Theme,
     id: SharedString,
     compact: bool,
-    nested: bool,
+    // 0 a project, 1 a device, 2 a worktree: each steps in a level.
+    depth: usize,
     tree_first: bool,
+    // A worktree whose device has another after it, or such a device: the
+    // line from the project's icon runs on past it.
+    line_through: bool,
     active: bool,
     mark: Option<AnyElement>,
     label: gpui::Div,
@@ -3125,7 +3148,7 @@ fn project_tree_row(
             .items_center()
             .justify_center()
             .child(mark)
-            .when(nested, |el| {
+            .when(depth > 0, |el| {
                 let top = if tree_first {
                     icon_size + 2.0 - pitch
                 } else {
@@ -3144,8 +3167,28 @@ fn project_tree_row(
                         .border_color(theme.text_muted.opacity(0.25)),
                 )
             })
+            .when(line_through, |el| {
+                // At the project's icon: on down from a device's middle, or
+                // through a worktree's whole row under it.
+                let (x, top) = if depth == 2 {
+                    (icon_size / 2.0 - 2.0 * SIDEBAR_TREE_INDENT, icon_size / 2.0 - pitch)
+                } else {
+                    (icon_size / 2.0 - SIDEBAR_TREE_INDENT, icon_size / 2.0)
+                };
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(top))
+                        .w(px(1.0))
+                        .h(px(icon_size / 2.0 + pitch - top))
+                        .bg(theme.text_muted.opacity(0.25)),
+                )
+            })
     });
-    let row = row.when(nested, |el| el.pl(px(8.0 + SIDEBAR_TREE_INDENT)));
+    let row = row.when(depth > 0, |el| {
+        el.pl(px(8.0 + SIDEBAR_TREE_INDENT * depth as f32))
+    });
     let row = if compact {
         row.children(slot).child(label)
     } else {
@@ -6064,13 +6107,19 @@ impl Shell {
                 .map(|(key, _, parent, _)| (key, parent))
                 .collect();
         }
-        chats
+        let mut parents: HashMap<String, String> = chats
             .iter()
             .filter_map(|chat| match sidebar_worktree_group(state, &self.settings.worktree_names, chat) {
                 (key, _, Some(parent)) => Some((key, parent)),
                 _ => None,
             })
-            .collect()
+            .collect();
+        // Every checkout's device group under its project, chats or none.
+        for space in &state.spaces {
+            let project = commutator_proto::view::project_key(space);
+            parents.insert(sidebar_device_group_key(&project, &space.device_id), project);
+        }
+        parents
     }
 
     /// An outer group's label by key, in a two-level organization (its
@@ -6364,25 +6413,33 @@ impl Shell {
         rendered: &mut Vec<(String, f32, AnyElement)>,
         section_ix: usize,
         section_roots: &[Option<String>],
+        // Each section's device group, and those whose tree line runs on.
+        section_devices: &[Option<String>],
+        devices_continued: &HashSet<String>,
         closed_worktrees: &mut HashMap<String, Vec<(String, commutator_proto::RepoRef)>>,
-        // Whether the next worktree row is its project's first.
+        // Whether the next worktree row is its device's first.
         tree_first: &mut bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = section_roots[section_ix].as_ref() else {
+        let (Some(root), Some(device)) = (
+            section_roots[section_ix].as_ref(),
+            section_devices[section_ix].as_ref(),
+        ) else {
             return;
         };
-        let last_of_project = section_roots
+        let last_of_device = section_devices
             .get(section_ix + 1)
-            .is_none_or(|next| next.as_ref() != Some(root));
+            .is_none_or(|next| next.as_ref() != Some(device));
         let project_open = !self
             .sidebar_collapsed_groups
             .contains(&self.sidebar_group_collapse_key(root));
-        if last_of_project && project_open {
-            for (space_id, worktree) in closed_worktrees.remove(root).unwrap_or_default() {
+        if last_of_device && project_open {
+            let line_through = devices_continued.contains(device);
+            for (space_id, worktree) in closed_worktrees.remove(device).unwrap_or_default() {
                 rendered.push(self.render_closed_worktree_row(
                     std::mem::take(tree_first),
+                    line_through,
                     space_id,
                     worktree,
                     theme,
@@ -6401,8 +6458,11 @@ impl Shell {
         key: &str,
         label: &str,
         rows: &[ActiveChatRow],
-        nested: bool,
+        // 0 a project, 1 a device holding it, 2 a worktree there.
+        depth: usize,
         tree_first: bool,
+        // Its device has another after it: the tree line runs on past it.
+        line_through: bool,
         // `Some(open)` on a project with worktrees under it: its chevron
         // folds them away (Shepherd's project fold).
         fold_open: Option<bool>,
@@ -6415,6 +6475,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> (String, f32, AnyElement) {
+        let nested = depth == 2;
         let fold = fold_open.map(|open| {
             let collapse_key = self.sidebar_group_collapse_key(key);
             let chevron =
@@ -6452,6 +6513,19 @@ impl Shell {
         let mark = if nested {
             Some(
                 icon(icons::WORKTREE)
+                    .size(px(SIDEBAR_ACTIVE_HARNESS_ICON_SIZE))
+                    .text_color(sidebar_header_glyph(theme))
+                    .into_any_element(),
+            )
+        } else if depth == 1 {
+            // A device holding the project: its kind's glyph.
+            let state = self.state.read(cx);
+            let glyph = space
+                .as_ref()
+                .and_then(|space| state.devices.iter().find(|d| d.id == space.device_id))
+                .map_or(icons::LAPTOP, |device| device_glyph(&device.platform));
+            Some(
+                icon(glyph)
                     .size(px(SIDEBAR_ACTIVE_HARNESS_ICON_SIZE))
                     .text_color(sidebar_header_glyph(theme))
                     .into_any_element(),
@@ -6577,7 +6651,8 @@ impl Shell {
             .flatten();
         // A project with no checkout on this machine (or another device's
         // "No project") names where it lives, muted after its name.
-        let device_tag = (!nested)
+        let device_tag = key
+            .starts_with("home:")
             .then(|| {
                 let state = self.state.read(cx);
                 let local = state.local_device_id.as_deref();
@@ -6598,8 +6673,9 @@ impl Shell {
             theme,
             SharedString::from(format!("sidebar-project-{key}")),
             self.settings.sidebar_compact,
-            nested,
+            depth,
             tree_first,
+            line_through,
             active,
             mark,
             div()
@@ -6753,6 +6829,7 @@ impl Shell {
     fn render_closed_worktree_row(
         &self,
         tree_first: bool,
+        line_through: bool,
         space_id: String,
         worktree: commutator_proto::RepoRef,
         theme: &Theme,
@@ -6873,8 +6950,9 @@ impl Shell {
             theme,
             SharedString::from(format!("sidebar-closed-worktree-{path}")),
             self.settings.sidebar_compact,
-            true,
+            2,
             tree_first,
+            line_through,
             false,
             mark,
             label,
@@ -7238,9 +7316,22 @@ impl Shell {
                     .any(|(group, _)| group.as_ref().is_some_and(|(k, _)| *k == key))
                 {
                     let label = state.representative_space(space).display_name().to_string();
-                    regular_groups.push((Some((key, label)), Vec::new()));
+                    regular_groups.push((Some((key.clone(), label)), Vec::new()));
+                }
+                // And each device holding it, under it.
+                let device = sidebar_device_group_key(&key, &space.device_id);
+                if !regular_groups
+                    .iter()
+                    .any(|(group, _)| group.as_ref().is_some_and(|(k, _)| *k == device))
+                {
+                    let label = state
+                        .device_name(&space.device_id)
+                        .unwrap_or("Unknown device")
+                        .to_string();
+                    regular_groups.push((Some((device, label)), Vec::new()));
                 }
             }
+            let local = state.local_device_id.clone();
             let manual = &self.settings.space_order;
             let rank = |key: &str| {
                 (
@@ -7248,12 +7339,27 @@ impl Shell {
                     added.iter().position(|k| k == key).unwrap_or(usize::MAX),
                 )
             };
+            // A project, then each device holding it (this one first, then
+            // by name), each followed by its worktrees by name.
             regular_groups.sort_by_cached_key(|(group, _)| match group {
                 Some((key, label)) => {
-                    let root = worktree_parents.get(key).unwrap_or(key);
-                    (rank(root), root.clone(), root != key, label.clone())
+                    let mut chain = vec![key.clone()];
+                    while let Some(parent) = worktree_parents.get(chain.last().unwrap()) {
+                        chain.push(parent.clone());
+                    }
+                    let root = chain.last().unwrap().clone();
+                    let device = (chain.len() >= 2).then(|| chain[chain.len() - 2].clone());
+                    let device_rank = device.as_ref().map(|device| {
+                        let id = device.strip_prefix(&format!("{root}@")).unwrap_or(device);
+                        (
+                            local.as_deref() != Some(id),
+                            state.device_name(id).unwrap_or_default().to_lowercase(),
+                            device.clone(),
+                        )
+                    });
+                    (rank(&root), root, device_rank, chain.len(), label.clone())
                 }
-                None => ((usize::MAX, usize::MAX), String::new(), false, String::new()),
+                None => ((usize::MAX, usize::MAX), String::new(), None, 0, String::new()),
             });
         }
         let regular_groups = nest_worktree_groups(regular_groups, &worktree_parents);
@@ -7420,17 +7526,72 @@ impl Shell {
         // Each section's project: its own key, or the project a nested
         // worktree group sits under. The project's last section is followed
         // by its worktrees that have no chats.
-        let section_roots: Vec<Option<String>> = sections
+        // Each section's chain of drawn groups, itself first: a worktree's
+        // is worktree, device, project.
+        let section_chains: Vec<Vec<String>> = sections
             .iter()
             .map(|(group, _)| {
-                group
-                    .as_ref()
-                    .map(|(key, _)| match worktree_parents.get(key) {
-                        Some(parent) if nested_groups.contains(key) => parent.clone(),
-                        _ => key.clone(),
-                    })
+                let mut chain: Vec<String> = group.iter().map(|(key, _)| key.clone()).collect();
+                while let Some(parent) = chain
+                    .last()
+                    .filter(|key| nested_groups.contains(*key))
+                    .and_then(|key| worktree_parents.get(key))
+                {
+                    chain.push(parent.clone());
+                }
+                chain
             })
             .collect();
+        let section_roots: Vec<Option<String>> =
+            section_chains.iter().map(|chain| chain.last().cloned()).collect();
+        // The Projects sidebar's device group each section sits in (itself
+        // or its worktree's), where that device's unopened worktrees follow.
+        let section_devices: Vec<Option<String>> = section_chains
+            .iter()
+            .map(|chain| (chain.len() >= 2).then(|| chain[chain.len() - 2].clone()))
+            .collect();
+        // Device groups with another device of their project after them:
+        // the tree line runs on past their worktrees.
+        let devices_continued: HashSet<String> = section_chains
+            .iter()
+            .enumerate()
+            .filter(|(_, chain)| chain.len() == 2)
+            .filter(|(ix, chain)| {
+                section_chains[ix + 1..]
+                    .iter()
+                    .any(|later| later.len() == 2 && later[1] == chain[1])
+            })
+            .map(|(_, chain)| chain[0].clone())
+            .collect();
+        // Each project-on-a-device's checkout, for its device row.
+        let device_spaces: HashMap<String, commutator_proto::Space> = self
+            .state
+            .read(cx)
+            .spaces
+            .iter()
+            .map(|space| {
+                (
+                    sidebar_device_group_key(
+                        &commutator_proto::view::project_key(space),
+                        &space.device_id,
+                    ),
+                    space.clone(),
+                )
+            })
+            .collect();
+        // A project row stands for its devices' own checkouts' chats: its
+        // status, and the latest one a click opens.
+        let mut device_rows: HashMap<String, Vec<ActiveChatRow>> = HashMap::new();
+        if self.settings.sidebar_view == SidebarView::Projects {
+            for (chain, (_, rows)) in section_chains.iter().zip(&sections) {
+                if chain.len() == 2 {
+                    device_rows
+                        .entry(chain[1].clone())
+                        .or_default()
+                        .extend(rows.iter().cloned());
+                }
+            }
+        }
         // Each project's space, this device's checkout first: a project row
         // with no chat of its own takes its icon, menu and new chats from it.
         let project_spaces: HashMap<String, commutator_proto::Space> = {
@@ -7471,7 +7632,9 @@ impl Shell {
             })
             .collect();
         let tree_line = theme.text_muted.opacity(0.25);
-        // Projects sidebar: whether the next worktree row is its project's first.
+        // Projects sidebar: whether the next device row is its project's
+        // first, and the next worktree row its device's.
+        let mut device_first = true;
         let mut tree_first = true;
         let mut slot = 0usize;
         let mut rendered = Vec::new();
@@ -7519,33 +7682,67 @@ impl Shell {
             if self.settings.sidebar_view == SidebarView::Projects && project_group && !pinned_group
             {
                 if let Some((key, label)) = group.as_ref() {
-                    let nested = nested_groups.contains(key);
+                    // 0 a project, 1 a device holding it, 2 a worktree there.
+                    let depth = section_chains[section_ix].len().saturating_sub(1);
                     let root = section_roots[section_ix].clone().unwrap_or_else(|| key.clone());
                     let folded = self
                         .sidebar_collapsed_groups
                         .contains(&self.sidebar_group_collapse_key(&root));
-                    if nested && folded {
+                    if depth > 0 && folded {
                         continue; // under its folded project
                     }
-                    let has_worktrees = section_roots
+                    let has_children = section_roots
                         .iter()
                         .filter(|r| r.as_deref() == Some(key.as_str()))
                         .count()
-                        > 1
-                        || closed_worktrees.get(key).is_some_and(|trees| !trees.is_empty());
-                    // A project row starts its worktrees' tree afresh.
-                    let first = !nested || std::mem::take(&mut tree_first);
-                    tree_first = !nested;
+                        > 1;
+                    // Tree lines: whether this row is the first under its
+                    // parent, and whether its device's line runs on past it.
+                    let first = match depth {
+                        1 => std::mem::replace(&mut device_first, false),
+                        2 => std::mem::replace(&mut tree_first, false),
+                        _ => true,
+                    };
+                    match depth {
+                        0 => device_first = true,
+                        1 => tree_first = true,
+                        _ => {}
+                    }
+                    let line_through = section_devices[section_ix]
+                        .as_ref()
+                        .is_some_and(|device| devices_continued.contains(device));
+                    let (rows, space, selected) = match depth {
+                        // A project stands for its devices' chats, lit only
+                        // while folded (a device row is lit instead).
+                        0 => (
+                            device_rows.remove(key).unwrap_or_default(),
+                            project_space,
+                            selected.as_deref().filter(|_| folded),
+                        ),
+                        1 => (rows, device_spaces.get(key).cloned(), selected.as_deref()),
+                        _ => (rows, project_space, selected.as_deref()),
+                    };
+                    let device_label = (depth == 1)
+                        .then(|| space.as_ref())
+                        .flatten()
+                        .map(|space| {
+                            self.state
+                                .read(cx)
+                                .device_name(&space.device_id)
+                                .unwrap_or("Unknown device")
+                                .to_string()
+                        });
                     let row = self.render_project_tree_row(
                         key,
-                        label,
+                        device_label.as_deref().unwrap_or(label),
                         &rows,
-                        nested,
+                        depth,
                         first,
-                        (!nested && has_worktrees).then_some(!folded),
-                        header_icon_chat,
-                        project_space,
-                        selected.as_deref(),
+                        line_through,
+                        (depth == 0 && has_children).then_some(!folded),
+                        header_icon_chat.filter(|_| depth == 0),
+                        space,
+                        selected,
                         Some(&project_order),
                         theme,
                         cx,
@@ -7555,6 +7752,8 @@ impl Shell {
                         &mut rendered,
                         section_ix,
                         &section_roots,
+                        &section_devices,
+                        &devices_continued,
                         &mut closed_worktrees,
                         &mut tree_first,
                         theme,
@@ -7976,6 +8175,8 @@ impl Shell {
                 &mut rendered,
                 section_ix,
                 &section_roots,
+                &section_devices,
+                &devices_continued,
                 &mut closed_worktrees,
                 &mut tree_first,
                 theme,
@@ -10297,7 +10498,7 @@ mod tests {
         let projects = ["app".to_string()].into();
         let groups = ["app", "mac:/wt/busy"].into();
         let closed = sidebar_closed_worktrees(&[space], &listed, &projects, &groups);
-        let names: Vec<&str> = closed["app"].iter().map(|(_, t)| t.name.as_str()).collect();
+        let names: Vec<&str> = closed["app@mac"].iter().map(|(_, t)| t.name.as_str()).collect();
         assert_eq!(names, ["idle"], "a worktree with chats has its own group");
 
         // A worktree's group follows its project, whichever is newer.
