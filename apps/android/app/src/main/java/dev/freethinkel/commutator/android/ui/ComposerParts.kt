@@ -314,6 +314,7 @@ fun ChoiceMenu(
                 section.choices.forEach { choice ->
                     DropdownMenuItem(
                         selected = choice.selected,
+                        enabled = choice.enabled,
                         onClick = {
                             choice.onClick()
                             if (!keepOpen) onDismiss()

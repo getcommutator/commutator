@@ -143,6 +143,8 @@ class MenuChoice(
     val selected: Boolean = false,
     val supporting: String? = null,
     val leading: (@Composable () -> Unit)? = null,
+    /** Greyed out and not tappable. */
+    val enabled: Boolean = true,
     val onClick: () -> Unit,
 )
 

@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import dev.freethinkel.commutator.android.core.AppModel
+import dev.freethinkel.commutator.android.core.ProjectTree
 import dev.freethinkel.commutator.android.design.ZIcon
 import dev.freethinkel.commutator.android.design.ZIcons
 import kotlinx.coroutines.launch
@@ -178,6 +179,7 @@ private fun counted(values: List<String>): List<Pair<String, Int>> =
 @Composable
 fun PullRequestsScreen(model: AppModel, onBack: () -> Unit, onOpen: (PullRequestItem) -> Unit) {
     val client by model.client.collectAsState()
+    val projects by model.projects.collectAsState()
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("pull_requests", Context.MODE_PRIVATE) }
     var filters by remember { mutableStateOf(PrFilters.parse(prefs.getString("filters", null))) }
@@ -214,7 +216,7 @@ fun PullRequestsScreen(model: AppModel, onBack: () -> Unit, onOpen: (PullRequest
                         TonalCircleButton(ZIcons.Back, "Back", onClick = onBack)
                     }
                     ScreenHeader("Pull requests", list?.let { if (filters.state == "open") "${shown.size} open" else "${shown.size}" })
-                    FilterPills(filters, all, ::set)
+                    FilterPills(filters, all, projects, ::set)
                 }
             }
             val current = list
@@ -270,8 +272,31 @@ fun PullRequestsScreen(model: AppModel, onBack: () -> Unit, onOpen: (PullRequest
  * project, involvement, author, labels, review, checks and draft. A pill fills
  * while it filters.
  */
+/**
+ * Projects with pull requests listed, the most frequent first, each behind its
+ * icon (the repository's artwork, else its monogram); then the account's other
+ * projects, greyed out: nothing listed there. As iOS has it.
+ */
+private fun projectsMenu(f: PrFilters, all: List<PullRequestItem>, projects: List<ProjectTree>, set: (PrFilters) -> Unit): List<MenuSection> {
+    val keys = all.groupBy { it.repository }.mapValues { (_, prs) -> prs.firstOrNull { it.projectKey.isNotEmpty() }?.projectKey.orEmpty() }
+    val listed = keys.values.map { "project:$it" }.toSet()
+    val repos = counted(all.map { it.repository }).map { (repo, _) ->
+        val tree = projects.firstOrNull { it.id == "project:${keys[repo]}" }
+        MenuChoice(repo, repo == f.repository, leading = {
+            if (tree != null) ProjectIcon(tree, 20.dp) else ProjectTile(repo.substringAfterLast('/'), 0, 20.dp)
+        }) { set(f.copy(repository = repo)) }
+    }
+    val idle = projects.filter { it.id !in listed }.map { tree ->
+        MenuChoice(tree.name, leading = { ProjectIcon(tree, 20.dp) }, enabled = false) {}
+    }
+    return listOf(
+        MenuSection(null, listOf(MenuChoice("All projects", f.repository.isEmpty()) { set(f.copy(repository = "")) })),
+        MenuSection(null, repos + idle),
+    )
+}
+
 @Composable
-private fun FilterPills(f: PrFilters, all: List<PullRequestItem>, set: (PrFilters) -> Unit) {
+private fun FilterPills(f: PrFilters, all: List<PullRequestItem>, projects: List<ProjectTree>, set: (PrFilters) -> Unit) {
     fun pick(choices: List<Choice>, picked: String, change: (String) -> PrFilters) =
         listOf(MenuSection(null, choices.map { (value, title) -> MenuChoice(title, value == picked) { set(change(value)) } }))
     fun names(values: List<String>, any: String, picked: String, change: (String) -> PrFilters) =
@@ -291,10 +316,7 @@ private fun FilterPills(f: PrFilters, all: List<PullRequestItem>, set: (PrFilter
             icon = ZIcons.Sort, description = "Sort and filters",
         )
         FilterPill(label(STATES, f.state), f.state != "open", pick(STATES, f.state) { f.copy(state = it) })
-        FilterPill(
-            f.repository.takeIf { it.isNotEmpty() }?.substringAfterLast('/') ?: "Project", f.repository.isNotEmpty(),
-            names(all.map { it.repository }, "All projects", f.repository) { f.copy(repository = it) },
-        )
+        FilterPill(f.repository.takeIf { it.isNotEmpty() }?.substringAfterLast('/') ?: "Project", f.repository.isNotEmpty(), projectsMenu(f, all, projects, set))
         FilterPill(label(INVOLVEMENTS, f.involvement), f.involvement != "all", pick(INVOLVEMENTS, f.involvement) { f.copy(involvement = it) })
         FilterPill(
             f.author.ifEmpty { "Author" }, f.author.isNotEmpty(),
