@@ -18,7 +18,8 @@ on:
 
 jobs:
   build:
-    runs-on: windows-latest
+    # VS 17's STL: windows-latest's VS 18 (MSVC 14.52) wants Clang 22, older than zig 0.16's, for ghostty-vt's C++
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
 
