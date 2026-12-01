@@ -554,8 +554,9 @@ class SessionsViewController: SessionListController {
     /// Until the registry first arrives (and with nothing remembered) the
     /// list is empty because nothing has loaded, not because there are no chats.
     private let loading = UIActivityIndicatorView(style: .medium)
-    /// Under the large title: which devices' chats and projects show.
-    private lazy var devices = DeviceSwitcher(app: app)
+    private lazy var optionsItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: optionsMenu())
+    /// Beside the title: which devices' chats and projects show.
+    private var devices: UIBarButtonItem?
 
     override func viewDidLoad() {
         collapsible = true
@@ -573,8 +574,8 @@ class SessionsViewController: SessionListController {
         collectionView.backgroundView = backdrop
         title = "Sessions"
         navigationItem.largeTitleDisplayMode = .always
-        navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: optionsMenu())
-        navigationItem.rightBarButtonItem?.accessibilityIdentifier = "sessions-options"
+        optionsItem.accessibilityIdentifier = "sessions-options"
+        navigationItem.rightBarButtonItem = optionsItem
     }
 
     /// iPhone: search lives in the bottom bar (the system's toolbar-integrated
@@ -620,8 +621,12 @@ class SessionsViewController: SessionListController {
         // spinner is only for a launch with nothing remembered.
         let remembered = !app.frontPage.sessions.isEmpty || !app.frontPage.folders.isEmpty
         if app.synced || remembered { loading.stopAnimating() } else { loading.startAnimating() }
-        let switcher: UIView? = devices.reload() ? devices : nil
-        if navigationItem.largeSubtitleView !== switcher { navigationItem.largeSubtitleView = switcher }
+        let switcher = DeviceSwitcher.item(app: app, current: devices)
+        if switcher !== devices {
+            devices = switcher
+            // The options menu stays rightmost; the devices pull-down beside it.
+            navigationItem.rightBarButtonItems = [optionsItem] + (switcher.map { [$0] } ?? [])
+        }
         let wanted = app.sessionsView == .projects && query.trimmingCharacters(in: .whitespaces).isEmpty
         if wanted, projectsPage == nil {
             let page = ProjectsViewController(app: app)
