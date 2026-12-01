@@ -6447,20 +6447,31 @@ impl Shell {
                         .child("Agents"),
                 )
                 .child(seam)
+                // Soft edges and a rubber band, as the projects list above has.
                 .child(
-                    div()
-                        .id("sidebar-agents")
-                        .track_scroll(&self.agents_scroll)
-                        .flex_1()
-                        .min_h_0()
-                        .when_some(height, |el, height| el.max_h(px(height)))
-                        .overflow_y_scroll()
-                        .px(px(Theme::SPACE_SM))
-                        .pb(px(Theme::SPACE_SM))
-                        .flex()
-                        .flex_col()
-                        .gap(px(SIDEBAR_LIST_GAP))
-                        .children(rows),
+                    crate::edge_fade::edge_faded(
+                        super::SIDEBAR_GLASS_FADE_BAND,
+                        true,
+                        true,
+                        crate::overscroll::overscroll(
+                            "sidebar-agents-overscroll",
+                            crate::overscroll::OverscrollSource::Handle(self.agents_scroll.clone()),
+                            div()
+                                .id("sidebar-agents")
+                                .track_scroll(&self.agents_scroll)
+                                .flex_1()
+                                .min_h_0()
+                                .when_some(height, |el, height| el.max_h(px(height)))
+                                .overflow_y_scroll()
+                                .px(px(Theme::SPACE_SM))
+                                .pb(px(Theme::SPACE_SM))
+                                .flex()
+                                .flex_col()
+                                .gap(px(SIDEBAR_LIST_GAP))
+                                .children(rows),
+                        ),
+                    )
+                    .fade_overflow_y(&self.agents_scroll),
                 )
                 .into_any_element(),
         )
