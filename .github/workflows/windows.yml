@@ -28,6 +28,20 @@ jobs:
         with:
           key: windows
 
+      # ghostty-vt-sys's build script downloads its pinned Ghostty source itself, and its native-tls fails on the
+      # runner ("unable to find any user-specified roots"): fetch the same tarball with curl, check the lock's
+      # sha256, and hand it over as GHOSTTY_SOURCE_DIR.
+      - name: Ghostty source
+        shell: bash
+        run: |
+          cargo fetch --locked
+          LOCK=$(echo ~/.cargo/registry/src/*/ghostty-vt-sys-*/GHOSTTY.lock)
+          field() { sed -n "s/^$1 = //p" "$LOCK"; }
+          curl -fsSL "$(field url)" -o "$RUNNER_TEMP/ghostty.tar.gz"
+          echo "$(field sha256)  $RUNNER_TEMP/ghostty.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/ghostty.tar.gz" -C "$RUNNER_TEMP"
+          echo "GHOSTTY_SOURCE_DIR=$(cygpath -w "$RUNNER_TEMP/$(field root)")" >> "$GITHUB_ENV"
+
       - name: Build
         shell: bash
         run: |
