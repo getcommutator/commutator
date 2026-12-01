@@ -317,6 +317,36 @@ fn join_spans(spans: &[Span]) -> String {
         .join("\n")
 }
 
+/// Byte ranges of `needle` in `text`, ignoring case (Cmd+F in a chat).
+/// Matches run over the lowercased text and map back to `text`'s own bytes,
+/// so a char whose lowercase differs in length stays aligned.
+pub fn find_ranges(text: &str, needle: &str) -> Vec<Range<usize>> {
+    let needle = needle.to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    // `origin[i]`: the byte in `text` that lowered byte `i` came from.
+    let mut lower = String::with_capacity(text.len());
+    let mut origin = Vec::with_capacity(text.len() + 1);
+    for (ix, ch) in text.char_indices() {
+        for lc in ch.to_lowercase() {
+            lower.push(lc);
+            origin.resize(lower.len(), ix);
+        }
+    }
+    origin.push(text.len());
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find(&needle) {
+        let (start, end) = (from + at, from + at + needle.len());
+        // The end maps to the char after the match's last one.
+        let stop = origin[end..].iter().find(|&&o| o > origin[end - 1]).copied();
+        ranges.push(origin[start]..stop.unwrap_or(text.len()));
+        from = end;
+    }
+    ranges
+}
+
 /// Word range around `ix` for double-click selection: an alphanumeric/`_`
 /// run, or the single non-space char under the cursor, or empty at spaces.
 pub fn word_range(text: &str, ix: usize) -> Range<usize> {
@@ -457,6 +487,19 @@ mod tests {
         begin_with_span("p1", "hello world", 6..11);
         assert_eq!(wash_range(0, "p1"), Some(6..11));
         assert_eq!(end_drag("p1").as_deref(), Some("world"));
+    }
+
+    #[test]
+    fn find_ranges_ignore_case_and_keep_original_bytes() {
+        let t = "Поиск по чату: ПОИСК и поиск";
+        let hits: Vec<&str> = find_ranges(t, "поиск").into_iter().map(|r| &t[r]).collect();
+        assert_eq!(hits, ["Поиск", "ПОИСК", "поиск"]);
+        // `İ` lowercases to two chars: the match after it stays aligned.
+        let t = "İx ab AB";
+        let hits: Vec<&str> = find_ranges(t, "ab").into_iter().map(|r| &t[r]).collect();
+        assert_eq!(hits, ["ab", "AB"]);
+        assert_eq!(find_ranges(t, "i̇"), [0..2]);
+        assert!(find_ranges("abc", "").is_empty());
     }
 
     #[test]

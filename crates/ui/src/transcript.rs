@@ -3562,6 +3562,8 @@ pub struct Transcript {
     /// One-shot timer rescheduled only while the pointer remains in an edge
     /// zone. Dropping it on mouse-up stops all selection scroll work.
     selection_scroll_task: Option<Task<()>>,
+    /// The Cmd+F bar, when it is open.
+    find: Option<FindBar>,
     /// MessageRail width gate (set by the shell from the container width).
     rail_enabled: bool,
     /// Height of the shell's composer/status/terminal stack overlaying the
@@ -3903,6 +3905,7 @@ impl Transcript {
             scroll_anim: None,
             selection_drag_position: None,
             selection_scroll_task: None,
+            find: None,
             rail_enabled,
             bottom_clearance: 0.0,
             rail_hover: None,
@@ -5039,6 +5042,9 @@ impl Transcript {
                 self.own_turn_last_tick = None;
             }
             self.chat_id = selected;
+            if self.find.take().is_some() {
+                render::set_find(cx.entity_id().as_u64(), None);
+            }
             self.rows.clear();
             self.tool_images.clear(cx);
             self.row_cache.clear();
@@ -5457,6 +5463,7 @@ impl Transcript {
             }
         }
         self.rows = new_rows;
+        self.recount_find(cx);
         if old_last != self.rows.len().checked_sub(1) {
             if let Some(ix) = old_last.filter(|&ix| ix < self.rows.len()) {
                 // Bottom chrome moves to the new tail too.
@@ -11281,6 +11288,271 @@ fn entry_fingerprint(entry: &SessionMessageEntry, pending: bool) -> u64 {
     fnv1a(&acc)
 }
 
+/// The Cmd+F bar over a transcript: its query and what it found.
+struct FindBar {
+    input: Entity<crate::composer::ComposerInput>,
+    _events: Subscription,
+    /// `(row ix, match within the row)`, in document order.
+    matches: Vec<(usize, usize)>,
+    current: Option<usize>,
+    /// Where focus goes back on Escape (the composer, usually).
+    return_focus: Option<gpui::FocusHandle>,
+}
+
+/// Every match of `needle` in the rows' searchable text.
+fn find_matches(rows: &[Row], needle: &str) -> Vec<(usize, usize)> {
+    if needle.trim().is_empty() {
+        return Vec::new();
+    }
+    rows.iter()
+        .enumerate()
+        .flat_map(|(ix, row)| {
+            let count = row_find_text(row).map_or(0, |text| {
+                crate::markdown::selection::find_ranges(&text, needle).len()
+            });
+            (0..count).map(move |k| (ix, k))
+        })
+        .collect()
+}
+
+/// What Cmd+F searches in a row: the text its elements paint, one element a
+/// line, so no match spans two of them.
+// ponytail: prose and prompts only. Tool output and closed compact folds
+// paint nothing to land on; search them once they open in place.
+fn row_find_text(row: &Row) -> Option<String> {
+    if row.compact_fold.is_some() {
+        return None;
+    }
+    let mut out = String::new();
+    match &row.kind {
+        RowKind::User { tree: Some(tree), .. } => {
+            tree.blocks.iter().for_each(|top| block_find_text(&top.block, &mut out));
+        }
+        RowKind::User { text, .. } => out.push_str(text),
+        RowKind::Markdown { tree, block_ix } | RowKind::LiveMarkdown { tree, block_ix } => {
+            block_find_text(&tree.blocks.get(*block_ix)?.block, &mut out);
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
+fn block_find_text(block: &Block, out: &mut String) {
+    let runs = |runs: &[InlineRun], out: &mut String| {
+        runs.iter().for_each(|run| out.push_str(&run.text));
+        out.push('\n');
+    };
+    match block {
+        Block::Paragraph { runs: r } | Block::Heading { runs: r, .. } => runs(r, out),
+        Block::CodeBlock { code, .. } => {
+            out.push_str(code);
+            out.push('\n');
+        }
+        Block::BlockQuote { children } => children.iter().for_each(|b| block_find_text(b, out)),
+        Block::List { items, .. } => items.iter().flatten().for_each(|b| block_find_text(b, out)),
+        Block::Table { header, rows, .. } => header
+            .iter()
+            .chain(rows.iter().flatten())
+            .for_each(|cell| runs(cell, out)),
+        Block::Math { .. } | Block::Rule => {}
+    }
+}
+
+impl Transcript {
+    /// Cmd+F: open (or refocus) the find bar over the chat.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_none() {
+            let input = cx.new(|cx| {
+                crate::composer::ComposerInput::new("Find in chat", cx).with_single_line()
+            });
+            let events = cx.subscribe(&input, |this, _, event, cx| {
+                if matches!(event, crate::composer::ComposerInputEvent::Edited) {
+                    this.refresh_find(cx);
+                }
+            });
+            self.find = Some(FindBar {
+                input,
+                _events: events,
+                matches: Vec::new(),
+                current: None,
+                return_focus: window.focused(cx),
+            });
+        }
+        if let Some(find) = &self.find {
+            let handle = gpui::Focusable::focus_handle(find.input.read(cx), cx);
+            window.focus(&handle, cx);
+        }
+        cx.notify();
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(find) = self.find.take() {
+            render::set_find(cx.entity_id().as_u64(), None);
+            if let Some(focus) = find.return_focus {
+                window.focus(&focus, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// A new query: search afresh, from the newest match.
+    fn refresh_find(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        find.matches = find_matches(&self.rows, find.input.read(cx).text());
+        find.current = find.matches.len().checked_sub(1);
+        self.show_find_match(true, cx);
+    }
+
+    /// New rows under an open query: recount, staying on the same match.
+    fn recount_find(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        let current = find.current.and_then(|ix| find.matches.get(ix)).copied();
+        find.matches = find_matches(&self.rows, find.input.read(cx).text());
+        find.current = current
+            .and_then(|m| find.matches.iter().position(|&other| other == m))
+            .or(find.matches.len().checked_sub(1));
+        self.show_find_match(false, cx);
+    }
+
+    /// The next match up the chat (`older`) or back down, wrapping.
+    fn step_find(&mut self, older: bool, cx: &mut Context<Self>) {
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        let (Some(current), count) = (find.current, find.matches.len()) else {
+            return;
+        };
+        find.current = Some(if older {
+            (current + count - 1) % count
+        } else {
+            (current + 1) % count
+        });
+        self.show_find_match(true, cx);
+    }
+
+    /// Hand the query to the painter and, if `reveal`, scroll the current
+    /// match into view.
+    fn show_find_match(&mut self, reveal: bool, cx: &mut Context<Self>) {
+        let Some(find) = self.find.as_ref() else {
+            return;
+        };
+        let needle = find.input.read(cx).text().to_string();
+        let current = find.current.and_then(|ix| find.matches.get(ix)).copied();
+        let painted = current.and_then(|(ix, k)| Some((self.rows.get(ix)?.id.clone(), k)));
+        render::set_find(
+            cx.entity_id().as_u64(),
+            (!needle.trim().is_empty()).then(|| (needle, painted, Theme::of(cx).warning)),
+        );
+        if reveal && let Some((ix, _)) = current {
+            let viewport = self.list.viewport_bounds();
+            let top = viewport.top() + px(Theme::TITLEBAR_HEIGHT);
+            let bottom = viewport.bottom() - px(self.bottom_clearance);
+            let shown = self
+                .list
+                .bounds_for_item(ix)
+                .is_some_and(|row| row.top() >= top && row.bottom() <= bottom);
+            if !shown {
+                // ponytail: the row above lands at the top so the match clears
+                // the titlebar; a match deep in a row taller than the viewport
+                // can still sit below it.
+                self.scroll_to_row(ix.saturating_sub(1), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The floating find bar: query, tally, step and close buttons.
+    fn render_find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let find = self.find.as_ref()?;
+        let theme = Theme::of(cx).clone();
+        let tally = match (find.current, find.matches.len()) {
+            (Some(ix), total) => format!("{}/{}", ix + 1, total),
+            (None, _) if !find.input.read(cx).text().trim().is_empty() => "No results".into(),
+            _ => String::new(),
+        };
+        let button = |id: &'static str, icon: &'static str, size: f32, tip: &'static str| {
+            div()
+                .id(id)
+                .size(px(18.0))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(crate::theme::ink(0.09)))
+                .tooltip(crate::settings::widgets::text_tooltip(tip))
+                .child(
+                    crate::icons::icon(icon)
+                        .size(px(size))
+                        .text_color(theme.text_muted),
+                )
+        };
+        Some(
+            div()
+                .id("transcript-find")
+                .absolute()
+                .top(px(Theme::TITLEBAR_HEIGHT + 8.0))
+                .right(px(20.0 + self.right_reserve))
+                .w(px(340.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .pl(px(8.0))
+                .pr(px(12.0))
+                .py(px(4.0))
+                .rounded(px(Theme::CONTROL_RADIUS))
+                .bg(theme.surface_raised)
+                .border_1()
+                .border_color(theme.border)
+                .text_size(px(12.0))
+                .text_color(theme.text)
+                .occlude()
+                // Not the transcript: no selection drags start under the bar.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                // Captured before the input: Escape closes; Enter and Cmd+G
+                // walk up the chat, with Shift back down. The input would
+                // take Shift+Enter as a newline (a space, single-line).
+                .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                    let ks = &event.keystroke;
+                    match ks.key.as_str() {
+                        "escape" => this.close_find(window, cx),
+                        "enter" => this.step_find(!ks.modifiers.shift, cx),
+                        "g" if crate::terminal::view::app_shortcut(&ks.modifiers) => {
+                            this.step_find(!crate::terminal::view::search_back(&ks.modifiers), cx)
+                        }
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                }))
+                .child(div().flex_1().min_w_0().overflow_hidden().child(find.input.clone()))
+                .child(div().flex_none().text_color(theme.text_muted).child(tally))
+                .child(
+                    button("transcript-find-next", crate::icons::ALT_ARROW_UP, 14.0, "Next match (Enter)")
+                        .on_click(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
+                )
+                .child(
+                    button(
+                        "transcript-find-prev",
+                        crate::icons::ALT_ARROW_DOWN,
+                        14.0,
+                        "Previous match (Shift+Enter)",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.step_find(false, cx))),
+                )
+                .child(
+                    button("transcript-find-close", crate::icons::CLOSE, 12.0, "Close (Esc)")
+                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for Transcript {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if record_view_frame("transcript") {
@@ -11537,7 +11809,9 @@ impl Render for Transcript {
             ))
             .child(content)
             .child(rail);
-        let root = root.children(self.render_image_menu(cx));
+        let root = root
+            .children(self.render_image_menu(cx))
+            .children(self.render_find_bar(cx));
         // Full-size viewer for a clicked user-bubble thumbnail
         // (AttachmentPreviewDialog: bare lightbox, click closes).
         if let Some(preview) = self.attachment_preview.clone() {
@@ -13268,6 +13542,47 @@ mod tests {
             Some(command)
         );
         crate::markdown::selection::clear_if_owner("probe-0");
+    }
+
+    #[gpui::test]
+    fn find_counts_matches_and_steps_up_from_the_newest(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+            cx.new(|_| AppState::new())
+        });
+        let (transcript, cx) = cx.add_window_view(|_, cx| Transcript::new(state.clone(), cx));
+        cx.update(|_, cx| {
+            state.update(cx, |state, _| {
+                state.selected_chat = Some("chat".into());
+                state.transcript_replayed = true;
+                state.transcript = vec![assistant(
+                    "a",
+                    MessageStatus::Complete,
+                    vec![text_part("p", "Alpha beta\n\nbeta gamma BETA")],
+                )];
+                state.transcript_revision += 1;
+            });
+            transcript.update(cx, |this, cx| this.sync(cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| transcript.update(cx, |this, cx| this.open_find(window, cx)));
+        cx.simulate_input("beta");
+        cx.run_until_parked();
+        let found = |cx: &mut gpui::VisualTestContext| {
+            transcript.read_with(cx, |this, _| {
+                this.find.as_ref().map(|find| (find.matches.len(), find.current))
+            })
+        };
+        assert_eq!(found(cx), Some((3, Some(2))));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(found(cx), Some((3, Some(1))));
+        cx.simulate_keystrokes("shift-enter shift-enter");
+        assert_eq!(found(cx), Some((3, Some(0))), "wraps past the newest");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(found(cx), None);
     }
 
     #[gpui::test]

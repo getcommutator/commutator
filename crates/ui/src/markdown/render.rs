@@ -1544,6 +1544,7 @@ pub(super) fn flat_text_presented_element(
                     ));
                 }
             }
+            paint_find(window, surface, &sel_key, &flat_text, &layout, offsets.as_ref());
             if let Some(range) = super::selection::wash_range(surface, &sel_key) {
                 let range = offsets
                     .as_ref()
@@ -1728,6 +1729,7 @@ fn paint_text_selection_with_wash(
     wash: Hsla,
 ) {
     let surface = PAINTING_SURFACE.with(Cell::get);
+    paint_find(window, surface, key, text, layout, None);
     if let Some(range) = super::selection::wash_range(surface, key) {
         for rect in range_rects(layout, &range, 0.0, 0.0) {
             window.paint_quad(quad(
@@ -1809,6 +1811,81 @@ thread_local! {
     static PAINTING_SURFACE: Cell<u64> = const { Cell::new(0) };
     /// Surfaces whose reset painted since the latest one's previous reset.
     static PAINTED_SURFACES: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    /// Each transcript's open Cmd+F search, washed under its painted text.
+    static FIND: RefCell<HashMap<u64, FindPaint>> = RefCell::new(HashMap::new());
+}
+
+/// An open in-chat search as the painter sees it.
+struct FindPaint {
+    needle: String,
+    /// The current match: its row and which of the row's matches it is.
+    current: Option<(SharedString, usize)>,
+    color: Hsla,
+    /// Matches painted so far this frame in the current row.
+    seen: usize,
+}
+
+/// Open (`Some`), update or close (`None`) `surface`'s search wash.
+pub(crate) fn set_find(
+    surface: u64,
+    find: Option<(String, Option<(SharedString, usize)>, Hsla)>,
+) {
+    FIND.with(|map| {
+        let mut map = map.borrow_mut();
+        match find {
+            Some((needle, current, color)) => {
+                map.insert(surface, FindPaint { needle, current, color, seen: 0 });
+            }
+            None => {
+                map.remove(&surface);
+            }
+        }
+    });
+}
+
+/// Wash every match of the surface's search in one painted text element, the
+/// current one stronger. Elements paint in document order, so counting the
+/// current row's matches as they paint finds the current one.
+// ponytail: keys tie elements to rows by prefix (`{row}:…`, `{row}-code…`).
+fn paint_find(
+    window: &mut Window,
+    surface: u64,
+    key: &str,
+    text: &str,
+    layout: &gpui::TextLayout,
+    offsets: Option<&super::link_presentation::OffsetMap>,
+) {
+    FIND.with(|map| {
+        let mut map = map.borrow_mut();
+        let Some(find) = map.get_mut(&surface) else {
+            return;
+        };
+        let in_row = find.current.as_ref().is_some_and(|(row, _)| {
+            key.strip_prefix(row.as_ref())
+                .is_some_and(|rest| rest.starts_with([':', '-']))
+        });
+        for range in super::selection::find_ranges(text, &find.needle) {
+            let current = in_row && find.current.as_ref().is_some_and(|(_, k)| *k == find.seen);
+            if in_row {
+                find.seen += 1;
+            }
+            let range = match offsets {
+                Some(map) => map.displayed_range(range),
+                None => range,
+            };
+            let wash = find.color.opacity(if current { 0.55 } else { 0.22 });
+            for rect in range_rects(layout, &range, 0.0, 0.0) {
+                window.paint_quad(quad(
+                    rect,
+                    px(2.0),
+                    wash,
+                    px(0.0),
+                    gpui::transparent_black(),
+                    BorderStyle::default(),
+                ));
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1876,6 +1953,11 @@ pub fn selection_frame_reset_for(surface: u64) -> impl IntoElement {
         |_, _, _| (),
         move |_, _, _, _| {
             PAINTING_SURFACE.with(|s| s.set(surface));
+            FIND.with(|find| {
+                if let Some(find) = find.borrow_mut().get_mut(&surface) {
+                    find.seen = 0;
+                }
+            });
             PAINTED_SURFACES.with(|painted| {
                 let mut painted = painted.borrow_mut();
                 // Seeing this surface again closes a cycle: `painted` now

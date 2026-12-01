@@ -11269,7 +11269,18 @@ impl Shell {
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.capture_navigation_focus(false, false, window, cx);
             }))
-            .on_key_down(|event, _, cx| navigation_focus::copy_transcript_selection(event, cx))
+            // Cmd+F finds in the chat. A key listener, not a binding: gpui
+            // runs bindings first, and the terminal keeps its own Cmd+F.
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let ks = &event.keystroke;
+                if ks.key == "f" && crate::terminal::view::app_shortcut(&ks.modifiers) {
+                    this.transcript
+                        .update(cx, |transcript, cx| transcript.open_find(window, cx));
+                    cx.stop_propagation();
+                    return;
+                }
+                navigation_focus::copy_transcript_selection(event, cx)
+            }))
             .relative()
             .flex_1()
             .min_w_0()
