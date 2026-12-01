@@ -2713,12 +2713,15 @@ fn organized_by_project(organization: SidebarOrganization) -> bool {
 
 /// A two-level sidebar's nested group sits this far in from its outer one,
 /// room for the tree line's elbow.
-const SIDEBAR_TREE_INDENT: f32 = 20.0;
+const SIDEBAR_TREE_INDENT: f32 = 16.0;
 /// Room between a header's icon and the tree line leaving it.
 const SIDEBAR_TREE_ICON_GAP: f32 = 8.5;
 /// How far above a nested group the line reaches up toward its outer
-/// header's icon (that group's empty body and the gap to the icon).
-const SIDEBAR_TREE_RISE: f32 = SIDEBAR_DISCLOSURE_BODY_INSET + SIDEBAR_DISCLOSURE_HEADER_HEIGHT / 2.0
+/// header's icon (that group's empty body, the list gap and the gap to the
+/// icon); a nested group drops the section gap above its header.
+const SIDEBAR_TREE_RISE: f32 = SIDEBAR_DISCLOSURE_BODY_INSET
+    + SIDEBAR_LIST_GAP
+    + SIDEBAR_DISCLOSURE_HEADER_HEIGHT / 2.0
     - SIDEBAR_TREE_ICON_GAP;
 /// Where a header icon's middle sits across the row.
 const SIDEBAR_TREE_X: f32 = Theme::SPACE_SM + SIDEBAR_ACTIVE_HARNESS_ICON_SIZE / 2.0;
@@ -3074,13 +3077,16 @@ fn nest_worktree_groups<T>(
 /// A project or worktree row in the Projects sidebar: as tall as an Agents
 /// row, a 13px label with `subline` (branch or folder) under it when not
 /// compact; 8px padding and radius. A `nested` (worktree) row keeps the full
-/// width and insets its content instead.
+/// width and insets its content instead, hanging off its project's icon by a
+/// tree line; `tree_first` when it is the first under it (the line starts
+/// under the project's icon, else under the row above's).
 #[allow(clippy::too_many_arguments)]
 fn project_tree_row(
     theme: &Theme,
     id: SharedString,
     compact: bool,
     nested: bool,
+    tree_first: bool,
     active: bool,
     mark: Option<AnyElement>,
     label: gpui::Div,
@@ -3104,20 +3110,47 @@ fn project_tree_row(
         .text_color(theme.text)
         .when(active, |el| el.bg(theme.glass_hover()))
         .when(!active, |el| el.hover(|el| el.bg(theme.glass_hover())));
-    let row = if compact {
-        row.when(nested, |el| el.pl(px(8.0 + SIDEBAR_WORKTREE_INDENT)))
-            .children(mark)
-            .child(label)
-    } else {
-        // Two lines, the mark leading the first; a worktree leaves the mark
-        // slot empty so its name lines up with its project's.
-        let slot = div()
+    // The mark's box, carrying a worktree's tree line: from the level of the
+    // row above's icon (under the project's, for the first) round into it.
+    // ponytail: assumes the row above lays out alike (a project without a
+    // branch line sits its icon a few px lower).
+    let icon_size = SIDEBAR_ACTIVE_HARNESS_ICON_SIZE;
+    let pitch = height + SIDEBAR_LIST_GAP;
+    let slot = mark.map(|mark| {
+        div()
             .flex_none()
-            .size(px(SIDEBAR_ACTIVE_HARNESS_ICON_SIZE))
+            .relative()
+            .size(px(icon_size))
             .flex()
             .items_center()
             .justify_center()
-            .children(mark);
+            .child(mark)
+            .when(nested, |el| {
+                let top = if tree_first {
+                    icon_size + 2.0 - pitch
+                } else {
+                    icon_size / 2.0 - pitch
+                };
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(icon_size / 2.0 - SIDEBAR_TREE_INDENT))
+                        .top(px(top))
+                        .w(px(SIDEBAR_TREE_INDENT - icon_size / 2.0 - 3.0))
+                        .h(px(icon_size / 2.0 - top))
+                        .border_l_1()
+                        .border_b_1()
+                        .rounded_bl(px(6.0))
+                        .border_color(theme.text_muted.opacity(0.25)),
+                )
+            })
+    });
+    let row = row.when(nested, |el| el.pl(px(8.0 + SIDEBAR_TREE_INDENT)));
+    let row = if compact {
+        row.children(slot).child(label)
+    } else {
+        // Two lines, the mark leading the first.
+        let slot = slot.unwrap_or_else(|| div().flex_none().size(px(icon_size)));
         row.child(
             div()
                 .flex_1()
@@ -6332,6 +6365,8 @@ impl Shell {
         section_ix: usize,
         section_roots: &[Option<String>],
         closed_worktrees: &mut HashMap<String, Vec<(String, commutator_proto::RepoRef)>>,
+        // Whether the next worktree row is its project's first.
+        tree_first: &mut bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) {
@@ -6346,7 +6381,13 @@ impl Shell {
             .contains(&self.sidebar_group_collapse_key(root));
         if last_of_project && project_open {
             for (space_id, worktree) in closed_worktrees.remove(root).unwrap_or_default() {
-                rendered.push(self.render_closed_worktree_row(space_id, worktree, theme, cx));
+                rendered.push(self.render_closed_worktree_row(
+                    std::mem::take(tree_first),
+                    space_id,
+                    worktree,
+                    theme,
+                    cx,
+                ));
             }
         }
     }
@@ -6361,6 +6402,7 @@ impl Shell {
         label: &str,
         rows: &[ActiveChatRow],
         nested: bool,
+        tree_first: bool,
         // `Some(open)` on a project with worktrees under it: its chevron
         // folds them away (Shepherd's project fold).
         fold_open: Option<bool>,
@@ -6557,6 +6599,7 @@ impl Shell {
             SharedString::from(format!("sidebar-project-{key}")),
             self.settings.sidebar_compact,
             nested,
+            tree_first,
             active,
             mark,
             div()
@@ -6709,6 +6752,7 @@ impl Shell {
     /// the worktree mark; a click starts a new chat in it.
     fn render_closed_worktree_row(
         &self,
+        tree_first: bool,
         space_id: String,
         worktree: commutator_proto::RepoRef,
         theme: &Theme,
@@ -6830,6 +6874,7 @@ impl Shell {
             SharedString::from(format!("sidebar-closed-worktree-{path}")),
             self.settings.sidebar_compact,
             true,
+            tree_first,
             false,
             mark,
             label,
@@ -7426,6 +7471,8 @@ impl Shell {
             })
             .collect();
         let tree_line = theme.text_muted.opacity(0.25);
+        // Projects sidebar: whether the next worktree row is its project's first.
+        let mut tree_first = true;
         let mut slot = 0usize;
         let mut rendered = Vec::new();
         let mut moving_row = None;
@@ -7486,11 +7533,15 @@ impl Shell {
                         .count()
                         > 1
                         || closed_worktrees.get(key).is_some_and(|trees| !trees.is_empty());
+                    // A project row starts its worktrees' tree afresh.
+                    let first = !nested || std::mem::take(&mut tree_first);
+                    tree_first = !nested;
                     let row = self.render_project_tree_row(
                         key,
                         label,
                         &rows,
                         nested,
+                        first,
                         (!nested && has_worktrees).then_some(!folded),
                         header_icon_chat,
                         project_space,
@@ -7505,6 +7556,7 @@ impl Shell {
                         section_ix,
                         &section_roots,
                         &mut closed_worktrees,
+                        &mut tree_first,
                         theme,
                         cx,
                     );
@@ -7719,7 +7771,7 @@ impl Shell {
                 .gap(px(SIDEBAR_LIST_GAP))
                 .when(tree, |el| el.pl(px(SIDEBAR_TREE_INDENT)))
                 .when_some(last_row_middle.filter(|_| tree), |el, bottom| {
-                    el.child(tree_elbow(0.0, bottom, SIDEBAR_TREE_INDENT + 4.0, tree_line))
+                    el.child(tree_elbow(0.0, bottom, SIDEBAR_TREE_INDENT + 2.0, tree_line))
                 })
                 .children(rendered_rows.into_iter().map(|(_, _, row)| row))
                 .when(extra_gap > 0.0, |el| {
@@ -7876,17 +7928,20 @@ impl Shell {
                 body_height,
                 body.into_any_element(),
             );
-            let height =
-                SIDEBAR_DISCLOSURE_SECTION_HEIGHT + if collapsed { 0.0 } else { body_height };
+            // A nested group in two levels sits right under its outer one.
+            let section_gap = if tree { 0.0 } else { SIDEBAR_SECTION_GAP };
+            let height = SIDEBAR_DISCLOSURE_SECTION_HEIGHT - SIDEBAR_SECTION_GAP
+                + section_gap
+                + if collapsed { 0.0 } else { body_height };
             let element = div()
                 .w_full()
                 .flex()
                 .flex_col()
-                .pt(px(SIDEBAR_SECTION_GAP))
+                .pt(px(section_gap))
                 .when(nested && !tree, |el| el.pl(px(SIDEBAR_WORKTREE_INDENT)))
                 .when(tree, |el| {
-                    let header_middle = SIDEBAR_SECTION_GAP + SIDEBAR_DISCLOSURE_HEADER_HEIGHT / 2.0;
-                    let header_bottom = SIDEBAR_SECTION_GAP + SIDEBAR_DISCLOSURE_HEADER_HEIGHT;
+                    let header_middle = SIDEBAR_DISCLOSURE_HEADER_HEIGHT / 2.0;
+                    let header_bottom = SIDEBAR_DISCLOSURE_HEADER_HEIGHT;
                     // From under the outer header's icon, round into this
                     // header just short of its icon.
                     el.relative()
@@ -7922,6 +7977,7 @@ impl Shell {
                 section_ix,
                 &section_roots,
                 &mut closed_worktrees,
+                &mut tree_first,
                 theme,
                 cx,
             );
