@@ -1165,6 +1165,9 @@ pub struct UiSettings {
     /// session title.
     pub sidebar_show_project_label: bool,
     pub sidebar_compact: bool,
+    /// The Projects sidebar lists each project's devices, its worktrees
+    /// under them; off, the worktrees sit right under the project.
+    pub sidebar_show_devices: bool,
     pub sidebar_show_project_icon: bool,
     pub sidebar_show_harness: bool,
     pub sidebar_show_branch: bool,
@@ -1417,6 +1420,7 @@ impl Default for UiSettings {
             sidebar_sort: SidebarSort::LastUpdated,
             sidebar_show_project_label: true,
             sidebar_compact: true,
+            sidebar_show_devices: true,
             sidebar_show_project_icon: true,
             sidebar_show_harness: true,
             sidebar_show_branch: true,
@@ -2074,6 +2078,7 @@ impl UiSettings {
             sidebar_sort,
             sidebar_show_project_label,
             sidebar_compact,
+            sidebar_show_devices,
             sidebar_show_project_icon,
             sidebar_show_harness,
             sidebar_show_branch,
@@ -3135,6 +3140,7 @@ mod tests {
             sidebar_organization: SidebarOrganization::ByDevice,
             sidebar_sort: SidebarSort::Created,
             sidebar_compact: true,
+            sidebar_show_devices: false,
             sidebar_show_project_icon: false,
             sidebar_show_project_label: false,
             sidebar_show_harness: false,
