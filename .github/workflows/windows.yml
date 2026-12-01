@@ -1,0 +1,43 @@
+# The Windows desktop app as a portable zip, commutator-<version>-windows-x86_64.zip (commutator.exe and
+# commutator-engine.exe), by hand from the Actions tab (any branch) or as part of a release. Built on Windows itself:
+# from a Mac, cargo-xwin trips on gpui's llvm-rc (a relative manifest path) and ghostty-vt's zig (no MSVC headers).
+# ponytail: unsigned, and with no commutator-update.json beside the exe, so the updater treats it as a source build;
+# add both (and dist/windows/commutator.iss) when Windows users need updates
+name: windows
+
+on:
+  workflow_dispatch:
+  # from release.yml, on a tag
+  workflow_call:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.16.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+
+      - name: Build
+        shell: bash
+        run: |
+          cargo build --release --locked -p commutator --bins
+          ./target/release/commutator.exe --version
+
+      - name: Package
+        shell: bash
+        run: |
+          VERSION=$(grep -m1 -oP '^version = "\K[^"]+' Cargo.toml)
+          cd target/release
+          7z a "../commutator-$VERSION-windows-x86_64.zip" commutator.exe commutator-engine.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Commutator-windows
+          path: target/commutator-*-windows-*.zip

@@ -145,10 +145,13 @@ jobs:
           name: Commutator-linux-${{ matrix.arch }}
           path: target/commutator-*-linux-*.tar.gz
 
-  # The Android and Linux builds onto the release the macOS job creates (gh release create), once it exists.
+  windows:
+    uses: ./.github/workflows/windows.yml
+
+  # The Android, Linux and Windows builds onto the release the macOS job creates (gh release create), once it exists.
   publish:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [build, android, linux]
+    needs: [build, android, linux, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -157,7 +160,7 @@ jobs:
           merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" commutator-*-android-*.apk commutator-*-linux-*.tar.gz --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$GITHUB_REF_NAME" commutator-*-android-*.apk commutator-*-linux-*.tar.gz commutator-*-windows-*.zip --repo "$GITHUB_REPOSITORY"
 
   # Whether the iOS app changed since the previous tag: apps/ios, scripts/ios, or a crate the iOS core links.
   ios-changes:
