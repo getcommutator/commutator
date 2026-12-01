@@ -512,7 +512,7 @@ impl Composer {
             .child(icon(icons::STOP).size(px(10.0)).text_color(if stopping {
                 theme.text_faint.opacity(0.5)
             } else {
-                theme.text_muted
+                danger
             }))
             .into_any_element()
     }
