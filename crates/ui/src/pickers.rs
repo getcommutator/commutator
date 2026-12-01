@@ -3893,6 +3893,24 @@ impl Pickers {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let leading = crate::icons::icon(icon_path)
+            .size(px(12.0))
+            .flex_none()
+            .text_color(theme.text_muted.opacity(0.7))
+            .into_any_element();
+        self.footer_chip_with(kind, id, leading, label, theme, cx)
+    }
+
+    /// [`Self::footer_chip`] led by any element (a project's own icon).
+    fn footer_chip_with(
+        &self,
+        kind: PickerKind,
+        id: &'static str,
+        leading: AnyElement,
+        label: SharedString,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let open = self.open_kind() == Some(kind);
         // Per-picker hover key, like the trigger chips.
         let id: SharedString = format!("{id}-{}", cx.entity_id()).into();
@@ -3929,12 +3947,7 @@ impl Pickers {
                 }),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.toggle(kind, window, cx)))
-            .child(
-                crate::icons::icon(icon_path)
-                    .size(px(12.0))
-                    .flex_none()
-                    .text_color(theme.text_muted.opacity(0.7)),
-            )
+            .child(leading)
             .child(roll_text(format!("{id}-label"), label, cx.reduce_motion()))
             .child(
                 crate::icons::icon(crate::icons::ALT_ARROW_DOWN)
@@ -4036,14 +4049,42 @@ impl Pickers {
                 cx,
             )
             .when(offline, |el| el.text_color(theme.warning.opacity(0.8)));
-        let project_chip = self.footer_chip(
-            PickerKind::Space,
-            "picker-project",
-            crate::icons::FOLDER,
-            project_label,
-            &theme,
-            cx,
-        );
+        // A picked project shows its own icon (artwork or monogram), as in
+        // the list; with none, the folder.
+        let (project_space, profile) = {
+            let state = self.state.read(cx);
+            let profile = match &state.auth {
+                Some(commutator_proto::AuthState::SignedIn { user, org_id }) => {
+                    Some(format!("{}:{org_id:?}", user.id))
+                }
+                _ => None,
+            };
+            (state.selected_space_row().cloned(), profile)
+        };
+        let project_chip = match project_space {
+            Some(space) => {
+                let art = self
+                    .project_icons
+                    .render(&self.state, Some(&space), profile, false, cx);
+                let leading = div().size(px(14.0)).flex_none().child(art).into_any_element();
+                self.footer_chip_with(
+                    PickerKind::Space,
+                    "picker-project",
+                    leading,
+                    project_label,
+                    &theme,
+                    cx,
+                )
+            }
+            None => self.footer_chip(
+                PickerKind::Space,
+                "picker-project",
+                crate::icons::FOLDER,
+                project_label,
+                &theme,
+                cx,
+            ),
+        };
         div()
             .flex_none()
             .flex()
