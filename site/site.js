@@ -2,15 +2,15 @@ const repo = 'https://api.github.com/repos/getcommutator/commutator'
 
 // The hero button offers this machine's build; the row's own button is the fallback link until the API answers.
 const ua = navigator.userAgent
-// Phones get the phone section; there's no Windows build, so Windows keeps the plain Download.
-const os = /iPhone|iPad|Android/.test(ua) ? null : /Mac/.test(ua) ? 'macos' : /Linux|X11/.test(ua) ? 'linux' : null
+// Phones get the phone section.
+const os = /iPhone|iPad|Android/.test(ua) ? null : /Mac/.test(ua) ? 'macos' : /Windows/.test(ua) ? 'windows' : /Linux|X11/.test(ua) ? 'linux' : null
 const hero = document.getElementById('hero-download')
 if (/iPhone|iPad|Android/.test(ua)) {
   hero.textContent = 'Get the app'
   hero.href = '#phone'
 } else if (os) {
   hero.dataset.downloadOs = os
-  hero.textContent = 'Download for ' + { macos: 'macOS', linux: 'Linux' }[os]
+  hero.textContent = 'Download for ' + { macos: 'macOS', windows: 'Windows', linux: 'Linux' }[os]
   hero.href = document.querySelector(`[data-os="${os}"]`).href
 }
 
