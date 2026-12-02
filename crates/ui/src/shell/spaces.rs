@@ -6729,12 +6729,19 @@ impl Shell {
             }
             Some(menu)
         });
-        let menu = menu.or_else(|| {
-            space
-                .as_ref()
-                .filter(|_| !nested)
-                .map(super::worktree_cleanup::space_row_menu)
-        });
+        let menu = menu
+            .or_else(|| {
+                space
+                    .as_ref()
+                    .filter(|_| !nested)
+                    .map(super::worktree_cleanup::space_row_menu)
+            })
+            // A project row (not a device's) stands for all its devices:
+            // Create worktree… asks which one.
+            .map(|menu| super::worktree_cleanup::RowMenu {
+                any_device: depth == 0,
+                ..menu
+            });
         // A project with no chat of its own starts one on a click.
         let new_in = latest
             .is_none()
@@ -7063,6 +7070,7 @@ impl Shell {
                 folder: target.worktree_path.clone(),
                 worktree: Some((Some(branch.clone()), target)),
                 label: menu_label.clone(),
+                any_device: false,
             };
             row.on_mouse_down(
                 MouseButton::Right,

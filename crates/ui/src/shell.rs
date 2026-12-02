@@ -2089,6 +2089,8 @@ pub struct Shell {
     worktree_menu: Option<(worktree_cleanup::RowMenu, Point<Pixels>)>,
     /// The Create worktree dialog, off a project row's menu.
     new_worktree: Option<worktree_cleanup::NewWorktree>,
+    /// The Create worktree dialog's Device select, for a project on several.
+    new_worktree_device: crate::settings::widgets::SelectState,
     /// A Projects sidebar project being dragged to a new place, and its
     /// rows springing around it.
     project_reorder: std::rc::Rc<std::cell::RefCell<project_reorder::ProjectReorder>>,
@@ -2611,6 +2613,7 @@ impl Shell {
             worktree_cleanup: None,
             worktree_menu: None,
             new_worktree: None,
+            new_worktree_device: Default::default(),
             project_reorder: Default::default(),
             discard_working_tree: None,
             discard_working_tree_task: None,

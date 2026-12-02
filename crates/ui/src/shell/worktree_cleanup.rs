@@ -19,6 +19,9 @@ pub(super) struct RowMenu {
     pub worktree: Option<(Option<String>, WorktreeTarget)>,
     /// A worktree row's sidebar name, what its Rename… starts from.
     pub label: String,
+    /// A project row, not one of its devices': Create worktree… offers each
+    /// device holding the project.
+    pub any_device: bool,
 }
 
 /// The Create worktree dialog, off a project row's menu.
@@ -26,6 +29,9 @@ pub(super) struct NewWorktree {
     space_id: String,
     device_id: String,
     repo_path: String,
+    /// The project's checkouts on its devices, (space, device, path), when
+    /// there's more than one to pick from.
+    choices: Vec<(String, String, String)>,
     name: Entity<ComposerInput>,
     creating: bool,
     error: Option<SharedString>,
@@ -41,6 +47,7 @@ pub(super) fn space_row_menu(space: &commutator_proto::Space) -> RowMenu {
         folder: space.path.clone(),
         worktree: None,
         label: String::new(),
+        any_device: false,
     }
 }
 
@@ -173,7 +180,27 @@ impl Shell {
             }
             _ => {}
         });
+        let choices = menu
+            .any_device
+            .then(|| {
+                let state = self.state.read(cx);
+                let space = state.spaces.iter().find(|s| s.id == menu.space_id)?;
+                let members = state.project_members(space);
+                Some(
+                    members
+                        .into_iter()
+                        .map(|s| (s.id.clone(), s.device_id.clone(), s.path.clone()))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .flatten()
+            .filter(|choices| {
+                choices.iter().any(|(_, device, _)| device != &menu.device_id)
+            })
+            .unwrap_or_default();
+        self.new_worktree_device = Default::default();
         self.new_worktree = Some(NewWorktree {
+            choices,
             space_id: menu.space_id,
             device_id: menu.device_id,
             repo_path: menu.folder,
@@ -651,6 +678,32 @@ impl Shell {
         let creating = dialog.creating;
         let error = dialog.error.clone();
         let name = dialog.name.clone();
+        let device_select = (!dialog.choices.is_empty()).then(|| {
+            let selected = dialog
+                .choices
+                .iter()
+                .position(|(space, _, _)| space == &dialog.space_id)
+                .unwrap_or(0);
+            let state = self.state.read(cx);
+            let now = Utc::now();
+            let options: Vec<_> = dialog
+                .choices
+                .iter()
+                .map(|(_, device, path)| {
+                    let name = state.device_name(device).unwrap_or("Unknown device");
+                    let option = crate::settings::widgets::SelectOption::new(name.to_string());
+                    // Two checkouts on one device tell apart by folder.
+                    if dialog.choices.iter().filter(|(_, d, _)| d == device).count() > 1 {
+                        option.detail(path.clone())
+                    } else if !state.device_online(device, now) {
+                        option.detail("Offline")
+                    } else {
+                        option
+                    }
+                })
+                .collect();
+            (options, selected)
+        });
         let project = trim_path(&dialog.repo_path)
             .rsplit(['/', '\\'])
             .next()
@@ -670,6 +723,41 @@ impl Shell {
                     "A new checkout of \u{201C}{project}\u{201D} on its own commutator/<name> branch, off the current one. Leave the name empty for a generated one."
                 ),
             )))
+            .children(device_select.map(|(options, selected)| {
+                div()
+                    .mt(px(12.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(crate::typography::ui_rems(13.0))
+                            .text_color(theme.text)
+                            .child("Device"),
+                    )
+                    .child(
+                        crate::settings::widgets::select(
+                            "new-worktree-device",
+                            "Device",
+                            &theme,
+                            |this: &mut Shell| &mut this.new_worktree_device,
+                        )
+                        .options(options, selected)
+                        .width(220.0)
+                        .in_dialog()
+                        .on_select(|this, ix, _, cx| {
+                            if let Some(dialog) = this.new_worktree.as_mut()
+                                && let Some((space, device, path)) = dialog.choices.get(ix).cloned()
+                            {
+                                (dialog.space_id, dialog.device_id, dialog.repo_path) =
+                                    (space, device, path);
+                            }
+                            cx.notify();
+                        })
+                        .render(&self.new_worktree_device, cx),
+                    )
+            }))
             .child(
                 div()
                     .mt(px(12.0))
@@ -855,6 +943,64 @@ mod tests {
             "cwd": cwd, "createdAt": "2026-11-25T00:00:00Z"
         }))
         .unwrap()
+    }
+
+    #[gpui::test]
+    fn a_project_row_on_two_devices_asks_which_device(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+        });
+        let window = cx.add_window(|_, cx| {
+            let state = cx.new(|_| crate::state::AppState::new());
+            Shell::new(
+                state,
+                EngineBootConfig {
+                    data_dir: dir.path().into(),
+                    ipc_port: 0,
+                    default_harness: commutator_proto::HarnessId::Mock,
+                },
+                cx,
+            )
+        });
+        window
+            .update(cx, |shell, _, cx| {
+                shell.state.update(cx, |state, _| {
+                    state.local_device_id = Some("local".into());
+                    state.spaces = [("l", "local"), ("r", "remote")]
+                        .into_iter()
+                        .map(|(id, device)| {
+                            serde_json::from_value(serde_json::json!({
+                                "id": id, "deviceId": device, "path": format!("/{device}/app"),
+                                "repositoryId": "github.com/o/app", "createdAt": "2026-11-25T00:00:00Z"
+                            }))
+                            .unwrap()
+                        })
+                        .collect();
+                });
+                let local = space_row_menu(&shell.state.read(cx).spaces[0]);
+                // A device's row knows its device.
+                shell.open_new_worktree(local.clone(), cx);
+                assert!(shell.new_worktree.as_ref().unwrap().choices.is_empty());
+                // The project's row offers both.
+                shell.open_new_worktree(RowMenu { any_device: true, ..local }, cx);
+                let devices: Vec<_> = shell.new_worktree.as_ref().unwrap().choices.iter()
+                    .map(|(_, device, _)| device.as_str())
+                    .collect();
+                assert_eq!(devices, ["local", "remote"]);
+                shell.dismiss_new_worktree(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
     }
 
     #[test]
