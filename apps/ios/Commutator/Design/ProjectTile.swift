@@ -1,7 +1,7 @@
 import UIKit
 
 /// The desktop's project monogram: a rounded tile in the project's tone
-/// (fill @ 0.08, letter @ 0.85, mono medium) — `ui/src/shell/project_icon.rs`.
+/// (opaque, tone @ 0.16 over the background, letter in the tone, mono medium) — `ui/src/shell/project_icon.rs`.
 enum ProjectTile {
     static func letter(_ name: String) -> String {
         String(name.trimmingCharacters(in: .whitespaces).first ?? "?").uppercased()
@@ -19,10 +19,15 @@ enum ProjectTile {
             let t = tone.resolvedColor(with: traits)
             let img = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
                 let k = side / 13
-                t.withAlphaComponent(0.08).setFill()
-                UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: side, height: side), cornerRadius: 3 * k).fill()
+                // An opaque base under the tint: a see-through tile took on whatever it sat on
+                // (the blue of an active filter pill) and the letter vanished into it.
+                let tile = UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: side, height: side), cornerRadius: 3 * k)
+                UIColor.systemBackground.resolvedColor(with: traits).setFill()
+                tile.fill()
+                t.withAlphaComponent(0.16).setFill()
+                tile.fill()
                 let font = Fonts.ui(.monoMedium, 9 * k)
-                let s = NSAttributedString(string: letter(name), attributes: [.font: font, .foregroundColor: t.withAlphaComponent(0.85)])
+                let s = NSAttributedString(string: letter(name), attributes: [.font: font, .foregroundColor: t])
                 let size = s.size()
                 s.draw(at: CGPoint(x: (side - size.width) / 2, y: side / 2 - (font.ascender - font.capHeight / 2)))
             }.withRenderingMode(.alwaysOriginal)
