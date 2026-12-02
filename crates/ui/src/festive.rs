@@ -62,6 +62,11 @@ const DAMPING: f32 = 3.0;
 const MAX_ANGLE: f32 = 0.9;
 /// The most a bulb leans at rest (about 14°).
 const MAX_TILT: f32 = 0.25;
+/// A resize keeps the span count until the average span is this far off
+/// [`SWAG`]; meanwhile the wire's length follows the width only partly
+/// (`scale^SLACK`), so it sags or tightens.
+const RESPAN: f32 = 0.35;
+const SLACK: f32 = 0.75;
 /// However it is shaken, the garland freezes this long after the last push.
 const RESTLESS: Duration = Duration::from_secs(12);
 
@@ -116,6 +121,7 @@ struct Slot {
 #[derive(Clone)]
 struct Rope {
     width: f32,
+    spans: usize,
     nodes: Vec<Node>,
     /// Rest length of the segment from node `i` to `i + 1`.
     rest: Vec<f32>,
@@ -135,7 +141,9 @@ impl Rope {
         }];
         let mut slots = Vec::new();
         let mut left = 0.0;
-        for span in spans(width) {
+        let layout = spans(width);
+        let span_count = layout.len();
+        for span in layout {
             let start = nodes.len() - 1;
             let segments = (span / NODE_SPACING).round().max(6.0) as usize;
             for k in 1..=segments {
@@ -164,6 +172,7 @@ impl Rope {
             .collect();
         let mut rope = Self {
             width,
+            spans: span_count,
             nodes,
             rest,
             swings: slots
@@ -187,6 +196,33 @@ impl Rope {
         }
         rope.freeze();
         rope
+    }
+
+    /// The window was resized to `width`. The hooks ride along with the
+    /// window's edge while the span count holds: narrowing gives the wire
+    /// slack to sag deeper, widening pulls it taut, and the free nodes catch
+    /// up with inertia. Only once the spans have stretched or squeezed past
+    /// [`RESPAN`] is the garland rehung with the new count, dropping into
+    /// place. Whether it rehung.
+    fn resize(&mut self, width: f32) -> bool {
+        let average = width / self.spans as f32;
+        let squeezed = !(SWAG * (1.0 - RESPAN)..=SWAG * (1.0 + RESPAN)).contains(&average);
+        if squeezed && spans(width).len() != self.spans {
+            *self = Rope::new(width);
+            self.kick((0.0, 1.5), |_| 1.0);
+            return true;
+        }
+        let scale = width / self.width;
+        for node in self.nodes.iter_mut().filter(|node| node.pinned) {
+            node.pos.0 *= scale;
+            node.prev.0 = node.pos.0;
+        }
+        let slack = scale.powf(SLACK);
+        for rest in &mut self.rest {
+            *rest *= slack;
+        }
+        self.width = width;
+        false
     }
 
     /// Where bulb `ix` hangs from the wire right now.
@@ -292,7 +328,7 @@ struct GarlandView {
     /// Last physics frame, while the garland is moving.
     last_frame: Option<Instant>,
     last_push: Instant,
-    window_origin: Option<Point<Pixels>>,
+    window_bounds: Option<gpui::Bounds<Pixels>>,
     _clock: Task<()>,
     _bounds: Subscription,
 }
@@ -324,7 +360,7 @@ impl GarlandView {
             pointer: None,
             last_frame: None,
             last_push: Instant::now(),
-            window_origin: Some(window.bounds().origin),
+            window_bounds: Some(window.bounds()),
             _clock: clock,
             _bounds: bounds,
         }
@@ -333,10 +369,16 @@ impl GarlandView {
     /// The garland hangs from the window: dragging it leaves the rope
     /// behind for a moment.
     fn window_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let origin = window.bounds().origin;
-        let Some(previous) = self.window_origin.replace(origin) else {
+        let bounds = window.bounds();
+        let Some(previous) = self.window_bounds.replace(bounds) else {
             return;
         };
+        // A resize (even from the left edge, which moves the origin too) is
+        // handled as one in `render`, not as a drag.
+        if bounds.size != previous.size {
+            return;
+        }
+        let (origin, previous) = (bounds.origin, previous.origin);
         let moved = (
             f32::from(origin.x - previous.x),
             f32::from(origin.y - previous.y),
@@ -466,7 +508,12 @@ impl Render for GarlandView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = f32::from(window.viewport_size().width);
         if (self.rope.width - width).abs() > 0.5 {
-            self.rope = Rope::new(width);
+            if crate::motion::reduced_motion(cx) {
+                self.rope = Rope::new(width);
+            } else {
+                self.rope.resize(width);
+                self.wake(window, cx);
+            }
         }
         let wire: Vec<_> = self.rope.nodes.iter().map(|node| node.pos).collect();
         let bulbs: Vec<_> = (0..self.rope.slots.len())
@@ -675,6 +722,27 @@ mod tests {
         let tilts: Vec<_> = rope.slots.iter().map(|slot| slot.tilt).collect();
         assert!(tilts.iter().any(|&t| t > 0.05) && tilts.iter().any(|&t| t < -0.05));
         assert!(tilts.iter().all(|&t| t.abs() <= MAX_TILT));
+    }
+
+    #[test]
+    fn resize_sags_the_wire_before_it_rehangs_with_fewer_spans() {
+        let mut rope = Rope::new(1200.0);
+        let spans = rope.spans;
+        let deepest = |rope: &Rope| rope.nodes.iter().map(|node| node.pos.1).fold(0.0, f32::max);
+        let before = deepest(&rope);
+
+        // A little narrower: same spans, the hooks ride the edge in, and
+        // the wire's slack sags it deeper.
+        assert!(!rope.resize(1100.0));
+        settle(&mut rope, RESTLESS.as_secs_f32());
+        assert_eq!(rope.spans, spans);
+        assert!((rope.nodes.last().unwrap().pos.0 - 1100.0).abs() < 0.01);
+        assert!(deepest(&rope) > before + 2.0, "{before} → {}", deepest(&rope));
+
+        // Far narrower: rehung with fewer spans.
+        assert!(rope.resize(500.0));
+        assert!(rope.spans < spans);
+        settle(&mut rope, RESTLESS.as_secs_f32());
     }
 
     #[test]
