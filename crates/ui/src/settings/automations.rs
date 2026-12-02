@@ -16,7 +16,7 @@ use gpui::{
 use commutator_engine::registry::{HarnessDescriptor, descriptor_enabled};
 use commutator_proto::{
     Automation, AutomationDraft, AutomationRun, AutomationRunStatus, AutomationSchedule,
-    AutomationTrigger, AutomationsSnapshot, HarnessId,
+    AutomationTrigger, AutomationsSnapshot, HarnessId, Model,
 };
 use commutator_rpc::methods;
 
@@ -64,6 +64,8 @@ struct Editor {
     space_id: Option<String>,
     worktree: bool,
     harness: HarnessId,
+    /// `None`: the provider's default model.
+    model: Option<String>,
     busy: bool,
     error: Option<String>,
 }
@@ -75,6 +77,10 @@ pub struct AutomationsPage {
     harnesses: Vec<HarnessDescriptor>,
     target_device: Option<String>,
     device_select: widgets::SelectState,
+    /// The target device's models, per provider, loaded as the editor asks.
+    models: std::collections::HashMap<HarnessId, Loadable<Vec<Model>>>,
+    model_select: widgets::SelectState,
+    model_tasks: Vec<Task<()>>,
     inputs: Inputs,
     editor: Option<Editor>,
     /// The automation whose runs are shown.
@@ -132,6 +138,9 @@ impl AutomationsPage {
             harnesses: Vec::new(),
             target_device: None,
             device_select: widgets::SelectState::default(),
+            models: Default::default(),
+            model_select: widgets::SelectState::default(),
+            model_tasks: Vec::new(),
             inputs,
             editor: None,
             expanded: None,
@@ -171,7 +180,101 @@ impl AutomationsPage {
         self.editor = None;
         self.expanded = None;
         self.pending.clear();
+        self.models.clear();
+        self.model_tasks.clear();
         self.load(cx);
+    }
+
+    /// Load the editor's provider's models on the target device, once.
+    fn ensure_models(&mut self, cx: &mut Context<Self>) {
+        let Some(harness) = self.editor.as_ref().map(|e| e.harness) else {
+            return;
+        };
+        if self.models.contains_key(&harness) {
+            return;
+        }
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        let params = self.with_target(serde_json::json!({ "harness": harness }));
+        self.models.insert(harness, Loadable::Loading);
+        self.model_tasks.retain(|t| !t.is_ready());
+        self.model_tasks.push(cx.spawn(async move |this, cx| {
+            let result = engine.client().call(methods::LIST_MODELS, params).await;
+            let _ = this.update(cx, |page, cx| {
+                let loaded = match result.map(serde_json::from_value::<Vec<Model>>) {
+                    Ok(Ok(models)) => {
+                        Loadable::Ready(crate::pickers::normalize_model_rows(harness, models))
+                    }
+                    Ok(Err(err)) => Loadable::Error(err.to_string()),
+                    Err(err) => Loadable::Error(err.to_string()),
+                };
+                page.models.insert(harness, loaded);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The editor's model picker: Default, then the provider's models.
+    fn render_model_select(
+        &self,
+        editor: &Editor,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let models: Vec<(String, String)> = match self.models.get(&editor.harness) {
+            Some(Loadable::Ready(models)) => models
+                .iter()
+                .map(|m| (m.id.clone(), m.label.clone()))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut ids: Vec<Option<String>> = vec![None];
+        let mut options = vec![widgets::SelectOption::new("Default")];
+        for (id, label) in models {
+            ids.push(Some(id));
+            options.push(widgets::SelectOption::new(label));
+        }
+        // A saved model the list doesn't (yet) have stays pickable.
+        if let Some(saved) = editor
+            .model
+            .as_ref()
+            .filter(|m| !ids.contains(&Some((*m).clone())))
+        {
+            ids.push(Some(saved.clone()));
+            options.push(widgets::SelectOption::new(saved.clone()));
+        }
+        let selected = ids.iter().position(|id| *id == editor.model).unwrap_or(0);
+        let loading = matches!(
+            self.models.get(&editor.harness),
+            Some(Loadable::Loading) | None
+        );
+        let hint = match self.models.get(&editor.harness) {
+            Some(Loadable::Error(err)) => Some(format!("Couldn't list its models: {err}")),
+            _ if loading => Some("Loading models…".to_owned()),
+            _ => None,
+        };
+        let select = widgets::select("automation-model", "Model", theme, |page: &mut Self| {
+            &mut page.model_select
+        })
+        .options(options, selected)
+        .menu_width(280.0)
+        .on_select(move |page, ix, _, cx| {
+            if let (Some(editor), Some(id)) = (page.editor.as_mut(), ids.get(ix)) {
+                editor.model = id.clone();
+                editor.error = None;
+            }
+            cx.notify();
+        })
+        .render(&self.model_select, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(Self::label(theme, "Model"))
+            .child(div().flex().child(select))
+            .when_some(hint, |el, hint| el.child(Self::hint(theme, hint)))
+            .into_any_element()
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -345,6 +448,7 @@ impl AutomationsPage {
             space_id: draft.as_ref().and_then(|d| d.space_id.clone()),
             worktree: draft.as_ref().is_some_and(|d| d.worktree),
             harness: draft.as_ref().map_or(default_harness, |d| d.harness),
+            model: draft.as_ref().and_then(|d| d.model.clone()),
             busy: false,
             error: None,
         });
@@ -399,7 +503,7 @@ impl AutomationsPage {
             space_id: editor.space_id.clone(),
             worktree: editor.worktree && editor.space_id.is_some(),
             harness: editor.harness,
-            model: None,
+            model: editor.model.clone(),
             access: Default::default(),
             precheck: (!precheck.is_empty()).then_some(precheck),
             grace_minutes: None,
@@ -465,6 +569,15 @@ impl AutomationsPage {
             .iter()
             .find(|h| h.id == id)
             .map_or_else(|| format!("{id:?}"), |h| h.name.clone())
+    }
+
+    /// A model's label when its provider's list is loaded, else its id.
+    fn model_label(&self, harness: HarnessId, id: &str) -> String {
+        self.models
+            .get(&harness)
+            .and_then(|m| m.ready())
+            .and_then(|models| models.iter().find(|m| m.id == id))
+            .map_or_else(|| id.to_owned(), |m| m.label.clone())
     }
 
     // ---- rendering ----
@@ -813,13 +926,19 @@ impl AutomationsPage {
                     h.name.clone(),
                     editor.harness == id,
                     cx,
-                    move |e| e.harness = id,
+                    move |e| {
+                        if e.harness != id {
+                            e.harness = id;
+                            e.model = None;
+                        }
+                    },
                 )
             })
             .collect::<Vec<_>>();
         if !providers.is_empty() {
             fields.push(Self::chips(theme, "Provider", providers));
         }
+        fields.push(self.render_model_select(editor, theme, cx));
         fields.push(self.field(
             theme,
             "Precheck (optional)",
@@ -954,7 +1073,14 @@ impl AutomationsPage {
         );
         meta.push(
             div()
-                .child(SharedString::from(self.harness_name(a.draft.harness)))
+                .child(SharedString::from(match &a.draft.model {
+                    Some(model) => format!(
+                        "{} · {}",
+                        self.harness_name(a.draft.harness),
+                        self.model_label(a.draft.harness, model)
+                    ),
+                    None => self.harness_name(a.draft.harness),
+                }))
                 .into_any_element(),
         );
         match (a.draft.enabled, a.next_run) {
@@ -1221,6 +1347,7 @@ impl Render for AutomationsPage {
         if let Some(input) = self.focus_next.take() {
             window.focus(&input.read(cx).focus_handle(cx), cx);
         }
+        self.ensure_models(cx);
         let theme = Theme::of(cx).for_settings_surface();
         let switcher = self.render_device_switcher(&theme, cx);
         let new_button = Self::button(
