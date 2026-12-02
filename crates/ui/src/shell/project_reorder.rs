@@ -15,16 +15,7 @@ const SLIDE: Duration = Duration::from_millis(380);
 /// How long a dropped order is shown, at most, before the list's own is it.
 const PENDING: Duration = Duration::from_millis(1500);
 
-/// Shepherd's spring: damped by 0.7, a little past the end and back.
-fn spring(t: f32) -> f32 {
-    if t >= 1.0 {
-        return 1.0;
-    }
-    let (zeta, omega) = (0.7f32, 14f32);
-    let damped = omega * (1.0 - zeta * zeta).sqrt();
-    1.0 - (-zeta * omega * t).exp()
-        * ((damped * t).cos() + zeta * omega / damped * (damped * t).sin())
-}
+use crate::motion::spring;
 
 #[derive(Clone, Copy, Debug)]
 struct Slide {

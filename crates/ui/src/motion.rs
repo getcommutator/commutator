@@ -454,6 +454,22 @@ pub const DIALOG_IN: MotionSpec = MotionSpec::new(180, EASE);
 pub const SPLASH_OUT: MotionSpec = MotionSpec::new(500, EASE).with_delay(150);
 /// Sidebar / pane width+height transitions: 200ms ease-out.
 pub const RESIZE: MotionSpec = MotionSpec::new(200, EASE_OUT);
+
+/// Shepherd's spring: damped by 0.7, a little past the end and back. `t` is
+/// the fraction of the move's time; 80% of the way is covered by t = 0.25.
+pub fn spring(t: f32) -> f32 {
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let (zeta, omega) = (0.7f32, 14f32);
+    let damped = omega * (1.0 - zeta * zeta).sqrt();
+    1.0 - (-zeta * omega * t).exp()
+        * ((damped * t).cos() + zeta * omega / damped * (damped * t).sin())
+}
+
+/// A quick spring: the chat's find bar dropping in, and the session card
+/// stepping down out of its way.
+pub const SPRING_QUICK: Duration = Duration::from_millis(300);
 /// Panel columns share the dialog entrance's gentle acceleration and soft
 /// landing. Wide moves stretch this base to at most 240ms in the shell.
 pub const PANEL_RESIZE: MotionSpec = DIALOG_IN;

@@ -11406,12 +11406,12 @@ impl Transcript {
     pub fn find_push(&self, reduced_motion: bool) -> (f32, bool) {
         let raw = match self.find_toggled {
             Some(at) if !reduced_motion => {
-                (at.elapsed().as_secs_f32() / motion::RESIZE.total().as_secs_f32()).min(1.0)
+                (at.elapsed().as_secs_f32() / motion::SPRING_QUICK.as_secs_f32()).min(1.0)
             }
             _ => 1.0,
         };
-        let eased = motion::RESIZE.progress(raw);
-        let shown = if self.find.is_some() { eased } else { 1.0 - eased };
+        let sprung = motion::spring(raw);
+        let shown = if self.find.is_some() { sprung } else { 1.0 - sprung };
         (shown * (FIND_BAR_HEIGHT + 8.0), raw < 1.0)
     }
 
@@ -11526,19 +11526,20 @@ impl Transcript {
                         .text_color(theme.text_muted),
                 )
         };
-        Some(
-            div()
+        // Where the shell's session card sits, and as wide (272px, 12px in);
+        // the card slides down under it (`find_push`). A subagent tab's
+        // transcript starts below the pane's tabs; the main and side chats
+        // scroll under the titlebar.
+        let top = if self.doc_override.is_some() {
+            12.0
+        } else {
+            Theme::TITLEBAR_HEIGHT + 12.0
+        };
+        let reduced = motion::reduced_motion(cx);
+        let bar = div()
                 .id("transcript-find")
                 .absolute()
-                // Where the shell's session card sits, and as wide (272px,
-                // 12px in); the card slides down under it (`find_push`). A
-                // subagent tab's transcript starts below the pane's tabs; the
-                // main and side chats scroll under the titlebar.
-                .top(px(if self.doc_override.is_some() {
-                    12.0
-                } else {
-                    Theme::TITLEBAR_HEIGHT + 12.0
-                }))
+                .top(px(top))
                 .right(px(12.0))
                 .w(px(272.0))
                 .h(px(FIND_BAR_HEIGHT))
@@ -11556,14 +11557,25 @@ impl Transcript {
                 .occlude()
                 // Not the transcript: no selection drags start under the bar.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                // Captured before the input: Escape closes; Enter and Cmd+G
-                // walk up the chat, with Shift back down. The input would
-                // take Shift+Enter as a newline (a space, single-line).
+                // Enter walks up the chat, Shift+Enter back down, both
+                // wrapping. They reach the input as its bound Submit and
+                // Newline actions (bindings run before key listeners), so
+                // they are taken here, before the input's own: Newline would
+                // type a space into the query.
+                // (A capture listener propagates unless stopped.)
+                .capture_action(cx.listener(|this, _: &crate::composer::Submit, _, cx| {
+                    cx.stop_propagation();
+                    this.step_find(true, cx)
+                }))
+                .capture_action(cx.listener(|this, _: &crate::composer::Newline, _, cx| {
+                    cx.stop_propagation();
+                    this.step_find(false, cx)
+                }))
+                // Captured before the input: Escape closes, Cmd+G steps too.
                 .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                     let ks = &event.keystroke;
                     match ks.key.as_str() {
                         "escape" => this.close_find(window, cx),
-                        "enter" => this.step_find(!ks.modifiers.shift, cx),
                         "g" if crate::terminal::view::app_shortcut(&ks.modifiers) => {
                             this.step_find(!crate::terminal::view::search_back(&ks.modifiers), cx)
                         }
@@ -11589,8 +11601,18 @@ impl Transcript {
                 .child(
                     button("transcript-find-close", crate::icons::CLOSE, 12.0, "Close (Esc)")
                         .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
-                )
-                .into_any_element(),
+                );
+        if reduced {
+            return Some(bar.into_any_element());
+        }
+        // Drops in on the app's spring, with the card stepping down under it.
+        Some(
+            bar.with_animation(
+                "transcript-find-in",
+                gpui::Animation::new(motion::SPRING_QUICK).with_easing(motion::spring),
+                move |bar, t| bar.top(px(top - 6.0 * (1.0 - t))).opacity(t.clamp(0.0, 1.0)),
+            )
+            .into_any_element(),
         )
     }
 }
@@ -13600,6 +13622,9 @@ mod tests {
             gpui_base::init(cx);
             cx.set_global(Theme::dark());
             crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+            // The app's Enter/Shift+Enter bindings: they turn the keys into
+            // the input's Submit/Newline actions before any key listener.
+            crate::composer::init(cx, Default::default());
             cx.new(|_| AppState::new())
         });
         // Hosts the bar over the transcript, as the shell does.

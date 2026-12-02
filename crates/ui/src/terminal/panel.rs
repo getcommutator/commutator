@@ -1769,15 +1769,25 @@ impl TerminalPanel {
             // cell selection under the bar.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
-            // Captured before the input: Escape closes; Enter steps deeper
-            // into history, Shift+Enter back toward the live end, as
-            // Shepherd's bar does (the input would take Shift+Enter as a
-            // newline, a space single-line); Cmd+G steps too.
+            // Enter steps deeper into history, Shift+Enter back toward the
+            // live end, as Shepherd's bar does. They reach the input as its
+            // bound Submit and Newline actions (bindings run before key
+            // listeners), so they are taken here, before the input's own:
+            // Newline would type a space into the query.
+            // (A capture listener propagates unless stopped.)
+            .capture_action(cx.listener(|this, _: &crate::composer::Submit, _, cx| {
+                cx.stop_propagation();
+                this.step_search(true, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &crate::composer::Newline, _, cx| {
+                cx.stop_propagation();
+                this.step_search(false, cx)
+            }))
+            // Captured before the input: Escape closes, Cmd+G steps too.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let ks = &event.keystroke;
                 match ks.key.as_str() {
                     "escape" => this.close_search(window, cx),
-                    "enter" => this.step_search(!ks.modifiers.shift, cx),
                     "g" if app_shortcut(&ks.modifiers) => {
                         this.step_search(!search_back(&ks.modifiers), cx)
                     }
