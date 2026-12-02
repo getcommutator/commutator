@@ -780,23 +780,13 @@ class SessionsViewController: SessionListController {
                     }
                 })]
                 if app.sessionsView == .chats {
-                    let current = app.activityProject.flatMap { id in app.frontPage.projects.first { $0.id == id } }
-                    let projects = [UIAction(title: "All Projects", image: UIImage(systemName: "square.stack"), state: current == nil ? .on : .off) { _ in
-                        app.activityProject = nil
-                    }] + app.frontPage.projects.map { p in
-                        // The repository's artwork once loaded, else its monogram.
-                        let art = p.projectIds[p.main.id].flatMap { ProjectArt.tile(spaceId: $0, side: 20) }
-                        return UIAction(title: p.name, image: art ?? ProjectTile.image(name: p.name, colorIndex: p.colorIndex, side: 20), state: current?.id == p.id ? .on : .off) { _ in
-                            app.activityProject = p.id
-                        }
-                    }
+                    // The project filter is a pill under the title (DeviceSwitcher).
                     let groupBy = [(false, "None", "list.bullet"), (true, "Project", "folder")].map { on, title, symbol in
                         UIAction(title: title, image: UIImage(systemName: symbol), state: app.activityGroupByProject == on ? .on : .off) { _ in
                             app.activityGroupByProject = on
                         }
                     }
                     items.append(UIMenu(options: .displayInline, children: [
-                        UIMenu(title: "Project", subtitle: current?.name ?? "All Projects", image: UIImage(systemName: "line.3.horizontal.decrease"), children: projects),
                         UIMenu(title: "Group By", subtitle: app.activityGroupByProject ? "Project" : "None", image: UIImage(systemName: "rectangle.3.group"), children: groupBy),
                         UIAction(title: "Compact", image: UIImage(systemName: "rectangle.compress.vertical"), state: app.compactRows ? .on : .off) { _ in
                             app.compactRows.toggle()

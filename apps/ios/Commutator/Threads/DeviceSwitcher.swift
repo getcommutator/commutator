@@ -1,59 +1,106 @@
 import UIKit
 
-/// The device picker under the Sessions title: a pull-down of the devices
-/// holding a project or running a chat, each checked on or off (the menu
-/// stays open for several). Chats keeps the chats of the devices on;
-/// Projects gives each a card when several are. The last one on can't be
-/// switched off.
+/// The pickers under the Sessions title, as Pull requests' filter pills:
+/// the devices (a pull-down of those holding a project or running a chat,
+/// each checked on or off, the menu staying open for several; Chats keeps
+/// the chats of the devices on, Projects gives each a card when several
+/// are; the last one on can't be switched off) and, in Chats, the project.
 final class DeviceSwitcher: UIView {
     private let app: AppModel
     private let button = UIButton(configuration: .plain())
+    private let project = UIButton(configuration: .plain())
 
     init(app: AppModel) {
         self.app = app
         super.init(frame: .zero)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        button.showsMenuAsPrimaryAction = true
         button.accessibilityIdentifier = "sessions-devices"
-        addSubview(button)
+        project.accessibilityIdentifier = "sessions-project"
+        let row = UIStackView(arrangedSubviews: [button, project])
+        row.axis = .horizontal
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        for b in [button, project] { b.showsMenuAsPrimaryAction = true }
+        addSubview(row)
         NSLayoutConstraint.activate([
-            button.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            button.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            button.leadingAnchor.constraint(equalTo: leadingAnchor),
-            button.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor),
+            row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Redraw for the current devices; false when there's nothing to pick
-    /// (fewer than two devices).
+    /// Redraw both pickers; false when neither has anything to pick (fewer
+    /// than two devices, and Projects or no projects).
     @discardableResult
     func reload() -> Bool {
+        let devices = reloadDevices()
+        let projects = reloadProject()
+        button.isHidden = !devices
+        project.isHidden = !projects
+        return devices || projects
+    }
+
+    private func reloadDevices() -> Bool {
         let hosts = app.switcherHosts
         guard hosts.count >= 2 else { return false }
         let on = app.shownDevices
-        // The Pull requests filter pill: a capsule, filled in the accent
-        // while it filters (some devices off); the devices on as glyphs.
+        // Filled in the accent while it filters (some devices off); the
+        // devices on as glyphs.
         let active = on.count < hosts.count
+        let title = on.count == 1 ? on[0].name : active ? "\(on.count) devices" : "All devices"
+        button.configuration = Self.pill(title, image: Self.glyphs(on.map(\.platform)), active: active)
+        button.menu = UIMenu(title: "Devices", children: actions())
+        button.accessibilityLabel = "Devices: \(title)"
+        return true
+    }
+
+    /// Chats' project filter: the repository's artwork and name, every
+    /// project's chats when none is picked.
+    private func reloadProject() -> Bool {
+        let projects = app.frontPage.projects
+        guard app.sessionsView == .chats, !projects.isEmpty else { return false }
+        let current = app.activityProject.flatMap { id in projects.first { $0.id == id } }
+        let side: CGFloat = 20
+        let image = current.map { p in
+            p.projectIds[p.main.id].flatMap { ProjectArt.tile(spaceId: $0, side: side) }
+                ?? ProjectTile.image(name: p.name, colorIndex: p.colorIndex, side: side)
+        }
+        var c = Self.pill(current?.name ?? "All projects", image: image?.withRenderingMode(.alwaysOriginal) ?? UIImage(systemName: "square.stack"), active: current != nil)
+        c.imageColorTransformer = nil
+        project.configuration = c
+        project.menu = UIMenu(title: "Project", children: [
+            UIAction(title: "All Projects", image: UIImage(systemName: "square.stack"), state: current == nil ? .on : .off) { [weak self] _ in
+                self?.app.activityProject = nil
+            },
+        ] + projects.map { p in
+            let art = p.projectIds[p.main.id].flatMap { ProjectArt.tile(spaceId: $0, side: 20) }
+            return UIAction(title: p.name, image: art ?? ProjectTile.image(name: p.name, colorIndex: p.colorIndex, side: 20), state: current?.id == p.id ? .on : .off) { [weak self] _ in
+                self?.app.activityProject = p.id
+            }
+        })
+        project.accessibilityLabel = "Project: \(current?.name ?? "All projects")"
+        return true
+    }
+
+    /// The Pull requests filter pill: a capsule, filled in the accent while
+    /// it filters, the title then a chevron.
+    private static func pill(_ title: String, image: UIImage?, active: Bool) -> UIButton.Configuration {
         var c = active ? UIButton.Configuration.filled() : UIButton.Configuration.gray()
         c.cornerStyle = .capsule
         c.baseBackgroundColor = active ? Palette.accent : Palette.chip
         c.baseForegroundColor = active ? Palette.onAccent : Palette.text
-        let title = on.count == 1 ? on[0].name : active ? "\(on.count) devices" : "All devices"
-        // The title, then the pill's chevron.
         let font = Fonts.ui(.sans, TypeScale.size(15))
         let chevron = NSTextAttachment(image: UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))!.withRenderingMode(.alwaysTemplate))
         let text = NSMutableAttributedString(string: title + " ", attributes: [.font: font])
         text.append(NSAttributedString(attachment: chevron))
         c.attributedTitle = AttributedString(text)
-        c.image = Self.glyphs(on.map(\.platform))
+        c.titleLineBreakMode = .byTruncatingTail
+        c.image = image
         c.imagePadding = 6
         c.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 14)
-        button.configuration = c
-        button.menu = UIMenu(title: "Devices", children: actions())
-        button.accessibilityLabel = "Devices: \(title)"
-        return true
+        return c
     }
 
     private func actions() -> [UIMenuElement] {

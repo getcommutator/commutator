@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -170,6 +171,29 @@ fun liveSummary(ws: WorkspaceSnapshot): String? {
         if (awaiting > 0) "$awaiting need${if (awaiting == 1) "s" else ""} you" else null,
     )
     return parts.joinToString(" · ").ifEmpty { null }
+}
+
+/** Pull requests' filter pill: a capsule filled while it filters, [leading] (given the pill's color), the title, a chevron. */
+@Composable
+private fun FilterPill(label: String, active: Boolean, onClick: () -> Unit, leading: @Composable (androidx.compose.ui.graphics.Color) -> Unit) {
+    val pill = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = pill,
+        contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+    ) {
+        Row(
+            Modifier.heightIn(min = 40.dp).padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            leading(pill)
+            Spacer(Modifier.width(2.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
+            ZIcon(ZIcons.ChevronDown, null, Modifier.size(16.dp))
+        }
+    }
 }
 
 /**
@@ -359,49 +383,60 @@ fun SessionsScreen(
                         }
                     }
                 }
-                // The device picker at the top (iOS's, under the title):
-                // which devices' chats and projects show.
-                if (switcher) {
-                    item("devices") {
-                        var open by remember { mutableStateOf(false) }
-                        val on = hosts.filter { it.id in shown }
-                        val label = when (on.size) {
-                            1 -> on[0].name
-                            hosts.size -> "All devices"
-                            else -> "${on.size} devices"
-                        }
-                        // The filter pill (Pull requests'): filled while some
-                        // devices are off, the devices on as glyphs.
-                        val active = on.size < hosts.size
-                        Box(Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp)) {
-                            Surface(
-                                onClick = { open = true },
-                                shape = RoundedCornerShape(50),
-                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                            ) {
-                                Row(
-                                    Modifier.heightIn(min = 40.dp).padding(horizontal = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    DeviceStack(on.map { it.platform }, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
-                                    Spacer(Modifier.width(2.dp))
-                                    Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    ZIcon(ZIcons.ChevronDown, null, Modifier.size(16.dp))
+                // The pickers at the top (iOS's, under the title), as Pull
+                // requests' filter pills: the devices, and in Chats the project.
+                val projectPicker = !projectsView && trees.isNotEmpty()
+                if (switcher || projectPicker) {
+                    item("pickers") {
+                        Row(
+                            Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (switcher) {
+                                var open by remember { mutableStateOf(false) }
+                                val on = hosts.filter { it.id in shown }
+                                val label = when (on.size) {
+                                    1 -> on[0].name
+                                    hosts.size -> "All devices"
+                                    else -> "${on.size} devices"
+                                }
+                                // Filled while some devices are off, the devices on as glyphs.
+                                val active = on.size < hosts.size
+                                Box {
+                                    FilterPill(label, active, onClick = { open = true }) { pill ->
+                                        DeviceStack(on.map { it.platform }, pill)
+                                    }
+                                    ChoiceMenu(
+                                        open, { open = false },
+                                        listOf(MenuSection("Devices", hosts.map { d ->
+                                            MenuChoice(
+                                                d.name, d.id in shown,
+                                                supporting = if (d.online) null else "Offline",
+                                                leading = { ZIcon(deviceGlyph(d.platform), null, Modifier.size(20.dp)) },
+                                            ) { model.toggleDevice(d.id, hostIds) }
+                                        })),
+                                        keepOpen = true,
+                                    )
                                 }
                             }
-                            ChoiceMenu(
-                                open, { open = false },
-                                listOf(MenuSection("Devices", hosts.map { d ->
-                                    MenuChoice(
-                                        d.name, d.id in shown,
-                                        supporting = if (d.online) null else "Offline",
-                                        leading = { ZIcon(deviceGlyph(d.platform), null, Modifier.size(20.dp)) },
-                                    ) { model.toggleDevice(d.id, hostIds) }
-                                })),
-                                keepOpen = true,
-                            )
+                            if (projectPicker) {
+                                var open by remember { mutableStateOf(false) }
+                                // Filled while it filters; the project's artwork.
+                                Box {
+                                    FilterPill(filterTree?.name ?: "All projects", filterTree != null, onClick = { open = true }) {
+                                        if (filterTree != null) ProjectIcon(filterTree, 20.dp)
+                                        else ZIcon(ZIcons.Companions, null, Modifier.size(18.dp))
+                                    }
+                                    ChoiceMenu(
+                                        open, { open = false },
+                                        listOf(MenuSection("Project", listOf(
+                                            MenuChoice("All Projects", filterTree == null, leading = { ZIcon(ZIcons.Companions, null, Modifier.size(20.dp)) }) { model.setActivityProject(null) },
+                                        ) + trees.map { t ->
+                                            MenuChoice(t.name, filterTree?.id == t.id, leading = { ProjectIcon(t, 20.dp) }) { model.setActivityProject(t.id) }
+                                        })),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -511,7 +546,6 @@ fun SessionsScreen(
                     MenuAction("Projects", ZIcons.Folder, checked = projectsView) { model.setProjectsView(true) },
                 )
                 val chats = if (projectsView) emptyList() else listOf(
-                    MenuAction("Project: ${filterTree?.name ?: "All Projects"}", ZIcons.Project) { picker = "project" },
                     MenuAction("Group by: ${if (groupByProject) "Project" else "None"}", ZIcons.FolderTree) { picker = "group" },
                     MenuAction("Compact", ZIcons.RowsCompress, checked = compact) { model.setCompactRows(!compact) },
                 )
@@ -525,16 +559,6 @@ fun SessionsScreen(
                     MenuAction("Archived", ZIcons.Archive, onClick = onArchived),
                 )
                 GroupedActionMenu(open, dismiss, listOf(views, chats, more))
-                ChoiceMenu(
-                    picker == "project", { picker = null },
-                    listOf(
-                        MenuSection("Project", listOf(
-                            MenuChoice("All Projects", filterTree == null, leading = { ZIcon(ZIcons.Companions, null, Modifier.size(20.dp)) }) { model.setActivityProject(null) },
-                        ) + trees.map { t ->
-                            MenuChoice(t.name, filterTree?.id == t.id, leading = { ProjectIcon(t, 20.dp) }) { model.setActivityProject(t.id) }
-                        }),
-                    ),
-                )
                 ChoiceMenu(
                     picker == "group", { picker = null },
                     listOf(
