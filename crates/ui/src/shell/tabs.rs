@@ -830,6 +830,30 @@ impl Shell {
             })
             // The tab strip takes the free width itself.
             .when(tab_strip_absent || takeover, |el| el.child(div().flex_1()))
+            .when(crate::settings::holiday_tree(cx), |el| {
+                let hung = crate::settings::garland(cx);
+                let label = if hung {
+                    "Take down the garland"
+                } else {
+                    "Hang a garland"
+                };
+                el.child(
+                    header_icon_button_with(
+                        "toggle-garland",
+                        div().text_size(px(15.0)).child("🎄"),
+                        label,
+                        move |_, _, cx| crate::settings::set_garland(!hung, cx),
+                    )
+                    .role(gpui::Role::Button)
+                    .aria_label(label)
+                    .aria_toggled(if hung {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    })
+                    .when(hung, |button| button.bg(crate::theme::wash(0.09))),
+                )
+            })
             .children(session_info_toggle)
             .children(trailing);
 

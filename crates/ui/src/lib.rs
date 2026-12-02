@@ -36,6 +36,7 @@ pub mod rounded_clip;
 pub mod file_icons;
 pub mod files;
 pub mod frost;
+mod festive;
 mod glass;
 mod haptics;
 pub mod history;

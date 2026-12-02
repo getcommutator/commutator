@@ -4282,7 +4282,17 @@ impl Render for AppearancePage {
                                 .child(widgets::section(
                                     &theme,
                                     "Motion",
-                                    widgets::section_card(&theme).mt_0().children(motion_rows),
+                                    widgets::section_card(&theme)
+                                        .mt_0()
+                                        .children(motion_rows)
+                                        .child(chat_switch_row(
+                                            &theme,
+                                            "Holiday tree",
+                                            "Show the 🎄 in the chat header that hangs a garland over the window.",
+                                            crate::settings::holiday_tree(cx),
+                                            crate::settings::set_holiday_tree,
+                                            cx,
+                                        )),
                                 ))
                                 .child(
                                     widgets::section_card(&theme)

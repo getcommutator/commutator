@@ -815,6 +815,34 @@ pub fn set_show_turn_changes(enabled: bool, cx: &mut App) {
     }
 }
 
+/// See [`UiSettings::holiday_tree`].
+pub fn holiday_tree(cx: &App) -> bool {
+    cx.try_global::<SettingsStore>()
+        .is_none_or(|store| store.current.holiday_tree)
+}
+
+pub fn set_holiday_tree(enabled: bool, cx: &mut App) {
+    if update(SavePolicy::Immediate, cx, |settings| {
+        settings.holiday_tree = enabled;
+    }) {
+        cx.refresh_windows();
+    }
+}
+
+/// See [`UiSettings::garland`]. Hiding the tree hides the garland too.
+pub fn garland(cx: &App) -> bool {
+    cx.try_global::<SettingsStore>()
+        .is_some_and(|store| store.current.holiday_tree && store.current.garland)
+}
+
+pub fn set_garland(enabled: bool, cx: &mut App) {
+    if update(SavePolicy::Immediate, cx, |settings| {
+        settings.garland = enabled;
+    }) {
+        cx.refresh_windows();
+    }
+}
+
 /// See [`UiSettings::prompt_suggestions`].
 pub fn prompt_suggestions(cx: &App) -> bool {
     cx.try_global::<SettingsStore>()
@@ -1323,6 +1351,10 @@ pub struct UiSettings {
     pub composer_rich_text: bool,
     /// The "N changed files" card at the end of a turn that changed files.
     pub show_turn_changes: bool,
+    /// The 🎄 button in the chat header that hangs [`Self::garland`].
+    pub holiday_tree: bool,
+    /// A blinking garland along the window's top edge.
+    pub garland: bool,
     /// Destination shared by PR badges and the pull-request board.
     pub pull_request_destination: PullRequestDestination,
     /// The Pull requests page's sort and filters.
@@ -1488,6 +1520,8 @@ impl Default for UiSettings {
             transcript_compact_mode: false,
             composer_rich_text: true,
             show_turn_changes: true,
+            holiday_tree: true,
+            garland: false,
             pull_request_destination: PullRequestDestination::Native,
             pull_request_picks: Default::default(),
             files_autosave_enabled: false,
@@ -2140,6 +2174,8 @@ impl UiSettings {
             transcript_compact_mode,
             composer_rich_text,
             show_turn_changes,
+            holiday_tree,
+            garland,
             files_autosave_enabled,
             files_autosave_delay_ms,
             files_word_wrap,
@@ -3242,6 +3278,8 @@ mod tests {
             transcript_compact_mode: true,
             composer_rich_text: false,
             show_turn_changes: false,
+            holiday_tree: false,
+            garland: true,
             pull_request_destination: PullRequestDestination::External,
             pull_request_picks: crate::pull_requests::PullRequestPicks {
                 author: "ann".into(),

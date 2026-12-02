@@ -13703,6 +13703,11 @@ impl Render for Shell {
         let root = root.children(self.render_mcp_request(window, cx));
         // Toasts float over every phase and route.
         let root = root.children(crate::toast::render_toaster(window, cx));
+        let root = if settings::garland(cx) {
+            root.child(crate::festive::garland())
+        } else {
+            root
+        };
 
         // A manually-driven tween is mid-flight: keep frames coming (the same
         // scheduling `with_animation` would have requested). Hover color fades
