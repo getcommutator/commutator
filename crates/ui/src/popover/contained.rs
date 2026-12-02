@@ -16,6 +16,8 @@ pub(crate) enum MenuAlign {
 
 /// Mount from a relative trigger. The menu uses the available side of the
 /// trigger instead of sliding over it when it approaches the dialog edge.
+/// `priority` is its deferred layer: 1 over a page, 2 over a
+/// [`super::modal`] it sits in (painted after it, the same layer in order).
 pub(crate) fn contained_menu(
     id: SharedString,
     content: gpui::Div,
@@ -23,6 +25,7 @@ pub(crate) fn contained_menu(
     trigger_height: f32,
     limits: Bounds<Pixels>,
     align: MenuAlign,
+    priority: usize,
 ) -> AnyElement {
     let exit = closing.map(super::exit_progress);
     // Half the usable height guarantees room on at least one side, even
@@ -61,7 +64,7 @@ pub(crate) fn contained_menu(
                 trigger_height,
                 align,
             })
-            .priority(1),
+            .priority(priority),
         )
         .into_any_element()
 }
@@ -270,6 +273,7 @@ mod tests {
                             34.0,
                             Bounds::new(point(px(100.0), px(80.0)), size(px(600.0), px(400.0))),
                             MenuAlign::End,
+                            1,
                         )),
                 )
         }

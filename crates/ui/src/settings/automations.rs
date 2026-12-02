@@ -11,8 +11,8 @@
 //! sheet to write on at the left and, at the right, when (segments, the time
 //! large over the week's days), where (a property a line) and late runs and
 //! the precheck folded away; its foot says the whole of it in a sentence.
-//! Its pickers open in place rather than as menus: a menu's layer paints
-//! under a modal's.
+//! Its pickers are the settings selects, opened over the dialog
+//! (`Select::in_dialog`); models and projects filter as typed.
 
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
 use gpui::{
@@ -56,7 +56,7 @@ enum Kind {
     Once,
 }
 
-/// A property line whose choices are open under it.
+/// A property line's select, by its slot in [`AutomationsPage::selects`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Prop {
     Provider,
@@ -154,7 +154,6 @@ struct Editor {
     /// `None`: the provider's default model.
     model: Option<String>,
     grace: u32,
-    open: Option<Prop>,
     /// Late runs and precheck shown.
     advanced: bool,
     busy: bool,
@@ -168,6 +167,10 @@ pub struct AutomationsPage {
     harnesses: Vec<HarnessDescriptor>,
     target_device: Option<String>,
     device_select: widgets::SelectState,
+    /// The editor's selects, by [`Prop`].
+    selects: [widgets::SelectState; 4],
+    model_search: Entity<ComposerInput>,
+    project_search: Entity<ComposerInput>,
     /// The target device's models, per provider, loaded as the editor asks.
     models: std::collections::HashMap<HarnessId, Loadable<Vec<Model>>>,
     model_tasks: Vec<Task<()>>,
@@ -233,6 +236,14 @@ impl AutomationsPage {
                 cx,
             ),
         };
+        let mut search = |placeholder: &'static str, cx: &mut Context<Self>| {
+            let input = cx.new(|cx| ComposerInput::with_context(placeholder, "PaletteSearch", cx));
+            subscriptions
+                .push(cx.subscribe(&input, |_, _, _: &ComposerInputEvent, cx| cx.notify()));
+            input
+        };
+        let model_search = search("Search models", cx);
+        let project_search = search("Search projects", cx);
         let mut page = Self {
             state,
             scroll: widgets::PageScroll::default(),
@@ -240,6 +251,9 @@ impl AutomationsPage {
             harnesses: Vec::new(),
             target_device: None,
             device_select: widgets::SelectState::default(),
+            selects: Default::default(),
+            model_search,
+            project_search,
             models: Default::default(),
             model_tasks: Vec::new(),
             inputs,
@@ -493,13 +507,13 @@ impl AutomationsPage {
             harness: draft.as_ref().map_or(default_harness, |d| d.harness),
             model: draft.as_ref().and_then(|d| d.model.clone()),
             grace,
-            open: None,
             advanced: draft
                 .as_ref()
                 .is_some_and(|d| d.precheck.is_some() || grace != AUTOMATION_DEFAULT_GRACE_MINUTES),
             busy: false,
             error: None,
         });
+        self.selects = Default::default();
         self.focus_next = Some(self.inputs.name.clone());
         cx.notify();
     }
@@ -1311,124 +1325,55 @@ impl AutomationsPage {
 
     // ---- the editor ----
 
-    /// A property a line: its label, then its value, quiet until pointed at;
-    /// picked, its choices open under it.
+    /// A property a line: its label, then the settings select over the
+    /// dialog. A choice is (label, picked, what picking it does).
     fn prop(
         &self,
         theme: &Theme,
-        editor: &Editor,
         prop: Prop,
         label: &'static str,
-        value: String,
         choices: Vec<(String, bool, Box<dyn Fn(&mut Editor)>)>,
+        search: Option<Entity<ComposerInput>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = editor.open == Some(prop);
-        let key = label.to_lowercase();
-        let line = div()
+        let selected = choices.iter().position(|(_, on, _)| *on).unwrap_or(0);
+        let mut options = Vec::with_capacity(choices.len());
+        let mut picks = Vec::with_capacity(choices.len());
+        for (text, _, pick) in choices {
+            options.push(widgets::SelectOption::new(text));
+            picks.push(pick);
+        }
+        let slot = prop as usize;
+        let select = widgets::select(
+            format!("automation-{}", label.to_lowercase().replace(' ', "-")),
+            label,
+            theme,
+            move |page: &mut Self| &mut page.selects[slot],
+        )
+        .options(options, selected)
+        .width(240.0)
+        .menu_width(260.0)
+        .open_rightward()
+        .in_dialog()
+        .on_select(move |page, ix, _, cx| {
+            if let (Some(e), Some(pick)) = (page.editor.as_mut(), picks.get(ix)) {
+                pick(e);
+                e.error = None;
+            }
+            cx.notify();
+        });
+        let select = match search {
+            Some(input) => select.search(input),
+            None => select,
+        };
+        div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(8.0))
-            .min_h(px(36.0))
+            .min_h(px(40.0))
             .child(Self::label(theme, label).w(px(92.0)).flex_none())
-            .child(
-                div()
-                    .id(SharedString::from(format!("automation-prop-{key}")))
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(28.0))
-                    .px(px(8.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .rounded(px(7.0))
-                    .text_size(ui_rems(13.0))
-                    .cursor_pointer()
-                    .tab_index(0)
-                    .role(gpui::Role::Button)
-                    .aria_label(label)
-                    .aria_expanded(open)
-                    .focus_visible(|s| s.border_2().border_color(theme.accent))
-                    .when(open, |el| el.bg(ink(0.07)))
-                    .hover(|s| s.bg(ink(0.07)))
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        if let Some(e) = page.editor.as_mut() {
-                            e.open = if e.open == Some(prop) {
-                                None
-                            } else {
-                                Some(prop)
-                            };
-                        }
-                        cx.notify();
-                    }))
-                    .child(div().flex_1().min_w_0().truncate().child(value))
-                    .child(
-                        icon(if open {
-                            icons::ALT_ARROW_UP
-                        } else {
-                            icons::ALT_ARROW_DOWN
-                        })
-                        .size(px(12.0))
-                        .text_color(theme.text_muted),
-                    ),
-            );
-        let list = open.then(|| {
-            let mut list = div()
-                .ml(px(100.0))
-                .mb(px(6.0))
-                .flex()
-                .flex_col()
-                .gap(px(1.0));
-            for (ix, (text, on, pick)) in choices.into_iter().enumerate() {
-                list = list.child(
-                    div()
-                        .id(SharedString::from(format!("automation-{key}-{ix}")))
-                        .h(px(28.0))
-                        .px(px(8.0))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .rounded(px(7.0))
-                        .text_size(ui_rems(13.0))
-                        .cursor_pointer()
-                        .tab_index(0)
-                        .role(gpui::Role::RadioButton)
-                        .aria_toggled(if on {
-                            gpui::Toggled::True
-                        } else {
-                            gpui::Toggled::False
-                        })
-                        .focus_visible(|s| s.border_2().border_color(theme.accent))
-                        .when(on, |el| el.bg(crate::theme::card_selected_bg()))
-                        .hover(|s| s.bg(ink(0.07)))
-                        .on_click(cx.listener(move |page, _, _, cx| {
-                            if let Some(e) = page.editor.as_mut() {
-                                pick(e);
-                                e.open = None;
-                                e.error = None;
-                            }
-                            cx.notify();
-                        }))
-                        .child(div().flex_1().min_w_0().truncate().child(text))
-                        .when(on, |el| {
-                            el.child(
-                                icon(icons::CHECK)
-                                    .size(px(14.0))
-                                    .text_color(theme.text_muted),
-                            )
-                        }),
-                );
-            }
-            list
-        });
-        div()
-            .flex()
-            .flex_col()
-            .child(line)
-            .children(list)
+            .child(select.render(&self.selects[slot], cx))
             .into_any_element()
     }
 
@@ -1639,7 +1584,7 @@ impl AutomationsPage {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let providers = self
+        let mut providers: Vec<(String, bool, Box<dyn Fn(&mut Editor)>)> = self
             .harnesses
             .iter()
             .map(|h| {
@@ -1656,19 +1601,18 @@ impl AutomationsPage {
                 )
             })
             .collect();
-        let provider = self.prop(
-            theme,
-            editor,
-            Prop::Provider,
-            "Agent",
-            self.harness_name(editor.harness),
-            providers,
-            cx,
-        );
+        if !providers.iter().any(|(_, on, _)| *on) {
+            // Not listed (off, or not loaded yet): it still reads as picked.
+            providers.push((self.harness_name(editor.harness), true, Box::new(|_| {})));
+        }
+        let provider = self.prop(theme, Prop::Provider, "Agent", providers, None, cx);
 
         let loaded = self.models.get(&editor.harness);
         let mut models: Vec<(String, bool, Box<dyn Fn(&mut Editor)>)> = vec![(
-            "Default".to_owned(),
+            match loaded {
+                Some(Loadable::Ready(_) | Loadable::Error(_)) => "Default".to_owned(),
+                _ => "Default · loading models…".to_owned(),
+            },
             editor.model.is_none(),
             Box::new(|e: &mut Editor| e.model = None),
         )];
@@ -1682,12 +1626,25 @@ impl AutomationsPage {
                 ));
             }
         }
-        let model_value = match (&editor.model, loaded) {
-            (Some(model), _) => self.model_label(editor.harness, model),
-            (None, Some(Loadable::Loading) | None) => "Default · loading models…".to_owned(),
-            (None, _) => "Default".to_owned(),
-        };
-        let model = self.prop(theme, editor, Prop::Model, "Model", model_value, models, cx);
+        if let Some(saved) = editor.model.clone()
+            && !models.iter().any(|(_, on, _)| *on)
+        {
+            // A saved model the list lacks stays pickable.
+            let pick = saved.clone();
+            models.push((
+                self.model_label(editor.harness, &saved),
+                true,
+                Box::new(move |e: &mut Editor| e.model = Some(pick.clone())),
+            ));
+        }
+        let model = self.prop(
+            theme,
+            Prop::Model,
+            "Model",
+            models,
+            Some(self.model_search.clone()),
+            cx,
+        );
 
         let spaces: Vec<(String, String)> = self
             .device_spaces(self.state.read(cx))
@@ -1707,17 +1664,17 @@ impl AutomationsPage {
                 Box::new(move |e: &mut Editor| e.space_id = Some(pick.clone())),
             ));
         }
-        let project_value = editor
-            .space_id
-            .as_deref()
-            .map_or_else(|| "No project".to_owned(), |id| self.space_name(id, cx));
+        if !projects.iter().any(|(_, on, _)| *on)
+            && let Some(id) = editor.space_id.clone()
+        {
+            projects.push((self.space_name(&id, cx), true, Box::new(|_| {})));
+        }
         let project = self.prop(
             theme,
-            editor,
             Prop::Project,
             "Project",
-            project_value,
             projects,
+            Some(self.project_search.clone()),
             cx,
         );
 
@@ -1802,7 +1759,7 @@ impl AutomationsPage {
                 .text_color(theme.text_muted),
             );
         let body = open.then(|| {
-            let graces = GRACES
+            let mut graces: Vec<(String, bool, Box<dyn Fn(&mut Editor)>)> = GRACES
                 .iter()
                 .map(|(minutes, label)| {
                     let minutes = *minutes;
@@ -1813,15 +1770,14 @@ impl AutomationsPage {
                     )
                 })
                 .collect();
-            let grace_value = GRACES
-                .iter()
-                .find(|(m, _)| *m == editor.grace)
-                .map_or_else(|| format!("{} min late", editor.grace), |(_, l)| (*l).to_owned());
+            if !GRACES.iter().any(|(m, _)| *m == editor.grace) {
+                graces.push((format!("{} min late", editor.grace), true, Box::new(|_| {})));
+            }
             div()
                 .pt(px(10.0))
                 .flex()
                 .flex_col()
-                .child(self.prop(theme, editor, Prop::Grace, "Start up to", grace_value, graces, cx))
+                .child(self.prop(theme, Prop::Grace, "Start up to", graces, None, cx))
                 .child(
                     div()
                         .flex()

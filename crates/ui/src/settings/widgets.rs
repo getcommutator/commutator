@@ -4,7 +4,10 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, Context, Pixels, ScrollHandle, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Focusable as _, Pixels, ScrollHandle, SharedString, Window, div,
+    prelude::*, px,
+};
 
 use crate::popover::{self, MenuScrollbarMetrics, MenuScrollbarState, ScrollRailHost};
 use crate::theme::Theme;
@@ -59,6 +62,7 @@ pub fn dropdown(
         closing,
         trigger_height,
         align: popover::MenuAlign::End,
+        in_dialog: false,
     }
     .into_any_element()
 }
@@ -70,11 +74,25 @@ struct SettingsDropdown {
     closing: Option<std::time::Instant>,
     trigger_height: f32,
     align: popover::MenuAlign,
+    /// In a [`popover::modal`]: over it, kept within the window rather than
+    /// the settings pane.
+    in_dialog: bool,
 }
 
 impl RenderOnce for SettingsDropdown {
     fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
-        let limits = dropdown_limits(window.viewport_size(), sidebar_width(cx));
+        let viewport = window.viewport_size();
+        let limits = if self.in_dialog {
+            gpui::Bounds::new(
+                gpui::point(px(8.0), px(8.0)),
+                gpui::size(
+                    (viewport.width - px(16.0)).max(px(1.0)),
+                    (viewport.height - px(16.0)).max(px(1.0)),
+                ),
+            )
+        } else {
+            dropdown_limits(viewport, sidebar_width(cx))
+        };
         popover::contained_menu(
             self.id,
             self.content,
@@ -82,6 +100,7 @@ impl RenderOnce for SettingsDropdown {
             self.trigger_height,
             limits,
             self.align,
+            if self.in_dialog { 2 } else { 1 },
         )
     }
 }
@@ -1250,6 +1269,8 @@ pub fn select<V: 'static>(
         font: None,
         heading: None,
         align: popover::MenuAlign::End,
+        in_dialog: false,
+        search: None,
         reach: Rc::new(reach),
         on_select: None,
     }
@@ -1266,6 +1287,8 @@ pub struct Select<V: 'static> {
     font: Option<SharedString>,
     heading: Option<&'static str>,
     align: popover::MenuAlign,
+    in_dialog: bool,
+    search: Option<gpui::Entity<crate::composer::ComposerInput>>,
     reach: SelectReach<V>,
     on_select: Option<SelectHandler<V>>,
 }
@@ -1342,6 +1365,22 @@ impl<V: 'static> Select<V> {
         self
     }
 
+    /// The select sits in a [`popover::modal`]: its menu paints over the
+    /// dialog and keeps within the window.
+    pub fn in_dialog(mut self) -> Self {
+        self.in_dialog = true;
+        self
+    }
+
+    /// A filter over the rows, matching labels as typed. `input` is the
+    /// page's, made with `ComposerInput::with_context(.., "PaletteSearch", ..)`
+    /// so arrows, Enter and Escape reach the select; the page re-renders on
+    /// its edits. Opening clears it and puts the caret there.
+    pub fn search(mut self, input: gpui::Entity<crate::composer::ComposerInput>) -> Self {
+        self.search = Some(input);
+        self
+    }
+
     pub fn render(self, state: &SelectState, cx: &mut Context<V>) -> gpui::Stateful<gpui::Div> {
         let Self {
             id,
@@ -1354,11 +1393,48 @@ impl<V: 'static> Select<V> {
             font,
             heading,
             align,
+            in_dialog,
+            search,
             reach,
             on_select,
         } = self;
-        let count = options.len();
         let open = state.menu.is_open();
+        // The rows the filter leaves, by their index among all options.
+        let query = search
+            .as_ref()
+            .map(|input| input.read(cx).text().trim().to_lowercase())
+            .unwrap_or_default();
+        let visible: Rc<Vec<usize>> = Rc::new(
+            options
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| query.is_empty() || o.label.to_lowercase().contains(&query))
+                .map(|(ix, _)| ix)
+                .collect(),
+        );
+        // The highlight stays on a visible row: the first when filtered away.
+        let highlight = {
+            let visible = visible.clone();
+            move |highlighted: usize| {
+                visible
+                    .iter()
+                    .position(|ix| *ix == highlighted)
+                    .or((!visible.is_empty()).then_some(0))
+            }
+        };
+        let open_menu = {
+            let reach = reach.clone();
+            let search = search.clone();
+            move |view: &mut V, window: &mut Window, cx: &mut Context<V>| {
+                reach(view).open(selected);
+                if let Some(input) = &search {
+                    input.update(cx, |input, cx| input.set_text("", cx));
+                    let focus = input.read(cx).focus_handle(cx);
+                    window.focus(&focus, cx);
+                }
+                cx.notify();
+            }
+        };
         let current = options.get(selected);
         let value = current
             .map(|option| option.label.clone())
@@ -1380,24 +1456,31 @@ impl<V: 'static> Select<V> {
             .on_click({
                 let reach = reach.clone();
                 let on_select = on_select.clone();
+                let visible = visible.clone();
+                let highlight = highlight.clone();
+                let open_menu = open_menu.clone();
                 cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
                     let state = reach(view);
                     if event.is_keyboard() && state.menu.is_open() {
-                        let ix = state.highlighted;
-                        commit_select(view, ix, &reach, &on_select, window, cx);
+                        if let Some(pos) = highlight(state.highlighted) {
+                            commit_select(view, visible[pos], &reach, &on_select, window, cx);
+                        }
                     } else if state.menu.take_press_was_open() || state.menu.is_open() {
                         close_select_rc(view, &reach, cx);
                     } else {
-                        state.open(selected);
-                        cx.notify();
+                        open_menu(view, window, cx);
                     }
                 })
             })
             // Enter/Space arrive as keyboard clicks above; this handles
-            // movement and dismissal.
+            // movement and dismissal, and Enter from the filter input.
             .on_key_down({
                 let reach = reach.clone();
-                cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
+                let on_select = on_select.clone();
+                let visible = visible.clone();
+                let highlight = highlight.clone();
+                let searching = search.is_some();
+                cx.listener(move |view, event: &gpui::KeyDownEvent, window, cx| {
                     let key = event.keystroke.key.as_str();
                     let modifiers = event.keystroke.modifiers;
                     let menu_key =
@@ -1405,22 +1488,25 @@ impl<V: 'static> Select<V> {
                     let state = reach(view);
                     if !state.menu.is_open() {
                         if matches!(menu_key, popover::MenuKey::Up | popover::MenuKey::Down) {
-                            state.open(selected);
                             cx.stop_propagation();
-                            cx.notify();
+                            open_menu(view, window, cx);
                         }
                         return;
                     }
-                    let current = Some(state.highlighted.min(count.saturating_sub(1)));
-                    state.highlighted = match (key, menu_key) {
-                        (_, popover::MenuKey::Up) => {
-                            popover::menu_step(current, count, -1).unwrap_or_default()
+                    let count = visible.len();
+                    let current = highlight(state.highlighted);
+                    let pos = match (key, menu_key) {
+                        (_, popover::MenuKey::Up) => popover::menu_step(current, count, -1),
+                        (_, popover::MenuKey::Down) => popover::menu_step(current, count, 1),
+                        ("home", _) => (count > 0).then_some(0),
+                        ("end", _) => count.checked_sub(1),
+                        (_, popover::MenuKey::Enter) if searching => {
+                            cx.stop_propagation();
+                            if let Some(pos) = current {
+                                commit_select(view, visible[pos], &reach, &on_select, window, cx);
+                            }
+                            return;
                         }
-                        (_, popover::MenuKey::Down) => {
-                            popover::menu_step(current, count, 1).unwrap_or_default()
-                        }
-                        ("home", _) => 0,
-                        ("end", _) => count.saturating_sub(1),
                         (_, popover::MenuKey::Escape) => {
                             cx.stop_propagation();
                             close_select_rc(view, &reach, cx);
@@ -1428,6 +1514,9 @@ impl<V: 'static> Select<V> {
                         }
                         _ => return,
                     };
+                    if let Some(pos) = pos {
+                        state.highlighted = visible[pos];
+                    }
                     cx.stop_propagation();
                     cx.notify();
                 })
@@ -1437,12 +1526,25 @@ impl<V: 'static> Select<V> {
             .child(select_chevron(&theme, open));
 
         if state.menu.get().is_some() {
-            let highlighted = state.highlighted;
-            let rows = options.into_iter().enumerate().map(|(ix, option)| {
+            let highlighted = highlight(state.highlighted).map(|pos| visible[pos]);
+            let rows = options
+                .into_iter()
+                .enumerate()
+                .filter(|(ix, _)| visible.contains(ix));
+            let empty = visible.is_empty().then(|| {
+                div()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .text_size(crate::typography::ui_rems(12.0))
+                    .text_color(theme.for_popup().text_faint)
+                    .child("No matches")
+            });
+            let rows = rows.map(|(ix, option)| {
                 let row_id: SharedString = format!("{id}-option-{ix}").into();
                 let reach = reach.clone();
                 let on_select = on_select.clone();
-                select_row(&theme, ix == selected, ix == highlighted, row_id.clone())
+                let lit = Some(ix) == highlighted;
+                select_row(&theme, ix == selected, lit, row_id.clone())
                     .id(row_id.clone())
                     .debug_selector(move || row_id.to_string())
                     .role(gpui::Role::MenuItemRadio)
@@ -1480,14 +1582,27 @@ impl<V: 'static> Select<V> {
                     let reach = reach.clone();
                     cx.listener(move |view, _, _, cx| close_select_rc(view, &reach, cx))
                 })
+                // The search row cancels the card's inset, so it goes first.
+                .when_some(search.clone(), |menu, input| {
+                    menu.child(popover::search_input_frame(
+                        &theme,
+                        input.into_any_element(),
+                    ))
+                })
                 .when_some(heading, |menu, heading| {
                     menu.child(popover::menu_heading(&theme, heading))
                 })
+                .children(empty)
                 .child(dropdown_rows(
                     format!("{id}-list"),
                     rows,
                     SELECT_HEIGHT,
-                    if heading.is_some() { 32.0 } else { 8.0 },
+                    if heading.is_some() { 32.0 } else { 8.0 }
+                        + if search.is_some() {
+                            popover::SEARCH_ROW_HEIGHT
+                        } else {
+                            0.0
+                        },
                 ));
             trigger = trigger.child(SettingsDropdown {
                 id: format!("{id}-menu").into(),
@@ -1495,6 +1610,7 @@ impl<V: 'static> Select<V> {
                 closing: state.menu.closing_since(),
                 trigger_height: SELECT_HEIGHT,
                 align,
+                in_dialog,
             });
         }
         trigger
