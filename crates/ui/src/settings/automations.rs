@@ -134,7 +134,10 @@ const EXAMPLES: [Example; 5] = [
 struct Inputs {
     name: Entity<ComposerInput>,
     prompt: Entity<ComposerInput>,
-    at: Entity<ComposerInput>,
+    /// A daily time's hour and minute: two fields, the colon between them
+    /// drawn, so it can't be deleted; each takes two digits at most.
+    hour: Entity<ComposerInput>,
+    minute: Entity<ComposerInput>,
     minutes: Entity<ComposerInput>,
     cron: Entity<ComposerInput>,
     once: Entity<ComposerInput>,
@@ -181,6 +184,8 @@ pub struct AutomationsPage {
     /// Automations with a call in flight (toggle, run now, delete).
     pending: std::collections::HashSet<String>,
     focus_next: Option<Entity<ComposerInput>>,
+    /// The hour as last seen: one digit becoming two moves on to the minute.
+    hour_was: String,
     error: Option<String>,
     load_task: Option<Task<()>>,
     harness_task: Option<Task<()>>,
@@ -225,7 +230,8 @@ impl AutomationsPage {
                 Some(300.0),
                 cx,
             ),
-            at: make("09:00", Some((24.0, 34.0)), None, cx),
+            hour: make("09", Some((24.0, 34.0)), None, cx),
+            minute: make("00", Some((24.0, 34.0)), None, cx),
             minutes: make("60", Some((24.0, 34.0)), None, cx),
             cron: make("0 9 * * 1-5", Some((18.0, 26.0)), None, cx),
             once: make("2026-12-24 09:00", Some((18.0, 26.0)), None, cx),
@@ -236,6 +242,38 @@ impl AutomationsPage {
                 cx,
             ),
         };
+        // Number fields keep digits only, up to `len` of them and `max`.
+        let minute = inputs.minute.clone();
+        for (input, len, max) in [
+            (inputs.hour.clone(), 2, 23),
+            (inputs.minute.clone(), 2, 59),
+            (inputs.minutes.clone(), 5, 99_999),
+        ] {
+            let is_hour = max == 23;
+            let minute = minute.clone();
+            subscriptions.push(cx.subscribe(
+                &input,
+                move |page: &mut Self, input, _: &ComposerInputEvent, cx| {
+                    let text = input.read(cx).text().to_owned();
+                    let clean = digits(&text, len, max);
+                    if clean != text {
+                        // A typed colon goes on to the minute, as on a clock.
+                        if is_hour && text.contains(':') {
+                            page.focus_next = Some(minute.clone());
+                        }
+                        // Its own Edited comes back with the clean text.
+                        input.update(cx, |input, cx| input.set_text(clean, cx));
+                        return;
+                    }
+                    if is_hour {
+                        if page.hour_was.len() == 1 && clean.len() == 2 {
+                            page.focus_next = Some(minute.clone());
+                        }
+                        page.hour_was = clean;
+                    }
+                },
+            ));
+        }
         let mut search = |placeholder: &'static str, cx: &mut Context<Self>| {
             let input = cx.new(|cx| ComposerInput::with_context(placeholder, "PaletteSearch", cx));
             subscriptions
@@ -261,6 +299,7 @@ impl AutomationsPage {
             expanded: None,
             pending: Default::default(),
             focus_next: None,
+            hour_was: String::new(),
             error: None,
             load_task: None,
             harness_task: None,
@@ -436,6 +475,28 @@ impl AutomationsPage {
         input.read(cx).text().trim().to_owned()
     }
 
+    /// Put "HH:MM" in the hour and minute fields.
+    fn set_at(&mut self, at: &str, cx: &mut Context<Self>) {
+        let (hour, minute) = at.split_once(':').unwrap_or((at, "00"));
+        // Seen already, so it doesn't count as typing on into the minute.
+        self.hour_was = hour.to_owned();
+        self.set_text(&self.inputs.hour, hour, cx);
+        self.set_text(&self.inputs.minute, minute, cx);
+    }
+
+    /// The fields' time as "HH:MM"; an empty minute is :00.
+    fn at(&self, cx: &Context<Self>) -> Result<String, String> {
+        let hour: u32 = self
+            .text(&self.inputs.hour, cx)
+            .parse()
+            .map_err(|_| "Set the hour")?;
+        let minute: u32 = self.text(&self.inputs.minute, cx).parse().unwrap_or(0);
+        if hour > 23 || minute > 59 {
+            return Err("That isn't a time".into());
+        }
+        Ok(format!("{hour:02}:{minute:02}"))
+    }
+
     fn open_editor(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         let draft = id
             .as_deref()
@@ -457,7 +518,7 @@ impl AutomationsPage {
         self.set_text(&self.inputs.name, &name, cx);
         self.set_text(&self.inputs.prompt, &prompt, cx);
         self.set_text(&self.inputs.precheck, &precheck, cx);
-        self.set_text(&self.inputs.at, "09:00", cx);
+        self.set_at("09:00", cx);
         self.set_text(&self.inputs.minutes, "60", cx);
         self.set_text(&self.inputs.cron, "", cx);
         let tomorrow = Local::now() + chrono::Duration::days(1);
@@ -470,7 +531,7 @@ impl AutomationsPage {
         let kind = match draft.as_ref().map(|d| &d.schedule) {
             None => Kind::Daily,
             Some(AutomationSchedule::Daily { at, weekdays: days }) => {
-                self.set_text(&self.inputs.at, at, cx);
+                self.set_at(at, cx);
                 if !days.is_empty() {
                     weekdays = days.clone();
                 }
@@ -525,7 +586,7 @@ impl AutomationsPage {
         };
         self.set_text(&self.inputs.name, x.name, cx);
         self.set_text(&self.inputs.prompt, x.prompt, cx);
-        self.set_text(&self.inputs.at, x.at, cx);
+        self.set_at(x.at, cx);
         self.set_text(&self.inputs.minutes, &x.minutes.to_string(), cx);
         self.set_text(&self.inputs.precheck, x.precheck, cx);
         if let Some(e) = self.editor.as_mut() {
@@ -542,7 +603,7 @@ impl AutomationsPage {
     fn schedule(&self, editor: &Editor, cx: &Context<Self>) -> Result<AutomationSchedule, String> {
         Ok(match editor.kind {
             Kind::Daily => AutomationSchedule::Daily {
-                at: self.text(&self.inputs.at, cx),
+                at: self.at(cx)?,
                 // Every day is stored as none, as the engine reads it.
                 weekdays: if editor.weekdays.len() == 7 {
                     Vec::new()
@@ -1534,7 +1595,25 @@ impl AutomationsPage {
                             .flex_row()
                             .items_center()
                             .gap(px(2.0))
-                            .child(big(&self.inputs.at, Some(120.0)))
+                            .child(
+                                // HH:MM as two fields, the colon drawn between.
+                                div()
+                                    .h(px(40.0))
+                                    .px(px(6.0))
+                                    .ml(px(-6.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .rounded(px(8.0))
+                                    .hover(|s| s.bg(ink(0.06)))
+                                    .text_size(ui_rems(24.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child(div().w(px(34.0)).child(self.inputs.hour.clone()))
+                                    .child(
+                                        div().px(px(2.0)).text_color(theme.text_muted).child(":"),
+                                    )
+                                    .child(div().w(px(34.0)).child(self.inputs.minute.clone())),
+                            )
                             .child(div().flex_1())
                             .child(preset(
                                 "automation-every-day",
@@ -2098,6 +2177,19 @@ impl popover::ScrollRailHost for AutomationsPage {
     }
 }
 
+/// A number field's text kept to digits: `len` of them at most, and `max`.
+fn digits(text: &str, len: usize, max: u32) -> String {
+    let kept: String = text
+        .chars()
+        .filter(char::is_ascii_digit)
+        .take(len)
+        .collect();
+    match kept.parse::<u32>() {
+        Ok(n) if n > max => max.to_string(),
+        _ => kept,
+    }
+}
+
 /// A provider's icon, in its brand color where it has one.
 fn harness_mark(harness: HarnessId, size: f32, muted: gpui::Hsla) -> gpui::Svg {
     let (path, tint) = crate::pickers::harness_brand_icon(harness);
@@ -2277,5 +2369,17 @@ impl Render for AutomationsPage {
             )
             .children(scrollbar)
             .children(dialog)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn number_fields_keep_digits() {
+        assert_eq!(super::digits("12:3", 2, 23), "12");
+        assert_eq!(super::digits("фыв9", 2, 23), "9");
+        assert_eq!(super::digits("99", 2, 23), "23");
+        assert_eq!(super::digits("75", 2, 59), "59");
+        assert_eq!(super::digits("", 2, 59), "");
     }
 }
