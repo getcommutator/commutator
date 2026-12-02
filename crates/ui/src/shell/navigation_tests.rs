@@ -638,7 +638,11 @@ fn pull_requests_from_a_chat_open_as_tabs_beside_the_focused_session(cx: &mut Te
 #[gpui::test]
 fn cmd_f_opens_the_chats_find_from_no_focus_and_closes_it_again(cx: &mut TestAppContext) {
     let (shell, cx) = setup(cx);
-    let combo = if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-shift-f" };
+    let combo = if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-shift-f"
+    };
     let cmd_f = gpui::KeyDownEvent {
         keystroke: gpui::Keystroke::parse(combo).unwrap(),
         is_held: false,
@@ -646,9 +650,7 @@ fn cmd_f_opens_the_chats_find_from_no_focus_and_closes_it_again(cx: &mut TestApp
     };
     // Nothing focused: the key reaches only the shell's root listener.
     let press = |cx: &mut VisualTestContext| {
-        cx.update(|window, cx| {
-            shell.update(cx, |shell, cx| shell.on_key_down(&cmd_f, window, cx))
-        });
+        cx.update(|window, cx| shell.update(cx, |shell, cx| shell.on_key_down(&cmd_f, window, cx)));
         cx.update(|window, cx| window.draw(cx).clear());
     };
     let focus = |cx: &mut VisualTestContext| {
@@ -662,4 +664,80 @@ fn cmd_f_opens_the_chats_find_from_no_focus_and_closes_it_again(cx: &mut TestApp
     assert_eq!(focus(cx), Some(true), "opens, its query focused");
     press(cx);
     assert_eq!(focus(cx), None, "a second press closes it");
+}
+
+#[gpui::test]
+/// Through the real keymap and frames: the shell's focus restore ran before
+/// the bar's input was in a frame and put focus back on the composer.
+fn cmd_f_focuses_the_find_input_when_nothing_was_focused(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        gpui_base::init(cx);
+        cx.set_global(Theme::default());
+        crate::app_menus::init(cx);
+        settings::init(UiSettings::default(), dir.path(), cx);
+        crate::history::init(
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            cx,
+        );
+        apply_keymap(
+            cx,
+            &KeymapConfig::default(),
+            ComposerSendBehavior::default(),
+        );
+    });
+    let (shell, cx) =
+        cx.add_window_view(|_, cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                state.connection = ConnectionStatus::Ready;
+                state
+            });
+            let mut shell = Shell::new(
+                state,
+                EngineBootConfig {
+                    data_dir: dir.path().into(),
+                    ipc_port: 0,
+                    default_harness: commutator_proto::HarnessId::Mock,
+                },
+                cx,
+            );
+            shell.state.update(cx, |state, _| {
+                state.workspace_scope = Some(WorkspaceScope::Local);
+                state.local_device_id = Some("local".into());
+                state.no_project = true;
+                state.chats =
+                    vec![serde_json::from_value(serde_json::json!({
+                "id": "parent", "title": "parent", "deviceId": "local", "archived": false,
+                "createdAt": Utc::now(),
+            })).unwrap()];
+                state.selected_chat = Some("parent".into());
+            });
+            shell.active_chat = "parent".into();
+            shell.reduced_motion = true;
+            shell
+        });
+    for _ in 0..3 {
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.run_until_parked();
+    }
+    cx.update(|window, cx| window.blur());
+    for _ in 0..3 {
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.run_until_parked();
+    }
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-shift-f"
+    });
+    for _ in 0..3 {
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.run_until_parked();
+    }
+    let focus = cx.update(|window, cx| shell.read(cx).transcript.read(cx).find_focus(window, cx));
+    assert_eq!(focus, Some(true), "the find input keeps focus");
 }

@@ -11309,6 +11309,8 @@ struct FindBar {
     current: Option<usize>,
     /// Where focus goes back on Escape (the composer, usually).
     return_focus: Option<gpui::FocusHandle>,
+    /// Focus the input on the next render.
+    focus_pending: bool,
 }
 
 /// Every match of `needle` in the rows' searchable text.
@@ -11404,11 +11406,13 @@ impl Transcript {
                 matches: Vec::new(),
                 current: None,
                 return_focus: window.focused(cx),
+                focus_pending: false,
             });
             self.find_toggled = Some(Instant::now());
             cx.emit(TranscriptEvent::FindChanged);
         }
-        if let Some(find) = &self.find {
+        if let Some(find) = &mut self.find {
+            find.focus_pending = true;
             let handle = gpui::Focusable::focus_handle(find.input.read(cx), cx);
             window.focus(&handle, cx);
         }
@@ -11641,6 +11645,14 @@ impl Transcript {
 
 impl Render for Transcript {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Focus the find input again once it's in the frame: until then the
+        // shell's focus restore sees focus outside the window's tree and puts
+        // it back on the composer.
+        if let Some(find) = self.find.as_mut().filter(|find| find.focus_pending) {
+            find.focus_pending = false;
+            let handle = gpui::Focusable::focus_handle(find.input.read(cx), cx);
+            window.focus(&handle, cx);
+        }
         if record_view_frame("transcript") {
             tracing::warn!(
                 distance = self.distance_from_bottom(),
