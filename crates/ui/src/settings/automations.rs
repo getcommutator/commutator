@@ -57,6 +57,9 @@ enum Kind {
     Once,
 }
 
+/// An icon before a select option, drawn anew each frame.
+type Lead = Box<dyn Fn() -> AnyElement>;
+
 /// A property line's select, by its slot in [`AutomationsPage::selects`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Prop {
@@ -177,6 +180,7 @@ pub struct AutomationsPage {
     /// The target device's models, per provider, loaded as the editor asks.
     models: std::collections::HashMap<HarnessId, Loadable<Vec<Model>>>,
     model_tasks: Vec<Task<()>>,
+    project_icons: crate::shell::project_icon::ProjectIcons,
     inputs: Inputs,
     editor: Option<Editor>,
     /// The automation whose runs are shown.
@@ -281,6 +285,7 @@ impl AutomationsPage {
             project_search,
             models: Default::default(),
             model_tasks: Vec::new(),
+            project_icons: Default::default(),
             inputs,
             editor: None,
             expanded: None,
@@ -718,6 +723,38 @@ impl AutomationsPage {
             )
     }
 
+    /// A project's icon, as the sidebar draws it (its own artwork, else a
+    /// monogram); no project is a folder.
+    fn project_lead(
+        &self,
+        space: Option<&commutator_proto::Space>,
+        size: f32,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Lead {
+        let Some(space) = space else {
+            let muted = theme.text_muted;
+            return Box::new(move || {
+                icon(icons::FOLDER)
+                    .size(px(size))
+                    .flex_none()
+                    .text_color(muted)
+                    .into_any_element()
+            });
+        };
+        let art = self
+            .project_icons
+            .art(&self.state, Some(space), None, false, cx);
+        let theme = theme.clone();
+        Box::new(move || {
+            div()
+                .size(px(size))
+                .flex_none()
+                .child(art.element(&theme))
+                .into_any_element()
+        })
+    }
+
     fn harness_name(&self, id: HarnessId) -> String {
         self.harnesses
             .iter()
@@ -1050,16 +1087,39 @@ impl AutomationsPage {
                 .child(icon(path).size(px(13.0)).text_color(theme.text_muted))
                 .child(div().min_w_0().truncate().child(text))
         };
-        let place = match &a.draft.space_id {
-            Some(space) => part(
-                if a.draft.worktree {
-                    icons::GIT_BRANCH
-                } else {
-                    icons::FOLDER
-                },
-                self.space_name(space, cx),
-            ),
-            None => part(icons::FOLDER, "No project".into()),
+        // The project's icon and name; a worktree run adds a branch after.
+        let space = a.draft.space_id.as_deref().and_then(|id| {
+            self.state
+                .read(cx)
+                .spaces
+                .iter()
+                .find(|s| s.id == id)
+                .cloned()
+        });
+        let place = match (&a.draft.space_id, space) {
+            (Some(_), Some(space)) => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .min_w_0()
+                .child((self.project_lead(Some(&space), 14.0, theme, cx))())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(space.display_name().to_owned()),
+                )
+                .when(a.draft.worktree, |el| {
+                    el.child(
+                        icon(icons::GIT_BRANCH)
+                            .size(px(12.0))
+                            .flex_none()
+                            .text_color(theme.text_faint),
+                    )
+                }),
+            (Some(id), None) => part(icons::FOLDER, self.space_name(id, cx)),
+            (None, _) => part(icons::FOLDER, "No project".into()),
         };
         let agent = div()
             .flex()
@@ -1379,8 +1439,8 @@ impl AutomationsPage {
     // ---- the editor ----
 
     /// A property a line: its label, then the settings select over the
-    /// dialog. A choice is (label, picked, what picking it does); `marks`
-    /// lead the first choices with their provider's icon.
+    /// dialog. A choice is (label, picked, what picking it does); `leads`
+    /// draw an icon before the first choices, one each.
     #[allow(clippy::too_many_arguments)]
     fn prop(
         &self,
@@ -1388,20 +1448,18 @@ impl AutomationsPage {
         prop: Prop,
         label: &'static str,
         choices: Vec<(String, bool, Box<dyn Fn(&mut Editor)>)>,
-        marks: &[HarnessId],
+        leads: Vec<Lead>,
         search: Option<Entity<ComposerInput>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = choices.iter().position(|(_, on, _)| *on).unwrap_or(0);
         let mut options = Vec::with_capacity(choices.len());
         let mut picks = Vec::with_capacity(choices.len());
-        for (ix, (text, _, pick)) in choices.into_iter().enumerate() {
+        let mut leads = leads.into_iter();
+        for (text, _, pick) in choices {
             let option = widgets::SelectOption::new(text);
-            options.push(match marks.get(ix).copied() {
-                Some(harness) => {
-                    let muted = theme.text_muted;
-                    option.leading(move || harness_mark(harness, 16.0, muted).into_any_element())
-                }
+            options.push(match leads.next() {
+                Some(lead) => option.leading(lead),
                 None => option,
             });
             picks.push(pick);
@@ -1664,7 +1722,12 @@ impl AutomationsPage {
             providers.push((self.harness_name(editor.harness), true, Box::new(|_| {})));
             marks.push(editor.harness);
         }
-        let provider = self.prop(theme, Prop::Provider, "Agent", providers, &marks, None, cx);
+        let muted = theme.text_muted;
+        let marks = marks
+            .into_iter()
+            .map(|h| Box::new(move || harness_mark(h, 16.0, muted).into_any_element()) as Lead)
+            .collect();
+        let provider = self.prop(theme, Prop::Provider, "Agent", providers, marks, None, cx);
 
         let loaded = self.models.get(&editor.harness);
         let mut models: Vec<(String, bool, Box<dyn Fn(&mut Editor)>)> = vec![(
@@ -1701,40 +1764,43 @@ impl AutomationsPage {
             Prop::Model,
             "Model",
             models,
-            &[],
+            Vec::new(),
             Some(self.model_search.clone()),
             cx,
         );
 
-        let spaces: Vec<(String, String)> = self
+        let spaces: Vec<commutator_proto::Space> = self
             .device_spaces(self.state.read(cx))
             .into_iter()
-            .map(|s| (s.id.clone(), s.display_name().to_owned()))
+            .cloned()
             .collect();
         let mut projects: Vec<(String, bool, Box<dyn Fn(&mut Editor)>)> = vec![(
             "No project".to_owned(),
             editor.space_id.is_none(),
             Box::new(|e: &mut Editor| e.space_id = None),
         )];
-        for (id, name) in spaces {
-            let pick = id.clone();
+        let mut leads = vec![self.project_lead(None, 16.0, theme, cx)];
+        for space in &spaces {
+            let pick = space.id.clone();
             projects.push((
-                name,
-                editor.space_id.as_deref() == Some(id.as_str()),
+                space.display_name().to_owned(),
+                editor.space_id.as_deref() == Some(space.id.as_str()),
                 Box::new(move |e: &mut Editor| e.space_id = Some(pick.clone())),
             ));
+            leads.push(self.project_lead(Some(space), 16.0, theme, cx));
         }
         if !projects.iter().any(|(_, on, _)| *on)
             && let Some(id) = editor.space_id.clone()
         {
             projects.push((self.space_name(&id, cx), true, Box::new(|_| {})));
+            leads.push(self.project_lead(None, 16.0, theme, cx));
         }
         let project = self.prop(
             theme,
             Prop::Project,
             "Project",
             projects,
-            &[],
+            leads,
             Some(self.project_search.clone()),
             cx,
         );
@@ -1838,7 +1904,7 @@ impl AutomationsPage {
                 .pt(px(10.0))
                 .flex()
                 .flex_col()
-                .child(self.prop(theme, Prop::Grace, "Start up to", graces, &[], None, cx))
+                .child(self.prop(theme, Prop::Grace, "Start up to", graces, Vec::new(), None, cx))
                 .child(
                     div()
                         .flex()

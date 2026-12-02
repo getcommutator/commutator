@@ -121,7 +121,7 @@ fn monogram(name: &str, seed: &str, selected: bool, theme: &Theme) -> AnyElement
     crate::frost::frosted(3.0, crate::frost::MENU_BLUR, tile).into_any_element()
 }
 
-pub(super) struct ProjectIcon {
+pub(crate) struct ProjectIcon {
     name: String,
     seed: String,
     media: Option<MediaImage>,
@@ -367,6 +367,31 @@ pub(crate) struct ProjectIcons {
     entries: std::cell::RefCell<std::collections::HashMap<String, Entity<ProjectIcon>>>,
 }
 
+/// A project's artwork as a value to draw again: what a select option's
+/// `leading` keeps.
+#[derive(Clone)]
+pub(crate) enum ProjectArt {
+    Monogram {
+        name: String,
+        seed: String,
+        selected: bool,
+    },
+    Image(Entity<ProjectIcon>),
+}
+
+impl ProjectArt {
+    pub(crate) fn element(&self, theme: &Theme) -> AnyElement {
+        match self {
+            Self::Monogram {
+                name,
+                seed,
+                selected,
+            } => monogram(name, seed, *selected, theme),
+            Self::Image(entity) => entity.clone().into_any_element(),
+        }
+    }
+}
+
 impl ProjectIcons {
     pub(crate) fn render<V: 'static>(
         &self,
@@ -376,6 +401,18 @@ impl ProjectIcons {
         selected: bool,
         cx: &mut Context<V>,
     ) -> AnyElement {
+        self.art(state, space, profile, selected, cx)
+            .element(Theme::of(cx))
+    }
+
+    pub(crate) fn art<V: 'static>(
+        &self,
+        state: &Entity<AppState>,
+        space: Option<&commutator_proto::Space>,
+        profile: Option<String>,
+        selected: bool,
+        cx: &mut Context<V>,
+    ) -> ProjectArt {
         let state = state.read(cx);
         let representative = space.map(|space| state.representative_space(space));
         let name = representative
@@ -402,8 +439,13 @@ impl ProjectIcons {
             cwd: space.path.clone(),
             checkout_id: space.checkout_id.clone(),
         });
+        let monogram = |name: String, seed: String| ProjectArt::Monogram {
+            name,
+            seed,
+            selected,
+        };
         let Some(context) = context else {
-            return monogram(&name, &seed, selected, Theme::of(cx));
+            return monogram(name, seed);
         };
         let key = format!(
             "{:?}:{:?}:{}:{:?}:{}",
@@ -412,7 +454,7 @@ impl ProjectIcons {
         let engine = state.engine().cloned();
         // Don't cache a remote miss before a connection exists.
         if context.target_device_id.is_some() && engine.is_none() {
-            return monogram(&name, &seed, selected, Theme::of(cx));
+            return monogram(name, seed);
         }
         let mut cache = self.entries.borrow_mut();
         cache.retain(|_, entity| entity.read(cx).refreshed.elapsed() < Duration::from_secs(300));
@@ -428,9 +470,9 @@ impl ProjectIcons {
             .clone();
         drop(cache);
         if entity.read(cx).media.is_none() {
-            return monogram(&name, &seed, selected, Theme::of(cx));
+            return monogram(name, seed);
         }
-        entity.into_any_element()
+        ProjectArt::Image(entity)
     }
 }
 
