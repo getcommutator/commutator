@@ -11622,11 +11622,17 @@ impl Transcript {
             return Some(bar.into_any_element());
         }
         // Drops in on the app's spring, with the card stepping down under it.
+        // The spring runs inside the step, not as the animation's easing:
+        // gpui asserts an eased delta stays within 0..=1, and a spring
+        // overshoots past 1.
         Some(
             bar.with_animation(
                 "transcript-find-in",
-                gpui::Animation::new(motion::SPRING_QUICK).with_easing(motion::spring),
-                move |bar, t| bar.top(px(top - 6.0 * (1.0 - t))).opacity(t.clamp(0.0, 1.0)),
+                gpui::Animation::new(motion::SPRING_QUICK),
+                move |bar, t| {
+                    let t = motion::spring(t);
+                    bar.top(px(top - 6.0 * (1.0 - t))).opacity(t.clamp(0.0, 1.0))
+                },
             )
             .into_any_element(),
         )
@@ -13672,6 +13678,10 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, cx| transcript.update(cx, |this, cx| this.open_find(window, cx)));
+        // Paint the drop-in near its spring's overshoot (~94ms of 300ms):
+        // gpui panics if an animation's eased delta leaves 0..=1.
+        std::thread::sleep(Duration::from_millis(100));
+        cx.update(|window, cx| window.draw(cx).clear());
         cx.simulate_input("beta");
         cx.run_until_parked();
         let found = |cx: &mut gpui::VisualTestContext| {
