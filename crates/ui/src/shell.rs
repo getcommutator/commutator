@@ -4478,7 +4478,7 @@ impl Shell {
                     cx,
                 );
             }
-            TranscriptEvent::FindToggled => cx.notify(),
+            TranscriptEvent::FindChanged => cx.notify(),
             TranscriptEvent::SignIn { chat_id } => self.sign_in_for_chat(chat_id, cx),
             TranscriptEvent::Retry { chat_id, prompt } => {
                 self.composer.update(cx, |composer, cx| {
@@ -11264,6 +11264,11 @@ impl Shell {
             .relative()
             .left(px(-session_reserve / 2.0))
             .child(self.render_status_strip(composer_width, cx));
+        // Over the transcript's top fade, not inside it: the fade would wash
+        // the bar out under the titlebar.
+        let find_bar = self
+            .transcript
+            .update(cx, |transcript, cx| transcript.render_find_bar(cx));
         let session_card = self.render_session_info(
             session_docked,
             session_reveal,
@@ -11347,6 +11352,7 @@ impl Shell {
                         ))
                 },
             )
+            .children(find_bar)
             .children(session_card)
             .when_some(harness_update_card, |column, chip| {
                 // Home notices stay anchored to the window bottom, behind the

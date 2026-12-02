@@ -3669,8 +3669,10 @@ pub enum TranscriptEvent {
         title: String,
         frozen: bool,
     },
-    /// The find bar opened or closed: the session card slides out of its way.
-    FindToggled,
+    /// The find bar opened, closed or found anew: the shell, which hosts the
+    /// bar over the transcript's top fade, repaints it (and slides the
+    /// session card out of its way).
+    FindChanged,
 }
 
 impl gpui::EventEmitter<TranscriptEvent> for Transcript {}
@@ -11388,7 +11390,7 @@ impl Transcript {
                 return_focus: window.focused(cx),
             });
             self.find_toggled = Some(Instant::now());
-            cx.emit(TranscriptEvent::FindToggled);
+            cx.emit(TranscriptEvent::FindChanged);
         }
         if let Some(find) = &self.find {
             let handle = gpui::Focusable::focus_handle(find.input.read(cx), cx);
@@ -11416,7 +11418,7 @@ impl Transcript {
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(find) = self.find.take() {
             self.find_toggled = Some(Instant::now());
-            cx.emit(TranscriptEvent::FindToggled);
+            cx.emit(TranscriptEvent::FindChanged);
             render::set_find(cx.entity_id().as_u64(), None);
             if let Some(focus) = find.return_focus {
                 window.focus(&focus, cx);
@@ -11492,11 +11494,13 @@ impl Transcript {
                 self.scroll_to_row(ix.saturating_sub(1), cx);
             }
         }
+        // The bar's tally lives in the shell's tree.
+        cx.emit(TranscriptEvent::FindChanged);
         cx.notify();
     }
 
     /// The floating find bar: query, tally, step and close buttons.
-    fn render_find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn render_find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let find = self.find.as_ref()?;
         let theme = Theme::of(cx).clone();
         let tally = match (find.current, find.matches.len()) {
@@ -11849,7 +11853,14 @@ impl Render for Transcript {
             .child(rail);
         let root = root
             .children(self.render_image_menu(cx))
-            .children(self.render_find_bar(cx));
+            // The main and side chats' bars are the shell's, over the fade it
+            // lays across their tops; a subagent tab fades only its list.
+            .children(
+                self.doc_override
+                    .is_some()
+                    .then(|| self.render_find_bar(cx))
+                    .flatten(),
+            );
         // Full-size viewer for a clicked user-bubble thumbnail
         // (AttachmentPreviewDialog: bare lightbox, click closes).
         if let Some(preview) = self.attachment_preview.clone() {
@@ -13591,7 +13602,20 @@ mod tests {
             crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
             cx.new(|_| AppState::new())
         });
-        let (transcript, cx) = cx.add_window_view(|_, cx| Transcript::new(state.clone(), cx));
+        // Hosts the bar over the transcript, as the shell does.
+        struct Host(Entity<Transcript>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let bar = self.0.update(cx, |this, cx| this.render_find_bar(cx));
+                div().size_full().child(self.0.clone()).children(bar)
+            }
+        }
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
+            cx.observe(&transcript, |_, _, cx| cx.notify()).detach();
+            Host(transcript)
+        });
+        let transcript = host.read_with(cx, |host, _| host.0.clone());
         cx.update(|_, cx| {
             state.update(cx, |state, _| {
                 state.selected_chat = Some("chat".into());

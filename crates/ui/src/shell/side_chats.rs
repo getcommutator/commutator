@@ -325,6 +325,8 @@ impl Shell {
         };
         let transcript = tab.transcript.clone();
         let composer = tab.composer.clone();
+        // Over the transcript's top fade, as the main chat's is.
+        let find_bar = transcript.update(cx, |transcript, cx| transcript.render_find_bar(cx));
         // Share the main chat's docked width cap and responsive padding. Size
         // from the width the pane lays out at, not its mask, which an open or
         // close animates.
@@ -370,6 +372,7 @@ impl Shell {
                         )
                         .inset_top(Theme::TITLEBAR_HEIGHT),
                     )
+                    .children(find_bar)
                     .children(pill),
             )
             .child(div().flex_none().child(composer))
