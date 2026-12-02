@@ -4880,7 +4880,7 @@ impl Shell {
             return;
         }
 
-        self.open_new_session(None, cx);
+        self.open_new_chat_here(cx);
     }
 
     /// Restore and open the most recently active archived top-level chat.
@@ -7486,7 +7486,7 @@ impl Shell {
                         icons::PLUS,
                         ShortcutId::NewSession.label(),
                         &theme,
-                        cx.listener(|this, _, _, cx| this.open_new_session(None, cx)),
+                        cx.listener(|this, _, _, cx| this.open_new_chat_here(cx)),
                     ))
             }))
             .into_any_element()
@@ -16714,6 +16714,95 @@ mod exit_regressions {
                 // The explicit project wins over a standing filter.
                 shell.settings.space_filter = Some("one".into());
                 shell.open_new_session(Some("two".into()), cx);
+                assert_eq!(shell.state.read(cx).selected_space.as_deref(), Some("two"));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn new_chat_here_starts_in_the_open_chats_project(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+            settings::init(settings::UiSettings::default(), dir.path(), cx);
+        });
+        let window = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            Shell::new(
+                state,
+                EngineBootConfig {
+                    data_dir: dir.path().into(),
+                    ipc_port: 0,
+                    default_harness: commutator_proto::HarnessId::Mock,
+                },
+                cx,
+            )
+        });
+        let space = |id: &str| commutator_proto::Space { icon: Default::default(),
+            id: id.into(),
+            device_id: "local".into(),
+            path: format!("/{id}"),
+            name: None,
+            git_detected: false,
+            git_checked_at: None,
+            checkout_id: None,
+            repository_id: None,
+            github_repo: None,
+            created_at: Utc::now(),
+        };
+        window
+            .update(cx, |shell, _, cx| {
+                shell.state.update(cx, |state, _| {
+                    state.apply_spaces(vec![space("one"), space("two")]);
+                    state.apply_chats(vec![commutator_proto::Chat { child_kind: Default::default(), sleep: Default::default(),
+                        id: "chat".into(),
+                        device_id: "local".into(),
+                        title: None,
+                        archived: false,
+                        cwd: None,
+                        branch: None,
+                        checkout_id: None,
+                        source_context: None,
+                        config: None,
+                        last_message_preview: None,
+                        last_message_at: None,
+                        created_at: Utc::now(),
+                        harness_session_id: None,
+                        harness_session_cwd: None,
+                        harness_session_harness: None,
+                        parent_chat_id: None,
+                        space_id: Some("two".into()),
+                        last_seen_at: None,
+                        room_gen: None,
+                    }]);
+                });
+                // The open chat's project wins over a standing filter.
+                shell.settings.space_filter = Some("one".into());
+                shell.open_chat("chat".into(), cx);
+                shell.open_new_chat_here(cx);
+                let state = shell.state.read(cx);
+                assert!(state.selected_chat.is_none());
+                assert_eq!(state.selected_space.as_deref(), Some("two"));
+
+                // From the canvas with no chat behind it, the filter decides.
+                shell.open_new_chat_here(cx);
+                assert_eq!(shell.state.read(cx).selected_space.as_deref(), Some("one"));
+
+                // The Projects view's canvas remembers the chat it was opened
+                // beside, so pressing again stays in that project.
+                shell.settings.sidebar_view = SidebarView::Projects;
+                shell.open_chat("chat".into(), cx);
+                shell.open_new_chat_here(cx);
+                shell.open_new_chat_here(cx);
                 assert_eq!(shell.state.read(cx).selected_space.as_deref(), Some("two"));
             })
             .unwrap();

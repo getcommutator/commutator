@@ -760,7 +760,7 @@ impl Shell {
                         .tooltip(crate::settings::widgets::text_tooltip(
                             ShortcutId::NewSession.label(),
                         ))
-                        .on_click(cx.listener(|this, _, _, cx| this.new_chat_beside_tabs(cx)))
+                        .on_click(cx.listener(|this, _, _, cx| this.open_new_chat_here(cx)))
                         .child(
                             icon(icons::PLUS)
                                 .size(px(13.0))
@@ -1053,9 +1053,11 @@ impl Shell {
         true
     }
 
-    /// The tab strip's `+`: a new chat in the open chat's project, and in
-    /// its worktree when it runs in one the sidebar knows.
-    fn new_chat_beside_tabs(&mut self, cx: &mut Context<Self>) {
+    /// ⌘T and the `+` buttons: a new chat in the open chat's project and,
+    /// in the Projects view, in its worktree when it runs in one the
+    /// sidebar knows. With no chat open, the plain new-chat canvas.
+    pub(crate) fn open_new_chat_here(&mut self, cx: &mut Context<Self>) {
+        let projects_view = self.settings.sidebar_view == SidebarView::Projects;
         let (space_id, worktree, from) = {
             let state = self.state.read(cx);
             // From the new-chat tab itself: keep the strip's chat.
@@ -1072,7 +1074,7 @@ impl Shell {
             };
             let space_id = state.space_for_chat(chat).map(|space| space.id.clone());
             let trim = |path: &str| path.trim().trim_end_matches(['/', '\\']).to_string();
-            let worktree = space_id.as_ref().and_then(|id| {
+            let worktree = space_id.as_ref().filter(|_| projects_view).and_then(|id| {
                 let cwd = trim(chat.cwd.as_deref()?);
                 let branch = self.sidebar_worktrees.get(id)?.iter().find_map(|r| {
                     (r.worktree_path.as_deref().map(trim) == Some(cwd.clone()))
@@ -1083,7 +1085,10 @@ impl Shell {
             (space_id, worktree, from)
         };
         self.open_new_session(space_id.clone(), cx);
-        self.new_chat_tabs_from = from;
+        // The Projects view's tab strip keeps the chat it was opened beside.
+        if projects_view {
+            self.new_chat_tabs_from = from;
+        }
         if let (Some(space_id), Some((branch, path))) = (space_id, worktree) {
             let pickers = self.composer.read(cx).pickers().clone();
             pickers.update(cx, |pickers, cx| {
