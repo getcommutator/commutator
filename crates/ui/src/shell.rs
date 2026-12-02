@@ -10598,12 +10598,35 @@ impl Shell {
         }
     }
 
+    /// The transcript Cmd+F finds in: the right pane's side chat or subagent
+    /// tab while focus is there, else the open chat.
+    fn find_target(&self, window: &Window, cx: &App) -> Option<Entity<Transcript>> {
+        if self.navigation_focus.right.contains_focused(window, cx) {
+            if let Some(transcript) = self.right_transcript(cx) {
+                return Some(transcript);
+            }
+        }
+        (matches!(self.route, Route::Chat) && self.state.read(cx).selected_chat.is_some())
+            .then(|| self.transcript.clone())
+    }
+
     fn on_key_down(
         &mut self,
         event: &gpui::KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Cmd+F opens the chat's find bar, focused, or closes it; from
+        // anywhere in the window, focus or none. A key listener, not a
+        // binding: gpui runs bindings first, and the terminal keeps its own.
+        if event.keystroke.key == "f"
+            && crate::terminal::view::app_shortcut(&event.keystroke.modifiers)
+            && let Some(transcript) = self.find_target(window, cx)
+        {
+            transcript.update(cx, |transcript, cx| transcript.toggle_find(window, cx));
+            cx.stop_propagation();
+            return;
+        }
         // Inputs and completion menus consume Tab first. Unhandled Tab walks
         // accessible controls, including individual transcript link ranges.
         let modifiers = event.keystroke.modifiers;
@@ -11306,18 +11329,7 @@ impl Shell {
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.capture_navigation_focus(false, false, window, cx);
             }))
-            // Cmd+F finds in the chat. A key listener, not a binding: gpui
-            // runs bindings first, and the terminal keeps its own Cmd+F.
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                let ks = &event.keystroke;
-                if ks.key == "f" && crate::terminal::view::app_shortcut(&ks.modifiers) {
-                    this.transcript
-                        .update(cx, |transcript, cx| transcript.open_find(window, cx));
-                    cx.stop_propagation();
-                    return;
-                }
-                navigation_focus::copy_transcript_selection(event, cx)
-            }))
+            .on_key_down(|event, _, cx| navigation_focus::copy_transcript_selection(event, cx))
             .relative()
             .flex_1()
             .min_w_0()
@@ -11905,20 +11917,7 @@ impl Shell {
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.capture_navigation_focus(true, false, window, cx);
             }))
-            // Cmd+F in a side chat or subagent tab finds in its transcript;
-            // the pane's other surfaces keep the key.
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                let ks = &event.keystroke;
-                if ks.key == "f"
-                    && crate::terminal::view::app_shortcut(&ks.modifiers)
-                    && let Some(transcript) = this.right_transcript(cx)
-                {
-                    transcript.update(cx, |transcript, cx| transcript.open_find(window, cx));
-                    cx.stop_propagation();
-                    return;
-                }
-                navigation_focus::copy_transcript_selection(event, cx)
-            }))
+            .on_key_down(|event, _, cx| navigation_focus::copy_transcript_selection(event, cx))
             .size_full()
             .flex()
             .flex_col()

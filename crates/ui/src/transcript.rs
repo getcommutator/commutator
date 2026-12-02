@@ -11371,7 +11371,23 @@ fn block_find_text(block: &Block, out: &mut String) {
 }
 
 impl Transcript {
-    /// Cmd+F: open (or refocus) the find bar over the chat.
+    /// `Some(whether its query has focus)` while the find bar is open.
+    #[cfg(test)]
+    pub(crate) fn find_focus(&self, window: &Window, cx: &gpui::App) -> Option<bool> {
+        let find = self.find.as_ref()?;
+        Some(gpui::Focusable::focus_handle(find.input.read(cx), cx).is_focused(window))
+    }
+
+    /// Cmd+F: open the find bar, focused, or close it if it is open.
+    pub fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_some() {
+            self.close_find(window, cx);
+        } else {
+            self.open_find(window, cx);
+        }
+    }
+
+    /// Open (or refocus) the find bar over the chat.
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.is_none() {
             let input = cx.new(|cx| {

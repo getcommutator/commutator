@@ -634,3 +634,32 @@ fn pull_requests_from_a_chat_open_as_tabs_beside_the_focused_session(cx: &mut Te
         });
     });
 }
+
+#[gpui::test]
+fn cmd_f_opens_the_chats_find_from_no_focus_and_closes_it_again(cx: &mut TestAppContext) {
+    let (shell, cx) = setup(cx);
+    let combo = if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-shift-f" };
+    let cmd_f = gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse(combo).unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    };
+    // Nothing focused: the key reaches only the shell's root listener.
+    let press = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.on_key_down(&cmd_f, window, cx))
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+    };
+    let focus = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let transcript = shell.read(cx).transcript.clone();
+            transcript.read(cx).find_focus(window, cx)
+        })
+    };
+    cx.update(|window, _| window.blur());
+    press(cx);
+    assert_eq!(focus(cx), Some(true), "opens, its query focused");
+    press(cx);
+    assert_eq!(focus(cx), None, "a second press closes it");
+}
