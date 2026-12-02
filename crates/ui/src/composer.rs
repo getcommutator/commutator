@@ -3248,7 +3248,22 @@ impl ComposerInput {
             return;
         }
         if !paths.is_empty() {
-            cx.emit(ComposerInputEvent::PastedPaths(paths));
+            // A folder can't be attached: its path goes into the text instead.
+            let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) =
+                paths.into_iter().partition(|path| path.is_dir());
+            if !folders.is_empty() {
+                let text = folders
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                self.last_edit = None;
+                self.replace_text_in_range(None, &text, window, cx);
+                self.last_edit = None;
+            }
+            if !files.is_empty() {
+                cx.emit(ComposerInputEvent::PastedPaths(files));
+            }
             return;
         }
         if let Some(mut text) = item.text() {
