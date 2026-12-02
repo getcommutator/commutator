@@ -1195,6 +1195,11 @@ impl SelectState {
         self.menu.is_open()
     }
 
+    /// Open or still fading out: a press outside it went to the menu.
+    pub fn is_shown(&self) -> bool {
+        self.menu.get().is_some()
+    }
+
     /// Open with the keyboard highlight on option `highlighted`.
     pub fn open(&mut self, highlighted: usize) {
         self.highlighted = highlighted;

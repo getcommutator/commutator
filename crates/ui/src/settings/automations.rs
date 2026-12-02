@@ -1012,17 +1012,21 @@ impl AutomationsPage {
             ),
             None => part(icons::FOLDER, "No project".into()),
         };
-        let agent = part(
-            icons::WIDGET,
-            match &a.draft.model {
+        let agent = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .min_w_0()
+            .child(harness_mark(a.draft.harness, 13.0, theme.text_muted))
+            .child(div().min_w_0().truncate().child(match &a.draft.model {
                 Some(model) => format!(
                     "{}, {}",
                     self.harness_name(a.draft.harness),
                     self.model_label(a.draft.harness, model)
                 ),
                 None => self.harness_name(a.draft.harness),
-            },
-        );
+            }));
         let next = match (on, a.next_run) {
             (false, _) => "Off".to_owned(),
             (true, Some(next)) => soon(next),
@@ -1326,21 +1330,31 @@ impl AutomationsPage {
     // ---- the editor ----
 
     /// A property a line: its label, then the settings select over the
-    /// dialog. A choice is (label, picked, what picking it does).
+    /// dialog. A choice is (label, picked, what picking it does); `marks`
+    /// lead the first choices with their provider's icon.
+    #[allow(clippy::too_many_arguments)]
     fn prop(
         &self,
         theme: &Theme,
         prop: Prop,
         label: &'static str,
         choices: Vec<(String, bool, Box<dyn Fn(&mut Editor)>)>,
+        marks: &[HarnessId],
         search: Option<Entity<ComposerInput>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = choices.iter().position(|(_, on, _)| *on).unwrap_or(0);
         let mut options = Vec::with_capacity(choices.len());
         let mut picks = Vec::with_capacity(choices.len());
-        for (text, _, pick) in choices {
-            options.push(widgets::SelectOption::new(text));
+        for (ix, (text, _, pick)) in choices.into_iter().enumerate() {
+            let option = widgets::SelectOption::new(text);
+            options.push(match marks.get(ix).copied() {
+                Some(harness) => {
+                    let muted = theme.text_muted;
+                    option.leading(move || harness_mark(harness, 16.0, muted).into_any_element())
+                }
+                None => option,
+            });
             picks.push(pick);
         }
         let slot = prop as usize;
@@ -1601,11 +1615,13 @@ impl AutomationsPage {
                 )
             })
             .collect();
+        let mut marks: Vec<HarnessId> = self.harnesses.iter().map(|h| h.id).collect();
         if !providers.iter().any(|(_, on, _)| *on) {
             // Not listed (off, or not loaded yet): it still reads as picked.
             providers.push((self.harness_name(editor.harness), true, Box::new(|_| {})));
+            marks.push(editor.harness);
         }
-        let provider = self.prop(theme, Prop::Provider, "Agent", providers, None, cx);
+        let provider = self.prop(theme, Prop::Provider, "Agent", providers, &marks, None, cx);
 
         let loaded = self.models.get(&editor.harness);
         let mut models: Vec<(String, bool, Box<dyn Fn(&mut Editor)>)> = vec![(
@@ -1642,6 +1658,7 @@ impl AutomationsPage {
             Prop::Model,
             "Model",
             models,
+            &[],
             Some(self.model_search.clone()),
             cx,
         );
@@ -1674,6 +1691,7 @@ impl AutomationsPage {
             Prop::Project,
             "Project",
             projects,
+            &[],
             Some(self.project_search.clone()),
             cx,
         );
@@ -1777,7 +1795,7 @@ impl AutomationsPage {
                 .pt(px(10.0))
                 .flex()
                 .flex_col()
-                .child(self.prop(theme, Prop::Grace, "Start up to", graces, None, cx))
+                .child(self.prop(theme, Prop::Grace, "Start up to", graces, &[], None, cx))
                 .child(
                     div()
                         .flex()
@@ -2048,6 +2066,14 @@ impl AutomationsPage {
                     cx.stop_propagation();
                 }
             }))
+            // A press on the scrim closes it, unless a select's menu (outside
+            // the card, over it) took that press.
+            .on_mouse_down_out(cx.listener(|page, _, _, cx| {
+                if !page.selects.iter().any(|s| s.is_shown()) {
+                    page.editor = None;
+                    cx.notify();
+                }
+            }))
             .child(panes)
             .child(footer)
             .child(close)
@@ -2070,6 +2096,15 @@ impl popover::ScrollRailHost for AutomationsPage {
     fn rail_scroll(&self) -> Option<gpui::ScrollHandle> {
         self.scroll.rail_scroll()
     }
+}
+
+/// A provider's icon, in its brand color where it has one.
+fn harness_mark(harness: HarnessId, size: f32, muted: gpui::Hsla) -> gpui::Svg {
+    let (path, tint) = crate::pickers::harness_brand_icon(harness);
+    icon(path)
+        .size(px(size))
+        .flex_none()
+        .text_color(tint.unwrap_or(muted))
 }
 
 /// "Weekdays", "Every day", "Mon, Wed".
