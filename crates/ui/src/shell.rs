@@ -579,6 +579,8 @@ pub enum SettingsSection {
     Agents,
     /// The MCP servers every agent gets (Settings → MCP).
     Mcp,
+    /// Prompts a device runs on a schedule (Settings → Automations).
+    Automations,
     Appearance,
     /// Conversation layout and the composer (the Appearance page's chat rows).
     Chat,
@@ -596,7 +598,7 @@ pub enum SettingsSection {
 
 impl SettingsSection {
     /// Sections shown in Settings. `Agents` is a legacy Accounts route alias.
-    pub const ALL: [SettingsSection; 12] = [
+    pub const ALL: [SettingsSection; 13] = [
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Notifications,
@@ -604,6 +606,7 @@ impl SettingsSection {
         SettingsSection::Chat,
         SettingsSection::Harnesses,
         SettingsSection::Mcp,
+        SettingsSection::Automations,
         SettingsSection::Devices,
         SettingsSection::Files,
         SettingsSection::Browser,
@@ -644,6 +647,7 @@ impl SettingsSection {
             SettingsSection::Harnesses => "providers",
             SettingsSection::Agents => "agents",
             SettingsSection::Mcp => "mcp",
+            SettingsSection::Automations => "automations",
             SettingsSection::Appearance => "appearance",
             SettingsSection::Chat => "chat",
             SettingsSection::Files => "files",
@@ -663,6 +667,7 @@ impl SettingsSection {
             "providers" | "harnesses" => SettingsSection::Harnesses,
             "agents" => SettingsSection::Agents,
             "mcp" => SettingsSection::Mcp,
+            "automations" => SettingsSection::Automations,
             "appearance" => SettingsSection::Appearance,
             "chat" => SettingsSection::Chat,
             "files" => SettingsSection::Files,
@@ -690,6 +695,7 @@ impl SettingsSection {
             SettingsSection::Harnesses => "Providers",
             SettingsSection::Agents => "Accounts",
             SettingsSection::Mcp => "MCP",
+            SettingsSection::Automations => "Automations",
             SettingsSection::Appearance => "Appearance",
             SettingsSection::Chat => "Chat",
             SettingsSection::Files => "Files",
@@ -2059,6 +2065,7 @@ pub struct Shell {
     /// Settings → MCP; kept once made (an agent's request allowed signs in
     /// through it).
     mcp_page: Option<Entity<crate::settings::mcp::McpPage>>,
+    automations_page: Option<Entity<crate::settings::automations::AutomationsPage>>,
     /// Agents' MCP requests whose answer is under way (the notice moves on).
     mcp_answering: std::collections::HashSet<String>,
     shortcuts_sub: Option<Subscription>,
@@ -2589,6 +2596,7 @@ impl Shell {
             accounts_page: None,
             harnesses_page: None,
             mcp_page: None,
+            automations_page: None,
             mcp_answering: Default::default(),
             shortcuts_sub: None,
             notifications_sub: None,
@@ -5795,6 +5803,10 @@ impl Shell {
                 .mcp_page
                 .as_ref()
                 .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
+            SettingsSection::Automations => self
+                .automations_page
+                .as_ref()
+                .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
             _ => false,
         }
     }
@@ -5930,6 +5942,15 @@ impl Shell {
                 }
             }
             SettingsSection::Mcp => self.ensure_mcp_page(cx).into_any_element(),
+            SettingsSection::Automations => {
+                let state = self.state.clone();
+                self.automations_page
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| crate::settings::automations::AutomationsPage::new(state, cx))
+                    })
+                    .clone()
+                    .into_any_element()
+            }
             SettingsSection::Agents => {
                 if self.accounts_page.is_none() {
                     let state = self.state.clone();
@@ -8035,6 +8056,7 @@ impl Shell {
             SettingsSection::Harnesses => icons::WIDGET,
             SettingsSection::Agents => icons::KEY_MINIMALISTIC,
             SettingsSection::Mcp => icons::REMOTE_SERVER,
+            SettingsSection::Automations => icons::CLOCK_CIRCLE,
             SettingsSection::Appearance => icons::TUNING,
             SettingsSection::Chat => icons::CHAT_ROUND_LINE,
             SettingsSection::Files => icons::FOLDER,

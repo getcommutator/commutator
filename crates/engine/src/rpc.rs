@@ -909,6 +909,8 @@ pub struct EngineRpc {
     /// Agents' shell commands here ([`crate::commands`]).
     commands: crate::commands::Commands,
     project_actions: ProjectActionsStore,
+    /// Absent in bare test assemblies.
+    automations: Option<crate::automations::AutomationsStore>,
     previews: Option<commutator_preview::PreviewService>,
     change_requests: CheckoutChangeRequests,
     github: GitHubCli,
@@ -973,6 +975,7 @@ impl EngineRpc {
             remote_terminals: Default::default(),
             commands: Default::default(),
             project_actions,
+            automations: None,
             previews: None,
             change_requests,
             github,
@@ -989,6 +992,11 @@ impl EngineRpc {
             mcp_servers: None,
             engine_info,
         }
+    }
+
+    pub fn with_automations(mut self, automations: crate::automations::AutomationsStore) -> Self {
+        self.automations = Some(automations);
+        self
     }
 
     /// Attach the managed external MCP servers service.
@@ -2404,6 +2412,11 @@ fn forwardable(method: &str) -> bool {
             | methods::UPSERT_PROJECT_ACTION
             | methods::DELETE_PROJECT_ACTION
             | methods::RUN_PROJECT_ACTION
+            // Automations live in the engine that runs them.
+            | methods::LIST_AUTOMATIONS
+            | methods::SAVE_AUTOMATION
+            | methods::DELETE_AUTOMATION
+            | methods::RUN_AUTOMATION
             // Background processes run in the chat host's runtime.
             | methods::STOP_BACKGROUND_TASK
             | methods::READ_BACKGROUND_TASK_OUTPUT
@@ -5354,6 +5367,51 @@ impl RpcService for EngineRpc {
                     .associate_chat(&run.terminal.id, &p.chat_id)
                     .map_err(|err| RpcError::Failed(err.to_string()))?;
                 RpcReply::value(&run)
+            }
+            methods::LIST_AUTOMATIONS
+            | methods::SAVE_AUTOMATION
+            | methods::DELETE_AUTOMATION
+            | methods::RUN_AUTOMATION => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct AutomationParams {
+                    #[serde(default)]
+                    id: Option<String>,
+                    #[serde(default)]
+                    automation: Option<commutator_proto::AutomationDraft>,
+                }
+                let store = self
+                    .automations
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Automations aren't available here".into()))?;
+                let p: AutomationParams = parse_params(params)?;
+                let id = || p.id.clone().ok_or_else(|| RpcError::BadParams("id".into()));
+                let snapshot = match method {
+                    methods::LIST_AUTOMATIONS => Ok(store.snapshot()),
+                    methods::SAVE_AUTOMATION => {
+                        let draft = p
+                            .automation
+                            .clone()
+                            .ok_or_else(|| RpcError::BadParams("automation".into()))?;
+                        let id = p.id.clone();
+                        tokio::task::spawn_blocking(move || store.save(id.as_deref(), draft))
+                            .await
+                            .map_err(|err| RpcError::Failed(err.to_string()))?
+                    }
+                    methods::DELETE_AUTOMATION => {
+                        let id = id()?;
+                        tokio::task::spawn_blocking(move || store.delete(&id))
+                            .await
+                            .map_err(|err| RpcError::Failed(err.to_string()))?
+                    }
+                    _ => {
+                        store
+                            .run_now(self, &self.workspace, self.doc_host.device_id(), &id()?)
+                            .await
+                    }
+                }
+                .map_err(RpcError::Failed)?;
+                RpcReply::value(&snapshot)
             }
             methods::OPEN_TERMINAL => {
                 let p: OpenTerminalParams = parse_params(params)?;

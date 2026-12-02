@@ -276,6 +276,16 @@ pub mod methods {
     pub const UPSERT_PROJECT_ACTION: &str = "UpsertProjectAction";
     pub const DELETE_PROJECT_ACTION: &str = "DeleteProjectAction";
     pub const RUN_PROJECT_ACTION: &str = "RunProjectAction";
+    // Automations are private state of the engine that runs them (Settings →
+    // Automations): each answers that device's `AutomationsSnapshot`.
+    /// `{}` → `AutomationsSnapshot`.
+    pub const LIST_AUTOMATIONS: &str = "ListAutomations";
+    /// `{id?, automation: AutomationDraft}` → `AutomationsSnapshot`.
+    pub const SAVE_AUTOMATION: &str = "SaveAutomation";
+    /// `{id}` → `AutomationsSnapshot`.
+    pub const DELETE_AUTOMATION: &str = "DeleteAutomation";
+    /// `{id}` → `AutomationsSnapshot`: run it now (no precheck).
+    pub const RUN_AUTOMATION: &str = "RunAutomation";
     // A chat's background processes (`Session::background_tasks`) live in
     // its host's runtime: `{chatId, taskId}`, relay-forwardable.
     pub const STOP_BACKGROUND_TASK: &str = "StopBackgroundTask";

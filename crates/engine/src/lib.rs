@@ -63,6 +63,7 @@ pub mod peer_mirror;
 mod model_catalogs;
 pub mod profile;
 pub mod project_actions;
+pub mod automations;
 pub mod registry;
 pub mod remote_terminals;
 pub mod repos;
@@ -171,6 +172,8 @@ pub struct EngineCore {
     /// I/O routing for terminals on other devices (direct link or relay).
     pub remote_terminals: remote_terminals::RemoteTerminals,
     pub project_actions: ProjectActionsStore,
+    /// Scheduled prompts this engine runs (Settings → Automations).
+    pub automations: automations::AutomationsStore,
     pub previews: commutator_preview::PreviewService,
     pub change_requests: CheckoutChangeRequests,
     pub diff_sync: CheckoutDiffSync,
@@ -307,6 +310,7 @@ impl EngineCore {
         // An agent's background commands end with its chat.
         commands.follow_chats(workspace.watch_chats());
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
+        let automations = automations::AutomationsStore::open(profile.store_root())?;
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
         let previews = commutator_preview::PreviewService::new(
             profile.store_root().join("previews.json"),
@@ -383,6 +387,7 @@ impl EngineCore {
             commands,
             remote_terminals: Default::default(),
             project_actions,
+            automations,
             previews,
             change_requests,
             diff_sync,
@@ -544,7 +549,8 @@ impl EngineCore {
         .with_harness_updates(self.harness_updates.clone())
         .with_viewport_focus(self.viewport_focus.clone())
         .with_checkpoints(self.checkpoints.clone())
-        .with_mcp_servers(self.mcp_servers.clone());
+        .with_mcp_servers(self.mcp_servers.clone())
+        .with_automations(self.automations.clone());
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
         }
@@ -570,6 +576,7 @@ impl EngineCore {
     /// kill live PTYs, stamp our workspace `lastSeenAt`, and flush every open doc
     /// snapshot.
     pub async fn shutdown(&self) {
+        self.automations.shutdown();
         self.mcp_servers.shutdown();
         self.previews.shutdown().await;
         self.harness_updates.shutdown().await;
@@ -941,6 +948,12 @@ impl Engine {
         // notifies the account's phones.
         let notifier = (desktop_notify::enabled() || auth.account().is_some())
             .then(|| desktop_notify::spawn(&core, config.data_dir.clone(), auth.clone()));
+        // Stopped by `EngineCore::shutdown`, so a replaced runtime never fires twice.
+        core.automations.spawn_scheduler(
+            core.rpc_service(),
+            core.workspace.clone(),
+            core.device_id.clone(),
+        );
         Ok(EngineRuntime {
             core,
             host_relay: std::sync::Mutex::new(host_relay),

@@ -6,6 +6,7 @@
 pub mod agent;
 pub mod agent_messages;
 pub mod attachment_mentions;
+pub mod automations;
 pub mod chat_mentions;
 pub mod checkpoints;
 pub mod change_request_assessment;
@@ -29,6 +30,7 @@ pub mod view;
 pub mod workspace;
 
 pub use agent::*;
+pub use automations::*;
 pub use entities::*;
 pub use mcp::*;
 pub use preview::*;
