@@ -148,22 +148,23 @@ impl Render for MaskedInput {
             .flex_row()
             .items_center()
             .text_size(px(self.text_size))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key != "backspace" {
-                    return;
-                }
-                let focused = this
-                    .fields
-                    .iter()
-                    .position(|f| f.input.read(cx).focus_handle(cx).is_focused(window));
-                if let Some(ix) = focused.filter(|ix| *ix > 0)
-                    && this.fields[ix].input.read(cx).text().is_empty()
-                {
-                    let previous = this.fields[ix - 1].input.read(cx).focus_handle(cx);
-                    window.focus(&previous, cx);
-                    cx.stop_propagation();
-                }
-            }));
+            // Caught before the field's own Backspace, which stops the key there
+            // even when it has nothing to delete.
+            .capture_action(
+                cx.listener(|this, _: &crate::composer::Backspace, window, cx| {
+                    let focused = this
+                        .fields
+                        .iter()
+                        .position(|f| f.input.read(cx).focus_handle(cx).is_focused(window));
+                    if let Some(ix) = focused.filter(|ix| *ix > 0)
+                        && this.fields[ix].input.read(cx).text().is_empty()
+                    {
+                        let previous = this.fields[ix - 1].input.read(cx).focus_handle(cx);
+                        window.focus(&previous, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            );
         for (ix, field) in self.fields.iter().enumerate() {
             let sep = &self.seps[ix];
             if !sep.is_empty() {
