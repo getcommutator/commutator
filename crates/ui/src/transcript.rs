@@ -3564,8 +3564,9 @@ pub struct Transcript {
     selection_scroll_task: Option<Task<()>>,
     /// The Cmd+F bar, when it is open.
     find: Option<FindBar>,
-    /// How far the find bar drops to clear the shell's session card.
-    find_drop: f32,
+    /// When the find bar last opened or closed: the shell's session card
+    /// slides down out of its way, and back.
+    find_toggled: Option<Instant>,
     /// MessageRail width gate (set by the shell from the container width).
     rail_enabled: bool,
     /// Height of the shell's composer/status/terminal stack overlaying the
@@ -3668,6 +3669,8 @@ pub enum TranscriptEvent {
         title: String,
         frozen: bool,
     },
+    /// The find bar opened or closed: the session card slides out of its way.
+    FindToggled,
 }
 
 impl gpui::EventEmitter<TranscriptEvent> for Transcript {}
@@ -3908,7 +3911,7 @@ impl Transcript {
             selection_drag_position: None,
             selection_scroll_task: None,
             find: None,
-            find_drop: 0.0,
+            find_toggled: None,
             rail_enabled,
             bottom_clearance: 0.0,
             rail_hover: None,
@@ -11291,6 +11294,10 @@ fn entry_fingerprint(entry: &SessionMessageEntry, pending: bool) -> u64 {
     fnv1a(&acc)
 }
 
+/// The find bar's height: fixed, so the session card below it knows where to
+/// land.
+const FIND_BAR_HEIGHT: f32 = 32.0;
+
 /// The Cmd+F bar over a transcript: its query and what it found.
 struct FindBar {
     input: Entity<crate::composer::ComposerInput>,
@@ -11380,6 +11387,8 @@ impl Transcript {
                 current: None,
                 return_focus: window.focused(cx),
             });
+            self.find_toggled = Some(Instant::now());
+            cx.emit(TranscriptEvent::FindToggled);
         }
         if let Some(find) = &self.find {
             let handle = gpui::Focusable::focus_handle(find.input.read(cx), cx);
@@ -11388,19 +11397,26 @@ impl Transcript {
         cx.notify();
     }
 
-    /// The shell's session card, per frame of its reveal: the find bar sits
-    /// where the card does and drops below it while it shows.
-    pub fn set_find_drop(&mut self, drop: f32, cx: &mut Context<Self>) {
-        if (self.find_drop - drop).abs() > 0.01 {
-            self.find_drop = drop;
-            if self.find.is_some() {
-                cx.notify();
+    /// How far the find bar holds the shell's session card down: the bar's
+    /// height plus a gap, eased in as it opens and out as it closes; and
+    /// whether that is still moving.
+    // ponytail: a toggle mid-slide restarts from the far end.
+    pub fn find_push(&self, reduced_motion: bool) -> (f32, bool) {
+        let raw = match self.find_toggled {
+            Some(at) if !reduced_motion => {
+                (at.elapsed().as_secs_f32() / motion::RESIZE.total().as_secs_f32()).min(1.0)
             }
-        }
+            _ => 1.0,
+        };
+        let eased = motion::RESIZE.progress(raw);
+        let shown = if self.find.is_some() { eased } else { 1.0 - eased };
+        (shown * (FIND_BAR_HEIGHT + 8.0), raw < 1.0)
     }
 
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(find) = self.find.take() {
+            self.find_toggled = Some(Instant::now());
+            cx.emit(TranscriptEvent::FindToggled);
             render::set_find(cx.entity_id().as_u64(), None);
             if let Some(focus) = find.return_focus {
                 window.focus(&focus, cx);
@@ -11511,23 +11527,22 @@ impl Transcript {
                 .id("transcript-find")
                 .absolute()
                 // Where the shell's session card sits, and as wide (272px,
-                // 12px in), below it while it shows. A subagent tab's
-                // transcript starts below the pane's tabs; the main and side
-                // chats scroll under the titlebar.
-                .top(px(self.find_drop
-                    + if self.doc_override.is_some() {
-                        12.0
-                    } else {
-                        Theme::TITLEBAR_HEIGHT + 12.0
-                    }))
+                // 12px in); the card slides down under it (`find_push`). A
+                // subagent tab's transcript starts below the pane's tabs; the
+                // main and side chats scroll under the titlebar.
+                .top(px(if self.doc_override.is_some() {
+                    12.0
+                } else {
+                    Theme::TITLEBAR_HEIGHT + 12.0
+                }))
                 .right(px(12.0))
                 .w(px(272.0))
+                .h(px(FIND_BAR_HEIGHT))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
                 .pl(px(8.0))
                 .pr(px(12.0))
-                .py(px(4.0))
                 .rounded(px(Theme::CONTROL_RADIUS))
                 .bg(theme.surface_raised)
                 .border_1()

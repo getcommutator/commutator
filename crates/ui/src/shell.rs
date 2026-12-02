@@ -2252,9 +2252,8 @@ pub struct Shell {
     session_lanes: session_lanes::LaneState,
     /// The working-tree diffs behind the card's branch-row totals.
     session_diffs: session_info::SessionDiffs,
-    /// The session card stack's height as last laid out: the chat's find
-    /// bar drops below it.
-    session_info_height: std::rc::Rc<std::cell::Cell<f32>>,
+    /// How far the session card sits down, under the chat's find bar.
+    session_info_push: f32,
     files_content_tween: Option<WidthTween>,
     /// The last tracked frame: its chat, the window fit, and for each of
     /// `[sidebar, surface host, Files]` the width painted and the width its
@@ -2690,7 +2689,7 @@ impl Shell {
             session_info_last_reserve: 0.0,
             session_lanes: session_lanes::LaneState::default(),
             session_diffs: session_info::SessionDiffs::default(),
-            session_info_height: Default::default(),
+            session_info_push: 0.0,
             files_content_tween: None,
             painted_columns: None,
             fit_exits: [None; 3],
@@ -4479,6 +4478,7 @@ impl Shell {
                     cx,
                 );
             }
+            TranscriptEvent::FindToggled => cx.notify(),
             TranscriptEvent::SignIn { chat_id } => self.sign_in_for_chat(chat_id, cx),
             TranscriptEvent::Retry { chat_id, prompt } => {
                 self.composer.update(cx, |composer, cx| {
@@ -11097,11 +11097,14 @@ impl Shell {
         // over a column too tight for that, it floats once opened.
         let (session_docked, session_reveal, session_reserve) =
             self.session_info_frame(has_selection, cx);
-        let find_drop = self.session_find_drop(session_reveal);
-        self.transcript.update(cx, |transcript, cx| {
-            transcript.set_right_reserve(session_reserve, cx);
-            transcript.set_find_drop(find_drop, cx);
-        });
+        self.transcript
+            .update(cx, |transcript, cx| transcript.set_right_reserve(session_reserve, cx));
+        // The chat's find bar takes the card's place; the card slides under.
+        let (find_push, find_moving) = self.transcript.read(cx).find_push(self.reduced_motion);
+        self.session_info_push = find_push;
+        if find_moving && session_reveal > 0.0 {
+            window.request_animation_frame();
+        }
         // Panel open/close glides the composer width; a window resize or a
         // seam drag is direct manipulation, so the width tracks the pointer.
         let direct_width =
