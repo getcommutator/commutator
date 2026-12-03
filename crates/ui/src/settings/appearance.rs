@@ -324,6 +324,9 @@ pub struct AppearancePage {
     /// scroll. One input serves all three kinds: only one menu is ever open.
     font_search: Entity<ComposerInput>,
     _font_search_events: Subscription,
+    /// Filter for the Light and Dark theme menus; only one is open at a time.
+    theme_search: Entity<ComposerInput>,
+    _theme_search_events: Subscription,
     light_theme_select: widgets::SelectState,
     dark_theme_select: widgets::SelectState,
     surface_select: widgets::SelectState,
@@ -782,6 +785,10 @@ impl AppearancePage {
                 this.on_font_search_edited(cx);
             }
         });
+        let theme_search =
+            cx.new(|cx| ComposerInput::with_context("Search themes", "PaletteSearch", cx));
+        let theme_search_events =
+            cx.subscribe(&theme_search, |_, _, _: &ComposerInputEvent, cx| cx.notify());
         Self {
             width_focus: cx.focus_handle(),
             width_hovered: false,
@@ -814,6 +821,8 @@ impl AppearancePage {
             code_font_menu_dismissed_at: None,
             font_search,
             _font_search_events: font_search_events,
+            theme_search,
+            _theme_search_events: theme_search_events,
             light_theme_select: widgets::SelectState::default(),
             dark_theme_select: widgets::SelectState::default(),
             surface_select: widgets::SelectState::default(),
@@ -2191,6 +2200,7 @@ impl AppearancePage {
         .width(218.0)
         .menu_width(260.0)
         .heading(heading)
+        .search(self.theme_search.clone())
         .on_select(move |_, ix, _, cx| {
             if let Some(id) = ids.get(ix) {
                 appearance::set_theme(appearance_kind, id.clone(), cx);
