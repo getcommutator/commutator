@@ -2158,18 +2158,21 @@ impl AppearancePage {
         let surface = theme.surface_preference;
         let variants: Vec<_> = registry
             .variants_for(model_appearance(appearance_kind))
-            .map(|variant| (variant.id.clone(), variant.name.clone()))
+            .cloned()
             .collect();
         let selected = variants
             .iter()
-            .position(|(id, _)| *id == selected_id)
+            .position(|variant| variant.id == selected_id)
             .unwrap_or_default();
-        let options = variants.iter().map(|(id, name)| {
-            let sample = Theme::for_selection(appearance_kind, id, surface);
-            widgets::SelectOption::new(name.clone())
-                .leading(move || palette_preview(&sample).into_any_element())
+        let ids: Vec<String> = variants.iter().map(|variant| variant.id.clone()).collect();
+        // The swatch's theme is built only when it's drawn (the trigger's, or
+        // the open menu's rows): building all ~70 here took ~9ms of every
+        // render, and the page renders on every scroll frame.
+        let options = variants.into_iter().map(|variant| {
+            widgets::SelectOption::new(variant.name.clone()).leading(move || {
+                palette_preview(&Theme::from_variant(&variant, surface)).into_any_element()
+            })
         });
-        let ids: Vec<String> = variants.iter().map(|(id, _)| id.clone()).collect();
         let (slug, label, heading) = if appearance_kind.is_light() {
             ("light", "Light theme", "Light themes")
         } else {
