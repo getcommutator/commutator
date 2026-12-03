@@ -268,16 +268,31 @@ mod pinned_session_tests {
         .unwrap()
     }
 
+    /// The engine's requests, less the browser-request watch the shell opens
+    /// as soon as it has an engine: these tests only follow the pin writes.
+    struct PinRequests(tokio::sync::mpsc::Receiver<String>);
+
+    impl PinRequests {
+        fn try_recv(&mut self) -> Result<String, tokio::sync::mpsc::error::TryRecvError> {
+            loop {
+                let request = self.0.try_recv()?;
+                if !request.contains("\"WatchBrowserRequests\"") {
+                    return Ok(request);
+                }
+            }
+        }
+    }
+
     fn pin_test_engine() -> (
         crate::state::EngineHandle,
-        tokio::sync::mpsc::Receiver<String>,
+        PinRequests,
         tokio::sync::mpsc::Sender<String>,
     ) {
         let (out, requests) = tokio::sync::mpsc::channel(16);
         let (replies, inbound) = tokio::sync::mpsc::channel(16);
         (
             crate::state::EngineHandle::from_test_client(commutator_rpc::RpcClient::new(out, inbound)),
-            requests,
+            PinRequests(requests),
             replies,
         )
     }
@@ -2447,10 +2462,13 @@ mod pinned_session_tests {
 
     #[test]
     fn pinned_drag_accounts_for_disclosure_header_and_scroll() {
-        // The first row starts 36px below the scroll viewport: 4px list
-        // padding, 28px header, and 4px body inset.
+        // The first row starts below the scroll viewport by the list's top
+        // padding, the disclosure header and its body inset.
         let viewport_top = 100.0;
-        let row_top = 136.0;
+        let row_top = viewport_top
+            + super::super::SIDEBAR_LIST_PAD_TOP
+            + super::SIDEBAR_DISCLOSURE_HEADER_HEIGHT
+            + super::SIDEBAR_DISCLOSURE_BODY_INSET;
         assert_eq!(
             super::pinned_session_pointer_y(row_top, viewport_top, 0.0),
             0.0
