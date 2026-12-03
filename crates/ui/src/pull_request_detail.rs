@@ -157,11 +157,15 @@ const TABS: [(Tab, &str); 4] = [
 
 /// The body's side padding.
 const PAD: f32 = 16.0;
+/// A push of more commits than this (and one) shows this many and folds the rest.
+const PUSH_FOLD: usize = 5;
 /// Room under the Code tab's stream and the comment dock.
 const NAV_CLEARANCE: f32 = 12.0;
 /// Below this page width (a side pane at its narrowest) the content column
 /// tightens its gutters.
 const NARROW_PAGE: f32 = 480.0;
+/// Narrower than this, the tabs leave no room for the diff's stats beside them.
+const STATS_BESIDE_TABS: f32 = 520.0;
 /// The content column's gutter on narrow pages.
 const NARROW_PAD_X: f32 = 16.0;
 
@@ -503,6 +507,8 @@ pub struct PullRequestDetailPage {
     timeline_for: Option<String>,
     timeline_events: Vec<Event>,
     timeline_dirty: bool,
+    /// Long pushes shown in full, by their first commit's sha.
+    expanded_pushes: std::collections::HashSet<String>,
     comment_input: Entity<crate::composer::ComposerInput>,
     comment_subscription: Option<Subscription>,
     /// A comment is being posted.
@@ -594,6 +600,7 @@ impl PullRequestDetailPage {
             timeline_for: None,
             timeline_events: Vec::new(),
             timeline_dirty: true,
+            expanded_pushes: Default::default(),
             comment_input: cx.new(|cx| {
                 crate::composer::ComposerInput::with_context(
                     "Write a comment… Type @ to mention someone",
@@ -730,7 +737,13 @@ impl PullRequestDetailPage {
                     .map(|item| (item.number, item.title.clone()))
             })
             .map_or_else(
-                || (None, "Pull request".to_owned()),
+                || {
+                    // Nothing loaded yet: the link itself ends in the number.
+                    let number = self.url.trim_end_matches('/').rsplit('/').next();
+                    let number = number
+                        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+                    (number.map(|n| format!("{sigil}{n}")), "Pull request".to_owned())
+                },
                 |(number, title)| (Some(format!("{sigil}{number}")), title),
             )
     }
@@ -1206,6 +1219,9 @@ impl PullRequestDetailPage {
             None => preview.map_or(ChangeRequestState::Open, |p| p.state),
         };
         let draft = detail.map_or(preview.is_some_and(|p| p.is_draft), |d| d.is_draft);
+        // Opened by its link, nothing is known until the host answers: no
+        // state pill then (it used to claim Open for a merged one).
+        let known = detail.is_some() || preview.is_some();
         let (glyph_path, color, label) = crate::pull_requests::state_glyph(state, draft, theme);
         let open = state == ChangeRequestState::Open;
         let conflicts = detail.is_some_and(|d| d.mergeable.eq_ignore_ascii_case("CONFLICTING"));
@@ -1308,56 +1324,35 @@ impl PullRequestDetailPage {
             })
             .children(updated.map(|u| div().flex_none().child(format!("· {u}"))));
         let branches = detail.map(|d| {
-            let stats = div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    icon(icons::LUCIDE_FILE_TEXT)
-                        .size(px(13.0))
-                        .text_color(theme.text_faint),
-                )
-                .child(div().text_color(theme.text_muted).child(format!(
-                    "{} file{}",
-                    crate::pull_requests::thousands(d.files.len() as u64),
-                    if d.files.len() == 1 { "" } else { "s" }
-                )))
-                .child(
-                    div()
-                        .font_family(mono.clone())
-                        .text_color(theme.success)
-                        .child(format!("+{}", crate::pull_requests::thousands(d.additions))),
-                )
-                .child(
-                    div()
-                        .font_family(mono.clone())
-                        .text_color(theme.danger)
-                        .child(format!("−{}", crate::pull_requests::thousands(d.deletions))),
-                );
             div()
+                .min_w_0()
+                .max_w_full()
                 .flex()
                 .items_center()
-                .gap(px(10.0))
+                .gap(px(4.0))
                 .text_size(px(12.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .font_family(mono.clone())
-                        .text_color(theme.text_faint)
-                        .child(branch_chip("pr-head-base", &d.base_ref_name, theme).flex_none())
-                        .when(!d.head_ref_name.is_empty(), |el| {
-                            el.child(div().flex_none().child("←")).child(
-                                branch_chip("pr-head-branch", &d.head_ref_name, theme).min_w_0(),
-                            )
-                        }),
-                )
-                .child(stats)
+                .font_family(mono.clone())
+                .text_color(theme.text_faint)
+                .child(branch_chip("pr-head-base", &d.base_ref_name, theme).flex_none())
+                .when(!d.head_ref_name.is_empty(), |el| {
+                    el.child(div().flex_none().child("←"))
+                        .child(branch_chip("pr-head-branch", &d.head_ref_name, theme).min_w_0())
+                })
         });
+        // A narrow pane: the branches take a line of their own and the stats
+        // sit at its end, since the tabs leave them no room.
+        let branches = match self.stats(theme, cx).filter(|_| self.stats_in_head()) {
+            Some(stats) => branches.map(|branches| {
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(branches.flex_1())
+                    .child(stats)
+            }),
+            None => branches,
+        };
         div()
             .id("pr-head")
             .debug_selector(|| "pr-head".into())
@@ -1389,8 +1384,31 @@ impl PullRequestDetailPage {
                     )
                     .child(menu_button),
             )
-            .child(byline)
-            .children(branches)
+            // Who and where on one row while the pane is wide enough; the
+            // branches wrap under the byline when it isn't.
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_x(px(12.0))
+                    .gap_y(px(6.0))
+                    .child(if known {
+                        byline.max_w_full().into_any_element()
+                    } else {
+                        crate::pull_request_skeleton::bar(
+                            px(200.0),
+                            12.0,
+                            0,
+                            cx.entity_id(),
+                            theme,
+                            cx,
+                        )
+                        .into_any_element()
+                    })
+                    .children(branches),
+            )
             .into_any_element()
     }
 
@@ -1638,10 +1656,64 @@ impl PullRequestDetailPage {
         card.into_any_element()
     }
 
-    /// The tabs as one segmented control, and how the checks went beside
-    /// them (a click shows them).
+    /// A pane too narrow for the stats beside the tabs keeps them in the
+    /// head, on the branches' line.
+    fn stats_in_head(&self) -> bool {
+        self.page_width.is_some_and(|width| width < STATS_BESIDE_TABS)
+    }
+
+    /// The diff's size: files, lines added and removed; a click shows the code.
+    fn stats(&self, theme: &Theme, cx: &Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        let d = self.detail.as_ref()?;
+        let mono = theme.font_mono.clone();
+        Some(
+            div()
+                .id("pr-stats")
+                .debug_selector(|| "pr-stats".into())
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .text_size(px(12.0))
+                .cursor_pointer()
+                .child(
+                    icon(icons::LUCIDE_FILE_TEXT)
+                        .size(px(13.0))
+                        .text_color(theme.text_faint),
+                )
+                .child(div().text_color(theme.text_muted).child(format!(
+                    "{} file{}",
+                    crate::pull_requests::thousands(d.files.len() as u64),
+                    if d.files.len() == 1 { "" } else { "s" }
+                )))
+                .child(
+                    div()
+                        .font_family(mono.clone())
+                        .text_color(theme.success)
+                        .child(format!("+{}", crate::pull_requests::thousands(d.additions))),
+                )
+                .child(
+                    div()
+                        .font_family(mono)
+                        .text_color(theme.danger)
+                        .child(format!("−{}", crate::pull_requests::thousands(d.deletions))),
+                )
+                .on_click(cx.listener(|page, _, _, cx| page.select_tab(Tab::Code, cx))),
+        )
+    }
+
+    /// The tabs as one segmented control (Checks wears how they went,
+    /// Timeline how much was said), and the diff's size beside them.
     fn render_tabs(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let (text, muted, on) = (theme.text, theme.text_muted, theme.surface_raised);
+        let faint = theme.text_faint;
+        let ci = self.detail.as_ref().and_then(|d| ci_line(d, theme));
+        // Comments and reviews that say something: what Timeline holds to read.
+        let said = self.detail.as_ref().map_or(0, |d| {
+            d.activity_comments()
+                .filter(|c| !c.body.trim().is_empty())
+                .count()
+        });
         let tray = div()
             .flex_none()
             .flex()
@@ -1661,9 +1733,18 @@ impl PullRequestDetailPage {
                     .px(px(10.0))
                     .flex()
                     .items_center()
+                    .gap(px(5.0))
                     .rounded(px(6.0))
                     .text_size(px(12.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
+                    // The Checks tab wears how they went, named by a tooltip.
+                    .when_some(
+                        ci.clone().filter(|_| tab == Tab::Checks),
+                        |el, (glyph, color, words)| {
+                            el.child(icon(glyph).size(px(13.0)).flex_none().text_color(color))
+                                .tooltip(widgets::text_tooltip(words))
+                        },
+                    )
                     .map(|el| {
                         if selected {
                             el.bg(on)
@@ -1676,36 +1757,24 @@ impl PullRequestDetailPage {
                         }
                     })
                     .child(label)
+                    .when(tab == Tab::Timeline && said > 0, |el| {
+                        el.child(div().text_color(faint).child(said.to_string()))
+                    })
                     .on_click(cx.listener(move |page, _, _, cx| page.select_tab(tab, cx)))
             }));
-        let ci = self.detail.as_ref().and_then(|d| ci_line(d, theme));
+        let stats = self.stats(theme, cx).filter(|_| !self.stats_in_head());
         div()
             .flex_none()
             .px(px(PAD))
             .py(px(8.0))
             .flex()
             .items_center()
+            .justify_between()
             .gap(px(8.0))
             .border_b_1()
             .border_color(theme.border)
             .child(tray)
-            .child(div().flex_1())
-            .children(ci.map(|(glyph, color, words)| {
-                div()
-                    .id("pr-ci")
-                    .debug_selector(|| "pr-ci".into())
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .text_size(px(12.0))
-                    .text_color(muted)
-                    .cursor_pointer()
-                    .hover(move |s| s.text_color(text))
-                    .child(icon(glyph).size(px(14.0)).flex_none().text_color(color))
-                    .child(div().min_w_0().truncate().child(words))
-                    .on_click(cx.listener(|page, _, _, cx| page.select_tab(Tab::Checks, cx)))
-            }))
+            .children(stats)
             .into_any_element()
     }
 
@@ -1823,8 +1892,10 @@ impl PullRequestDetailPage {
         ];
         let has_facts = facts.iter().any(Option::is_some);
         // The checkout command as a copyable code chip of its own, atop the
-        // Overview (the head stays short so Code keeps its height).
-        let checkout = Some(handoff::checkout_command(detail, &self.url)).map(|command| {
+        // Overview (the head stays short so Code keeps its height). Only
+        // while it is open: a merged or closed one keeps it in the menu.
+        let checkout = detail.state.eq_ignore_ascii_case("OPEN").then(|| {
+            let command = handoff::checkout_command(detail, &self.url);
             let (shown, text, mono) = (command.clone(), theme.text, theme.font_mono.clone());
             let (wash, hover) = (crate::theme::wash(0.05), crate::theme::wash(0.1));
             div()
@@ -2080,14 +2151,21 @@ impl PullRequestDetailPage {
                     .child(event.ago.clone()),
             );
         let commits = match &event.what {
-            Happened::Commits(c) => Some(
+            Happened::Commits(c) => {
+                // A long push shows its first commits and folds the rest, so
+                // thirty commits don't push the conversation off the page.
+                let key = c.first().map(|(sha, _)| sha.clone()).unwrap_or_default();
+                let folded = c.len() > PUSH_FOLD + 1 && !self.expanded_pushes.contains(&key);
+                let shown = if folded { PUSH_FOLD } else { c.len() };
+                let (muted, text) = (theme.text_muted, theme.text);
+                Some(
                 div()
                     .pl(px(28.0))
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
                     .text_size(px(12.0))
-                    .children(c.iter().map(|(sha, headline)| {
+                    .children(c.iter().take(shown).map(|(sha, headline)| {
                         div()
                             .flex()
                             .items_center()
@@ -2106,8 +2184,27 @@ impl PullRequestDetailPage {
                                     .text_color(theme.text)
                                     .child(headline.clone()),
                             )
-                    })),
-            ),
+                    }))
+                    .when(folded, |el| {
+                        el.child(
+                            div().flex().child(
+                                div()
+                                    .id("pr-push-more")
+                                    .debug_selector(|| "pr-push-more".into())
+                                    .cursor_pointer()
+                                    .text_color(muted)
+                                    .hover(move |s| s.text_color(text))
+                                    .child(format!("Show {} more commits", c.len() - shown))
+                                    .on_click(cx.listener(move |page, _, _, cx| {
+                                        page.expanded_pushes.insert(key.clone());
+                                        page.timeline_list.remeasure_items(n..n + 1);
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                    }),
+                )
+            }
             _ => None,
         };
         let thread = match &event.what {
@@ -2981,9 +3078,7 @@ impl Render for PullRequestDetailPage {
                     },
                 });
         } else if self.loading {
-            body = body.child(div().py(px(48.0)).flex().justify_center().child(
-                crate::loaders::grid_spinner("pr-detail-loading", 18.0, theme.text_muted),
-            ));
+            body = body.child(crate::pull_request_skeleton::text(cx.entity_id(), &theme, cx));
         }
         let content = if code {
             // The diff scrolls itself, under its toolbar.
@@ -4506,7 +4601,7 @@ mod tests {
             cx.simulate_click(at, gpui::Modifiers::default());
             cx.run_until_parked();
         };
-        click(cx, "pr-tab-Overview");
+        click(cx, "pr-tab-Timeline");
         page.read_with(cx, |page, _| assert_eq!(page.tab, Tab::Timeline));
         click(cx, "pr-tab-Checks");
         assert!(cx.debug_bounds("pr-check-0").is_some());
@@ -4516,6 +4611,32 @@ mod tests {
         assert_eq!(params["action"], "approve");
         assert_eq!(params["url"], "https://github.com/a/b/pull/1");
         assert_eq!(params["targetDeviceId"], "remote-device");
+    }
+
+    #[gpui::test]
+    fn pull_request_timeline_folds_a_long_push_until_asked(cx: &mut gpui::TestAppContext) {
+        fixture::init(cx);
+        let (host, cx) = cx.add_window_view(|window, cx| DetailHost::new(window, cx, true));
+        let page = host.read_with(cx, |host, _| host.page.clone());
+        page.update(cx, |page, cx| {
+            page.detail.as_mut().unwrap().commits = (0..8)
+                .map(|i| commutator_proto::ChangeRequestCommit {
+                    oid: format!("{i:07}"),
+                    message_headline: format!("commit {i}"),
+                    committed_date: "2026-01-01T00:00:00Z".into(),
+                    ..Default::default()
+                })
+                .collect();
+            page.timeline_dirty = true;
+            page.select_tab(Tab::Timeline, cx);
+        });
+        cx.simulate_resize(gpui::size(px(520.0), px(800.0)));
+        cx.run_until_parked();
+        let more = cx.debug_bounds("pr-push-more").expect("a push of 8 folds");
+        cx.simulate_click(more.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("pr-push-more").is_none());
+        page.read_with(cx, |page, _| assert!(page.expanded_pushes.contains("0000000")));
     }
 
     #[gpui::test]

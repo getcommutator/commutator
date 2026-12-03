@@ -140,6 +140,19 @@ pub(crate) fn diff(split: bool, view: EntityId, theme: &Theme, cx: &mut App) -> 
         .into_any_element()
 }
 
+/// Lines of prose: a description or a comment still on its way.
+pub(crate) fn text(view: EntityId, theme: &Theme, cx: &mut App) -> AnyElement {
+    div()
+        .id("pr-detail-loading")
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .children((0..8).map(|index| {
+            bar(relative(WIDTHS[index % WIDTHS.len()]), 10.0, index, view, theme, cx)
+        }))
+        .into_any_element()
+}
+
 /// Rows of the changed-file tree.
 pub(crate) fn tree(view: EntityId, theme: &Theme, cx: &mut App) -> AnyElement {
     div()
