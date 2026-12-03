@@ -56,6 +56,13 @@ pub enum LanguageId {
     Dockerfile,
     Nix,
     Make,
+    Vue,
+    Svelte,
+    Scss,
+    Zig,
+    GraphQl,
+    Dart,
+    ObjC,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -380,10 +387,11 @@ fn injected_languages(parent: LanguageId) -> Vec<LanguageId> {
     use LanguageId::*;
     match parent {
         Html => vec![JavaScript, Css, Json],
+        Vue | Svelte => vec![JavaScript, Jsx, TypeScript, Tsx, Css, Scss],
         Markdown => vec![
             Rust, JavaScript, Jsx, TypeScript, Tsx, Python, Go, Json, Jsonc, Bash, Toml, Html, Css,
             Yaml, C, Cpp, CSharp, Java, Kotlin, Swift, Ruby, Php, Sql, Lua, Luau, Dockerfile, Nix,
-            Make,
+            Make, Vue, Svelte, Scss, Zig, GraphQl, Dart, ObjC,
         ],
         Dockerfile => vec![Bash, Json, Yaml, Toml],
         _ => Vec::new(),
@@ -392,7 +400,7 @@ fn injected_languages(parent: LanguageId) -> Vec<LanguageId> {
 
 /// Compiled queries contain no document/theme state and are immutable after
 /// capture configuration. Keep one per used grammar instead of recompiling
-/// for every fence or eagerly compiling all 28 Markdown injection targets.
+/// for every fence or eagerly compiling every Markdown injection target.
 /// Each grammar has its own cell: concurrent requests compile it only once,
 /// while unrelated languages never wait on a global compilation lock.
 fn cached_configuration(
@@ -416,7 +424,7 @@ fn cached_configuration(
     registry!(
         Rust, JavaScript, Jsx, TypeScript, Tsx, Python, Go, Json, Jsonc, Bash, Toml, Markdown,
         Html, Css, Yaml, C, Cpp, CSharp, Java, Kotlin, Swift, Ruby, Php, Sql, Lua, Luau,
-        Dockerfile, Nix, Make,
+        Dockerfile, Nix, Make, Vue, Svelte, Scss, Zig, GraphQl, Dart, ObjC,
     )
 }
 
@@ -767,6 +775,65 @@ fn configuration(language: LanguageId) -> Result<HighlightConfiguration, Highlig
             tree_sitter_containerfile::INJECTIONS_QUERY,
             "",
         ),
+        Vue => make_configuration(
+            tree_sitter_vue3::LANGUAGE.into(),
+            "vue",
+            include_str!("../queries/vue/highlights.scm"),
+            include_str!("../queries/vue/injections.scm"),
+            "",
+        ),
+        // Svelte's query starts with `; inherits: html`, an editor directive: put HTML's in front by hand.
+        Svelte => make_configuration(
+            tree_sitter_svelte_ng::LANGUAGE.into(),
+            "svelte",
+            &format!(
+                "{}\n{}",
+                tree_sitter_html::HIGHLIGHTS_QUERY,
+                tree_sitter_svelte_ng::HIGHLIGHTS_QUERY
+            ),
+            include_str!("../queries/svelte/injections.scm"),
+            "",
+        ),
+        Scss => make_configuration(
+            tree_sitter_scss::language(),
+            "scss",
+            tree_sitter_scss::HIGHLIGHTS_QUERY,
+            "",
+            "",
+        ),
+        Zig => make_configuration(
+            tree_sitter_zig::LANGUAGE.into(),
+            "zig",
+            tree_sitter_zig::HIGHLIGHTS_QUERY,
+            "",
+            "",
+        ),
+        GraphQl => make_configuration(
+            tree_sitter_graphql::LANGUAGE.into(),
+            "graphql",
+            include_str!("../queries/graphql/highlights.scm"),
+            "",
+            "",
+        ),
+        Dart => make_configuration(
+            tree_sitter_dart::LANGUAGE.into(),
+            "dart",
+            tree_sitter_dart::HIGHLIGHTS_QUERY,
+            "",
+            tree_sitter_dart::LOCALS_QUERY,
+        ),
+        // tree-sitter-objc's highlights inherit C's (`; inherits: c`): C's first, so Objective-C's, later, win where both match.
+        ObjC => make_configuration(
+            tree_sitter_objc::LANGUAGE.into(),
+            "objc",
+            &format!(
+                "{}\n{}",
+                tree_sitter_c::HIGHLIGHT_QUERY,
+                include_str!("../queries/objc/highlights.scm")
+            ),
+            "",
+            "",
+        ),
     }
 }
 
@@ -873,7 +940,7 @@ pub fn language_for_alias(alias: &str) -> Option<LanguageId> {
         "html" | "htm" => LanguageId::Html,
         "css" => LanguageId::Css,
         "yaml" | "yml" => LanguageId::Yaml,
-        "c" => LanguageId::C,
+        "c" | "h" => LanguageId::C,
         "cpp" | "c++" | "cc" | "cxx" | "hpp" => LanguageId::Cpp,
         "csharp" | "c#" | "cs" => LanguageId::CSharp,
         "java" => LanguageId::Java,
@@ -887,6 +954,14 @@ pub fn language_for_alias(alias: &str) -> Option<LanguageId> {
         "dockerfile" | "docker" => LanguageId::Dockerfile,
         "nix" => LanguageId::Nix,
         "make" | "makefile" => LanguageId::Make,
+        "vue" => LanguageId::Vue,
+        "svelte" => LanguageId::Svelte,
+        "scss" => LanguageId::Scss,
+        "zig" | "zon" => LanguageId::Zig,
+        "graphql" | "gql" | "graphqls" => LanguageId::GraphQl,
+        "dart" => LanguageId::Dart,
+        // .mm is Objective-C++: the C++ in it is read as C
+        "objc" | "objective-c" | "objectivec" | "m" | "mm" => LanguageId::ObjC,
         _ => return None,
     })
 }
@@ -1328,6 +1403,41 @@ print(typeof(label), self)"#;
             (LanguageId::Nix, "flake.nix", "{ pkgs }: pkgs.hello"),
             (LanguageId::Make, "Makefile", "all:\n\techo hello"),
             (
+                LanguageId::Vue,
+                "App.vue",
+                "<template><p :id=\"x\">{{ msg }}</p></template>\n<script lang=\"ts\">const msg: string = 'hi'</script>",
+            ),
+            (
+                LanguageId::Svelte,
+                "App.svelte",
+                "<script>let n = 1;</script>\n<button on:click={() => n++}>{n}</button>",
+            ),
+            (
+                LanguageId::Scss,
+                "app.scss",
+                "$c: red;\n.a { .b { color: $c; } }",
+            ),
+            (
+                LanguageId::Zig,
+                "main.zig",
+                "const x: u32 = 1;\npub fn main() void {}",
+            ),
+            (
+                LanguageId::GraphQl,
+                "schema.graphql",
+                "type Query { user(id: ID!): User }",
+            ),
+            (
+                LanguageId::Dart,
+                "main.dart",
+                "void main() { final x = 1; }",
+            ),
+            (
+                LanguageId::ObjC,
+                "App.m",
+                "@implementation App\n- (void)run:(int)n { [self stop]; }\n@end",
+            ),
+            (
                 LanguageId::Dockerfile,
                 "Dockerfile",
                 "FROM alpine\nRUN echo hello",
@@ -1361,6 +1471,7 @@ print(typeof(label), self)"#;
             LanguageId::Tsx,
             LanguageId::Kotlin,
             LanguageId::Dockerfile,
+            LanguageId::ObjC,
         ] {
             let configuration = configuration(language)
                 .unwrap_or_else(|error| panic!("{language:?} query failed to load: {error}"));
@@ -1393,6 +1504,43 @@ print(typeof(label), self)"#;
         assert!(kinds.contains(&HighlightKind::Attribute));
         assert!(kinds.contains(&HighlightKind::Keyword));
         assert!(kinds.contains(&HighlightKind::Number));
+    }
+
+    #[test]
+    fn vue_and_svelte_inject_their_scripts_by_lang() {
+        let kinds = |path, source| {
+            highlight(HighlightRequest {
+                source,
+                path: Some(path),
+                fence_tag: None,
+            })
+            .unwrap()
+            .lines
+            .into_iter()
+            .flatten()
+            .map(|span| span.kind)
+            .collect::<Vec<_>>()
+        };
+        let vue = kinds(
+            "App.vue",
+            "<script lang=\"ts\">\nconst n: number = 42;\n</script>\n",
+        );
+        assert!(
+            vue.contains(&HighlightKind::Keyword) && vue.contains(&HighlightKind::Number),
+            "{vue:?}"
+        );
+        assert!(
+            vue.contains(&HighlightKind::Type) || vue.contains(&HighlightKind::TypeBuiltin),
+            "{vue:?}"
+        );
+        let svelte = kinds(
+            "App.svelte",
+            "<script>\nlet n = 42;\n</script>\n<p>{n + 1}</p>\n",
+        );
+        assert!(
+            svelte.contains(&HighlightKind::Keyword) && svelte.contains(&HighlightKind::Number),
+            "{svelte:?}"
+        );
     }
 
     #[test]

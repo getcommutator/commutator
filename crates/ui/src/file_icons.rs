@@ -329,6 +329,13 @@ fn language_asset(language: Option<LanguageId>) -> Option<&'static str> {
         LanguageId::Dockerfile => "dockerfile",
         LanguageId::Nix => "nix",
         LanguageId::Make => "makefile",
+        LanguageId::Vue => "vue",
+        LanguageId::Svelte => "svelte",
+        LanguageId::Scss => "scss",
+        LanguageId::Zig => "zig",
+        LanguageId::GraphQl => "graphql",
+        LanguageId::Dart => "dart",
+        LanguageId::ObjC => "objective-c",
     };
     MANIFEST
         .language_ids

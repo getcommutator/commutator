@@ -2713,6 +2713,13 @@ impl HighlightStore {
                             Lang::Dockerfile => "dockerfile",
                             Lang::Nix => "nix",
                             Lang::Make => "make",
+                            Lang::Vue => "vue",
+                            Lang::Svelte => "svelte",
+                            Lang::Scss => "scss",
+                            Lang::Zig => "zig",
+                            Lang::GraphQl => "graphql",
+                            Lang::Dart => "dart",
+                            Lang::ObjC => "objc",
                         }),
                     })
                     .ok()

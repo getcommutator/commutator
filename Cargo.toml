@@ -21,6 +21,7 @@ members = [
     "crates/rpc",
     "crates/sync",
     "crates/syntax",
+    "crates/tree-sitter-vue3",
     "crates/term",
     "crates/term-link",
     "crates/theme",

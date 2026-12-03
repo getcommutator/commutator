@@ -12,6 +12,8 @@ Zeron bundles the following syntax-highlighting components. Unless noted otherwi
 | Tree-sitter Python, Go, JSON, Bash, HTML, CSS, C, C++, C#, Java, Ruby and PHP grammars and queries | pinned in `Cargo.lock` | MIT | https://github.com/tree-sitter |
 | Tree-sitter TOML, Markdown, YAML, Swift, SQL, Lua, Nix, Make and Containerfile grammars and queries | pinned in `Cargo.lock` | MIT-compatible; see each crate | Crate repositories recorded in `Cargo.lock` |
 | Tree-sitter Kotlin grammar | 1.1.0 | MIT | https://github.com/tree-sitter-grammars/tree-sitter-kotlin |
+| Tree-sitter Svelte, SCSS, Zig, GraphQL, Dart and Objective-C grammars and queries | pinned in `Cargo.lock` | MIT | Crate repositories recorded in `Cargo.lock` |
+| Tree-sitter Vue 3 grammar, vendored in `crates/tree-sitter-vue3` | 0.1.0 | MIT | https://github.com/xiaoxin-sky/tree-sitter-vue3 via https://github.com/ushironoko/octorus |
 
 Zeron also uses the following editor foundations from the pinned `zeronsh/gpui-component` fork. The fork aligns these crates with the same GPUI revision used by Comet.
 
