@@ -1520,6 +1520,112 @@ pub struct ChangeRequestDetail {
     pub closed_at: String,
     /// Set while the request merges once its checks pass.
     pub auto_merge_request: Option<ChangeRequestAutoMerge>,
+    /// What the host itself links in the title and description: a Jira key
+    /// its integration knows, an autolink, `#12`. Absent from older engines.
+    pub references: Vec<ChangeRequestReference>,
+}
+
+/// One reference the host links, as its text reads and where it goes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChangeRequestReference {
+    pub text: String,
+    pub url: String,
+}
+
+/// The references linked in `html` the host rendered (a title's or a
+/// description's): an anchor whose whole text reads as an issue key
+/// (`ABC-123`) or a host reference (`#12`, `!34`, `group/project#5`) to an
+/// https page. `origin` (`https://host`) resolves a host-relative link. The
+/// first link of a text wins.
+pub fn change_request_references(html: &str, origin: &str) -> Vec<ChangeRequestReference> {
+    // ponytail: a scan, not an HTML parser; both hosts write plain `<a href="…">KEY-1</a>`.
+    let decode = |s: &str| {
+        s.replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+    };
+    let mut out: Vec<ChangeRequestReference> = Vec::new();
+    let mut rest = html;
+    while let Some(at) = rest.find("<a ") {
+        rest = &rest[at + 3..];
+        let Some(tag_end) = rest.find('>') else { break };
+        let (tag, after) = (&rest[..tag_end], &rest[tag_end + 1..]);
+        let Some(close) = after.find("</a>") else { break };
+        let text = decode(after[..close].trim());
+        rest = &after[close..];
+        let Some(href) = tag
+            .split_once("href=\"")
+            .and_then(|(_, v)| v.split_once('"'))
+            .map(|(v, _)| decode(v))
+        else {
+            continue;
+        };
+        let url = if href.starts_with('/') && !href.starts_with("//") {
+            format!("{origin}{href}")
+        } else {
+            href
+        };
+        if !reference_like(&text)
+            || !url.starts_with("https://")
+            || url.chars().any(char::is_whitespace)
+            || out.iter().any(|r| r.text == text)
+        {
+            continue;
+        }
+        out.push(ChangeRequestReference { text, url });
+    }
+    out
+}
+
+/// `ABC-123`, or `#12` / `!34` with an optional `owner/repo` before it.
+fn reference_like(text: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if let Some(at) = text.rfind(['#', '!']) {
+        let (scope, number) = (&text[..at], &text[at + 1..]);
+        return digits(number)
+            && scope
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b));
+    }
+    text.split_once('-').is_some_and(|(key, number)| {
+        key.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && digits(number)
+    })
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+
+    #[test]
+    fn references_keep_issue_keys_and_host_refs_only() {
+        let html = concat!(
+            r#"<p>Fix <a href="https://acme.atlassian.net/browse/PAY-42" class="gfm">PAY-42</a> "#,
+            r#"and <a href="/group/app/-/issues/7" data-reference-type="issue">#7</a>, "#,
+            r#"see <a href="https://example.com/docs">the docs</a>, "#,
+            r#"<a href="https://gitlab.com/bob">@bob</a>, "#,
+            r#"<a href="http://insecure/browse/X-1">X-1</a>, "#,
+            r#"<a href="https://acme.atlassian.net/browse/PAY-42?a=1&amp;b=2">PAY-42</a>, "#,
+            r#"<a href="https://github.com/o/r/issues/3">o/r#3</a></p>"#,
+        );
+        let refs = change_request_references(html, "https://gitlab.com");
+        let pairs: Vec<_> = refs.iter().map(|r| (r.text.as_str(), r.url.as_str())).collect();
+        assert_eq!(
+            pairs,
+            [
+                ("PAY-42", "https://acme.atlassian.net/browse/PAY-42"),
+                ("#7", "https://gitlab.com/group/app/-/issues/7"),
+                ("o/r#3", "https://github.com/o/r/issues/3"),
+            ]
+        );
+        assert!(!reference_like("v1.2-3a"));
+        assert!(!reference_like("1-2"));
+        assert!(reference_like("A_B2-7"));
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

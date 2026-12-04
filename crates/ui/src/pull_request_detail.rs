@@ -987,9 +987,9 @@ impl PullRequestDetailPage {
             // Large descriptions and review threads must not stall the UI thread.
             let result = cx.background_executor().spawn(async move {
                 result.map(|detail| DetailSnapshot {
-                    body: super::pull_request_media::parse_description(&detail.body),
+                    body: super::pull_request_media::parse_linked(&detail.body, &detail.references),
                     activity: detail.activity_comments()
-                        .map(|comment| super::pull_request_media::parse_description(&comment.body)).collect(),
+                        .map(|comment| super::pull_request_media::parse_linked(&comment.body, &detail.references)).collect(),
                     detail, fetched: Instant::now(), diff: None, diff_refresh_owed: false,
                 })
             }).await;
@@ -1383,7 +1383,11 @@ impl PullRequestDetailPage {
                             .line_height(px(22.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.text)
-                            .child(if title.is_empty() { number } else { title }),
+                            .child(linked_title(
+                                if title.is_empty() { number } else { title },
+                                detail.map_or(&[][..], |d| &d.references),
+                                theme,
+                            )),
                     )
                     .child(menu_button),
             )
@@ -2580,6 +2584,36 @@ impl PullRequestDetailPage {
                 .into_any_element(),
         )
     }
+}
+
+/// The title, what the host links in it (a Jira key, `#12`) a link here
+/// too: underlined in the text's own color, as the description's links are.
+fn linked_title(
+    title: String,
+    refs: &[commutator_proto::ChangeRequestReference],
+    theme: &Theme,
+) -> AnyElement {
+    let spans = super::pull_request_media::reference_spans(&title, refs);
+    if spans.is_empty() {
+        return title.into_any_element();
+    }
+    let underline = gpui::HighlightStyle {
+        underline: Some(gpui::UnderlineStyle {
+            thickness: px(1.0),
+            color: Some(theme.text.opacity(0.5)),
+            wavy: false,
+        }),
+        ..Default::default()
+    };
+    let ranges: Vec<_> = spans.iter().map(|(range, _)| range.clone()).collect();
+    let urls: Vec<String> = spans.iter().map(|(_, url)| (*url).to_owned()).collect();
+    gpui::InteractiveText::new(
+        "pr-detail-title-text",
+        gpui::StyledText::new(title)
+            .with_highlights(ranges.iter().map(|range| (range.clone(), underline))),
+    )
+    .on_click(ranges, move |ix, _, cx| cx.open_url(&urls[ix]))
+    .into_any_element()
 }
 
 /// A footer button: icon and label in `ink`, dimmed with `off` (its reason,

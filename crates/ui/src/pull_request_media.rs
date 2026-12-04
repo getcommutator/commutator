@@ -101,6 +101,100 @@ pub(super) fn parse_description(source: &str) -> BlockTree {
     markdown::parse_full(&description_markdown(source))
 }
 
+/// A description or comment, with what the host links (a Jira key, `#12`)
+/// linked here too.
+pub(super) fn parse_linked(
+    source: &str,
+    refs: &[commutator_proto::ChangeRequestReference],
+) -> BlockTree {
+    link_references(parse_description(source), refs)
+}
+
+/// Where each of `refs` stands in `text` as a whole token, with its link;
+/// the longer reference wins where two overlap (`o/r#3` over `#3`).
+pub(super) fn reference_spans<'a>(
+    text: &str,
+    refs: &'a [commutator_proto::ChangeRequestReference],
+) -> Vec<(std::ops::Range<usize>, &'a str)> {
+    let glued = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '/');
+    let mut by_length: Vec<_> = refs.iter().filter(|r| !r.text.is_empty()).collect();
+    by_length.sort_by_key(|r| std::cmp::Reverse(r.text.len()));
+    let mut spans: Vec<(std::ops::Range<usize>, &'a str)> = Vec::new();
+    for r in by_length {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(r.text.as_str()) {
+            let (start, end) = (from + at, from + at + r.text.len());
+            from = end;
+            let whole = !glued(text[..start].chars().next_back())
+                && !glued(text[end..].chars().next());
+            if whole && !spans.iter().any(|(s, _)| s.start < end && start < s.end) {
+                spans.push((start..end, r.url.as_str()));
+            }
+        }
+    }
+    spans.sort_by_key(|(range, _)| range.start);
+    spans
+}
+
+fn link_references(tree: BlockTree, refs: &[commutator_proto::ChangeRequestReference]) -> BlockTree {
+    use commutator_markdown::{Block, InlineRun, TopBlock};
+    if refs.is_empty() {
+        return tree;
+    }
+    fn runs(list: &[InlineRun], refs: &[commutator_proto::ChangeRequestReference]) -> Vec<InlineRun> {
+        let mut out = Vec::with_capacity(list.len());
+        for run in list {
+            let style = &run.style;
+            if style.code || style.math || style.link.is_some() || style.image.is_some() {
+                out.push(run.clone());
+                continue;
+            }
+            let mut end = 0;
+            for (range, url) in reference_spans(&run.text, refs) {
+                if range.start > end {
+                    out.push(InlineRun { text: run.text[end..range.start].into(), style: style.clone() });
+                }
+                let mut linked = style.clone();
+                linked.link = Some(url.to_owned());
+                out.push(InlineRun { text: run.text[range.clone()].into(), style: linked });
+                end = range.end;
+            }
+            if end == 0 {
+                out.push(run.clone());
+            } else if end < run.text.len() {
+                out.push(InlineRun { text: run.text[end..].into(), style: style.clone() });
+            }
+        }
+        out
+    }
+    fn block(b: &Block, refs: &[commutator_proto::ChangeRequestReference]) -> Block {
+        match b {
+            Block::Paragraph { runs: r } => Block::Paragraph { runs: runs(r, refs) },
+            Block::Heading { level, runs: r } => Block::Heading { level: *level, runs: runs(r, refs) },
+            Block::BlockQuote { children } => Block::BlockQuote {
+                children: children.iter().map(|c| block(c, refs)).collect(),
+            },
+            Block::List { ordered_start, items } => Block::List {
+                ordered_start: *ordered_start,
+                items: items.iter().map(|i| i.iter().map(|c| block(c, refs)).collect()).collect(),
+            },
+            Block::Table { header, rows, align } => Block::Table {
+                header: header.iter().map(|c| runs(c, refs)).collect(),
+                rows: rows.iter().map(|r| r.iter().map(|c| runs(c, refs)).collect()).collect(),
+                align: align.clone(),
+            },
+            other => other.clone(),
+        }
+    }
+    BlockTree {
+        blocks: tree
+            .blocks
+            .iter()
+            .map(|top| std::sync::Arc::new(TopBlock { range: top.range.clone(), block: block(&top.block, refs) }))
+            .collect(),
+    }
+}
+
 fn image_url(source: &str, pr_url: &str) -> Option<url::Url> {
     let mut url = if source.starts_with('/') {
         url::Url::parse(pr_url).ok()?.join(source).ok()?
@@ -566,6 +660,38 @@ pub(super) fn avatar(login: &str, id: SharedString, size: f32, theme: &Theme) ->
 mod tests {
     use super::*;
     use crate::pull_request_test_support as fixture;
+
+    #[test]
+    fn pull_request_references_link_whole_tokens_outside_code_and_links() {
+        let refs = [
+            commutator_proto::ChangeRequestReference {
+                text: "PAY-4".into(),
+                url: "https://jira.example/browse/PAY-4".into(),
+            },
+            commutator_proto::ChangeRequestReference {
+                text: "#3".into(),
+                url: "https://github.com/o/r/issues/3".into(),
+            },
+        ];
+        let spans = reference_spans("PAY-4 and PAY-42, XPAY-4, a/b#3 or #3.", &refs);
+        let found: Vec<_> = spans.iter().map(|(r, _)| r.clone()).collect();
+        assert_eq!(found, [0..5, 35..37]);
+        let tree = parse_linked("Fixes PAY-4, `PAY-4` and [PAY-4](https://x.example).", &refs);
+        let Some(markdown::parser::Block::Paragraph { runs }) = tree.blocks.first().map(|b| &b.block) else {
+            panic!("{:?}", tree.blocks)
+        };
+        let links: Vec<_> = runs
+            .iter()
+            .filter_map(|r| r.style.link.as_deref().map(|l| (r.text.as_str(), l)))
+            .collect();
+        assert_eq!(
+            links,
+            [
+                ("PAY-4", "https://jira.example/browse/PAY-4"),
+                ("PAY-4", "https://x.example"),
+            ]
+        );
+    }
 
     #[test]
     fn pull_request_html_images_handle_multiline_attributes_and_entities() {

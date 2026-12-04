@@ -40,7 +40,7 @@ const GITHUB_RESULT_LIMIT: &str = "20";
 const GITHUB_JSON_FIELDS: &str = "number,title,url,state,baseRefName,headRefName,updatedAt,isCrossRepository,headRepositoryOwner";
 const GITHUB_SEARCH_QUERY: &str = "query($search: String!, $owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { nameWithOwner } search(query: $search, type: ISSUE, first: 50, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { author { login avatarUrl } headRefName labels(first: 20) { nodes { name color } } headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } number title url state isDraft mergeable reviewDecision createdAt updatedAt additions deletions changedFiles repository { nameWithOwner } } } } }";
 
-const GITHUB_PR_METADATA_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
+const GITHUB_PR_METADATA_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $name) { pullRequest(number: $number) { titleHTML bodyHTML headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
 
 fn remove_nulls(value: &mut serde_json::Value) {
     match value {
@@ -912,6 +912,16 @@ impl GitHubCli {
                 // Who "you" are, so every comment of yours reads as yours,
                 // reviews included, before you've commented here.
                 detail.viewer_login = metadata.viewer_login.clone();
+                // Whatever GitHub links (an autolink's Jira key, `#12`)
+                // reads as a link here too.
+                detail.references = commutator_proto::change_request_references(
+                    &format!(
+                        "{}{}",
+                        metadata.title_html.as_deref().unwrap_or_default(),
+                        metadata.body_html.as_deref().unwrap_or_default()
+                    ),
+                    "https://github.com",
+                );
                 let checks = metadata.checks();
                 let (head, ci, authored, requested) = metadata.into_fields();
                 if head == detail.head_ref_oid {
@@ -1951,6 +1961,11 @@ struct GhPrMetadata {
     /// The signed-in account, read beside the pull request (`viewer`).
     #[serde(skip)]
     viewer_login: Option<String>,
+    /// Title and body as GitHub renders them, autolinks applied.
+    #[serde(default, rename = "titleHTML")]
+    title_html: Option<String>,
+    #[serde(default, rename = "bodyHTML")]
+    body_html: Option<String>,
 }
 
 impl GhPrMetadata {

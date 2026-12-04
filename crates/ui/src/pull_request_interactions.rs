@@ -109,6 +109,7 @@ impl PullRequestDetailPage {
         let mut params = self.params(false);
         params["body"] = body.clone().into();
         let (cache, target, url) = (self.cache.clone(), self.target.clone(), self.url.clone());
+        let references = self.detail.as_ref().map(|d| d.references.clone()).unwrap_or_default();
         // Detached: leaving the pull request neither stops the post nor loses
         // its outcome.
         cx.spawn(async move |_, cx| {
@@ -134,8 +135,10 @@ impl PullRequestDetailPage {
                 .background_executor()
                 .spawn(async move {
                     result.map(|comment| {
-                        let parsed =
-                            super::super::pull_request_media::parse_description(&comment.body);
+                        let parsed = super::super::pull_request_media::parse_linked(
+                            &comment.body,
+                            &references,
+                        );
                         (comment, parsed)
                     })
                 })

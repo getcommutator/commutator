@@ -655,7 +655,7 @@ const MERGE_REQUEST: &str = "query($path: ID!, $iid: String!) {
   currentUser { username }
   project(fullPath: $path) {
     mergeRequest(iid: $iid) {
-      iid title description webUrl state draft createdAt updatedAt mergedAt
+      iid title description titleHtml descriptionHtml webUrl state draft createdAt updatedAt mergedAt
       sourceBranch targetBranch diffHeadSha approved conflicts detailedMergeStatus autoMergeEnabled
       diffRefs { baseSha headSha }
       author { username name avatarUrl }
@@ -692,6 +692,12 @@ struct FullMergeRequest {
     title: String,
     #[serde(default)]
     description: Option<String>,
+    /// Title and description as GitLab renders them, its Jira integration's
+    /// links included.
+    #[serde(default)]
+    title_html: Option<String>,
+    #[serde(default)]
+    description_html: Option<String>,
     web_url: String,
     state: String,
     #[serde(default)]
@@ -995,7 +1001,16 @@ fn detail(
         .collect();
     let stats = mr.diff_stats_summary;
     let conflicting = mr.conflicts || mr.detailed_merge_status.as_deref() == Some("CONFLICT");
+    let references = commutator_proto::change_request_references(
+        &format!(
+            "{}{}",
+            mr.title_html.as_deref().unwrap_or_default(),
+            mr.description_html.as_deref().unwrap_or_default()
+        ),
+        &format!("https://{}", project.host),
+    );
     Ok(ChangeRequestDetail {
+        references,
         title: mr.title,
         body: mr.description.unwrap_or_default(),
         url: mr.web_url,
