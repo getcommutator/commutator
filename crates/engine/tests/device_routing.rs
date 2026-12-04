@@ -856,6 +856,7 @@ async fn target_device_id_routes_over_the_relay() {
     assert_eq!(remote_image, local_image);
     assert_eq!(remote_image["mimeType"], "image/png");
     assert_eq!(remote_image["done"], true);
+    // Any local image reads, not only uploads (an agent's scratch PNG).
     assert!(
         client
             .call(
@@ -863,7 +864,7 @@ async fn target_device_id_routes_over_the_relay() {
                 serde_json::json!({"path": source, "offset": 0, "targetDeviceId": "device-b"})
             )
             .await
-            .is_err()
+            .is_ok()
     );
 
     // A reply's Markdown image reads on the chat's host, within its folder.

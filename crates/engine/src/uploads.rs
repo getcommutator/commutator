@@ -521,6 +521,10 @@ struct InspectedFile {
 /// symlinks can't escape.
 fn jail(path: &str, roots: &[&Path]) -> Option<PathBuf> {
     let requested = lexical_components(Path::new(path))?;
+    // autofs mounts (macOS `/net/<host>`, `/Network`): a lookup reaches the host.
+    if cfg!(unix) && requested.get(1).is_some_and(|top| top == "net" || top == "Network") {
+        return None;
+    }
     let lexically_allowed = roots.iter().any(|root| {
         let canonical = std::fs::canonicalize(root).ok();
         [Some(*root), canonical.as_deref()]
@@ -1080,6 +1084,27 @@ mod tests {
         let target = uploads.pending_target("../../../etc", "../../passwd");
         assert!(target.starts_with(dir.path()));
         assert!(!target.to_string_lossy().contains(".."));
+    }
+
+    /// The filesystem root (as READ_ATTACHMENT_CHUNK passes) serves any local
+    /// image, nothing else, and still no autofs network path.
+    #[cfg(unix)]
+    #[test]
+    fn filesystem_root_reads_any_local_image_but_nothing_else() {
+        let uploads_dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(uploads_dir.path());
+        let scratch = tempfile::tempdir_in("/tmp").unwrap();
+        let roots = [PathBuf::from("/")];
+        let image = scratch.path().join("splash.png");
+        let secret = scratch.path().join("notes.txt");
+        std::fs::write(&image, b"png").unwrap();
+        std::fs::write(&secret, b"secret").unwrap();
+        assert!(uploads.read_chunk(image.to_str().unwrap(), 0, &roots).is_ok());
+        assert!(uploads.read_chunk(secret.to_str().unwrap(), 0, &roots).is_err());
+        for path in ["/net/somehost/x.png", "/Network/Servers/x.png", "relative.png"] {
+            let error = uploads.read_chunk(path, 0, &roots).expect_err(path);
+            assert!(error.to_string().contains("outside the upload cache"), "{path}: {error}");
+        }
     }
 
     #[test]
