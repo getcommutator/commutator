@@ -2412,15 +2412,47 @@ async fn rpc_dispatch_for_m5_methods() {
             .join(".commutator-setup-env")
             .exists()
     );
+    // Its chats (in the root or a folder inside) are archived with it; one
+    // in the project's own folder, or a sibling sharing the name's prefix, isn't.
+    let sub = PathBuf::from(&worktree_path).join("src").to_string_lossy().into_owned();
+    let sibling = format!("{worktree_path}-other");
+    for (chat_id, cwd) in [
+        ("wt-root", worktree_path.clone()),
+        ("wt-sub", sub),
+        ("wt-sibling", sibling),
+        ("wt-project", repo_path.clone()),
+    ] {
+        client
+            .call(
+                methods::MUTATE,
+                serde_json::json!({
+                    "op": "createChat",
+                    "chatId": chat_id,
+                    "deviceId": core.device_id,
+                    "cwd": cwd,
+                }),
+            )
+            .await
+            .expect("createChat");
+    }
     let deleted = client
         .call(
             methods::DELETE_WORKTREE,
-            serde_json::json!({ "repoPath": repo_path, "worktreePath": worktree_path }),
+            serde_json::json!({ "repoPath": repo_path, "worktreePath": format!("{worktree_path}/") }),
         )
         .await
         .expect("DeleteWorktree");
     assert_eq!(deleted["ok"], true);
     assert!(!PathBuf::from(&worktree_path).exists());
+    for (chat_id, archived) in [
+        ("wt-root", true),
+        ("wt-sub", true),
+        ("wt-sibling", false),
+        ("wt-project", false),
+    ] {
+        let chat = core.workspace.chat(chat_id).unwrap().unwrap();
+        assert_eq!(chat.archived, archived, "{chat_id}");
+    }
 
     core.workspace
         .create_space(

@@ -1241,6 +1241,41 @@ impl EngineRpc {
         .map_err(refused)
     }
 
+    /// Before a worktree goes: every chat of this device that runs in it (or
+    /// in a folder inside it) is archived, and the ones still working are
+    /// stopped, whichever client asked. Phones called DeleteWorktree with
+    /// nothing else, and the desktop's own pass only matched the root path.
+    fn retire_worktree_chats(&self, worktree_path: &str) {
+        let Ok(root) = crate::repos::expand_home(worktree_path) else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root.trim_end_matches(['/', '\\']));
+        let local = self.doc_host.device_id();
+        let working: HashSet<String> = self.sessions.chats_with_work().into_iter().collect();
+        let chats = self.workspace.watch_chats().borrow().clone();
+        for chat in chats.iter().filter(|chat| {
+            chat.device_id == local
+                && chat
+                    .cwd
+                    .as_deref()
+                    .and_then(|cwd| crate::repos::expand_home(cwd).ok())
+                    .is_some_and(|cwd| std::path::Path::new(&cwd).starts_with(&root))
+        }) {
+            if working.contains(&chat.id)
+                && let Err(err) = self
+                    .doc_host
+                    .queue_command(&chat.id, SessionCommandPayload::Interrupt {})
+            {
+                tracing::warn!(chat = %chat.id, error = %err, "couldn't stop a chat of a deleted worktree");
+            }
+            if !chat.archived
+                && let Err(err) = self.workspace.set_chat_archived(&chat.id, true)
+            {
+                tracing::warn!(chat = %chat.id, error = %err, "couldn't archive a chat of a deleted worktree");
+            }
+        }
+    }
+
     /// Accept only a checkout already named by a local chat or contained in a
     /// local space. Remote clients must not turn this RPC into an arbitrary path probe.
     ///
@@ -5266,6 +5301,7 @@ impl RpcService for EngineRpc {
             }
             methods::DELETE_WORKTREE => {
                 let p: DeleteWorktreeParams = parse_params(params)?;
+                self.retire_worktree_chats(&p.worktree_path);
                 self.repos
                     .delete_worktree(
                         std::path::Path::new(&p.repo_path),
@@ -5704,14 +5740,16 @@ impl RpcService for EngineRpc {
             }
             methods::READ_ATTACHMENT_CHUNK => {
                 let p: ReadAttachmentChunkParams = parse_params(params)?;
-                // Path jail: the uploads dir plus every workspace-known chat cwd.
-                let roots: Vec<std::path::PathBuf> = self
-                    .workspace
-                    .read_chats()
-                    .unwrap_or_default()
+                // Any local image: an agent saves them anywhere (scratchpads in
+                // /tmp, ~/Downloads), and whoever can call this can also
+                // RUN_COMMAND here. The path's own anchor (`/`, `C:\`) is the
+                // root; `jail` still refuses network paths before touching the
+                // filesystem, and outside uploads reads stay image-only (`inspect`).
+                let roots: Vec<std::path::PathBuf> = std::path::Path::new(&p.path)
+                    .ancestors()
+                    .last()
+                    .map(std::path::Path::to_path_buf)
                     .into_iter()
-                    .filter_map(|chat| chat.cwd)
-                    .map(std::path::PathBuf::from)
                     .collect();
                 let uploads = self.uploads.clone();
                 let chunk = tokio::task::spawn_blocking(move || {
