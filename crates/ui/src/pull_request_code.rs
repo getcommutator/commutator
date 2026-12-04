@@ -96,6 +96,29 @@ pub(super) fn stream(
     (rows, ranges)
 }
 
+/// A Markdown or Mermaid file's whole text, when its patch holds all of it:
+/// an added file, one hunk from `-0,0`.
+// ponytail: added files only; a modified one would need the head blob fetched.
+fn full_source(diff: &ParsedDiff, file: usize) -> Option<String> {
+    let (path, start) = diff.files.get(file)?;
+    if !crate::files::markdown_preview::is_markdown(path) {
+        return None;
+    }
+    let end = diff.files.get(file + 1).map_or(diff.rows.len(), |(_, end)| *end);
+    let rows = &diff.rows[start + 1..end];
+    let mut hunks = rows.iter().filter(|row| row.role == RowRole::Hunk);
+    if !hunks.next()?.text.starts_with("@@ -0,0 ") || hunks.next().is_some() {
+        return None;
+    }
+    Some(
+        rows.iter()
+            .filter(|row| row.role == RowRole::Line && row.kind == crate::changes::LineKind::Add)
+            .map(|row| &*row.text)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
 /// Height of the divider above a file header; the first file has none.
 fn header_divider(file: usize) -> f32 {
     if file > 0 { 1.0 } else { 0.0 }
@@ -879,6 +902,14 @@ impl PullRequestDetailPage {
             )
             .child(counts(additions, deletions, 11.0, theme))
             .child(self.viewed_toggle(file, prefix, theme, cx))
+            .when(full_source(self.parsed_diff(), file).is_some(), |el| {
+                el.child(action("pr-preview", "Preview", theme).on_click(cx.listener(
+                    move |page, _, _, cx| {
+                        cx.stop_propagation();
+                        page.open_markdown_preview(file, cx);
+                    },
+                )))
+            })
             .child(
                 action("pr-copy-path", "Copy path", theme).on_click(move |_, _, cx| {
                     cx.stop_propagation();
@@ -886,6 +917,27 @@ impl PullRequestDetailPage {
                 }),
             )
             .into_any_element()
+    }
+
+    /// The Preview sheet over the page, for an added Markdown or Mermaid file.
+    fn open_markdown_preview(&mut self, file: usize, cx: &mut Context<Self>) {
+        let diff = self.parsed_diff();
+        let (Some(source), Some((path, _))) = (full_source(diff, file), diff.files.get(file))
+        else {
+            return;
+        };
+        let path = path.clone();
+        let view = cx.new(|cx| {
+            let mut view = crate::files::markdown_preview::MarkdownPreview::new(
+                path.clone(),
+                Rc::new(|_, _| {}),
+                cx,
+            );
+            view.set_source(source, false, cx);
+            view
+        });
+        self.markdown_preview = Some((path, view));
+        cx.notify();
     }
 
     /// The header's Viewed checkbox; Changed (in the warning tone) once the
@@ -1516,6 +1568,21 @@ mod tests {
         assert_eq!(parsed.pairs[1].len(), 2);
         assert_eq!(parsed.pairs[1][1].0, None);
         assert_eq!(text(parsed.pairs[1][1].1), Some("added"));
+    }
+
+    #[test]
+    fn only_an_added_markdown_file_has_a_full_source() {
+        let patch = "diff --git a/README.md b/README.md\nnew file mode 100644\n--- /dev/null\n+++ b/README.md\n@@ -0,0 +1,2 @@\n+# Title\n+body\n\
+                     diff --git a/docs/a.md b/docs/a.md\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n-old\n+new\n\
+                     diff --git a/new.rs b/new.rs\n--- /dev/null\n+++ b/new.rs\n@@ -0,0 +1 @@\n+fn main() {}\n";
+        let parsed = ParsedDiff::new(patch.to_owned());
+        let source = |name: &str| {
+            let file = parsed.files.iter().position(|(path, _)| path == name).unwrap();
+            full_source(&parsed, file)
+        };
+        assert_eq!(source("README.md").as_deref(), Some("# Title\nbody"));
+        assert_eq!(source("docs/a.md"), None);
+        assert_eq!(source("new.rs"), None);
     }
 
     #[test]

@@ -92,7 +92,7 @@ fn comment_block(lines: &[u32], line: u32) -> Option<usize> {
 }
 
 /// Markdown, or a Mermaid file previewed as one diagram (see [`is_mermaid`]).
-pub(super) fn is_markdown(path: &str) -> bool {
+pub(crate) fn is_markdown(path: &str) -> bool {
     is_mermaid(path)
         || path.rsplit_once('.').is_some_and(|(_, ext)| {
             matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown")
@@ -166,7 +166,7 @@ pub(super) fn relative_target(document: &str, target: &str) -> Option<(String, O
     Some((parts.join("/"), anchor.and_then(|a| decode(&a))))
 }
 
-pub(super) struct MarkdownPreview {
+pub(crate) struct MarkdownPreview {
     pub focus: FocusHandle,
     pub version: Option<(u64, u64, Option<String>)>,
     path: String,

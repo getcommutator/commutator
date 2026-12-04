@@ -522,6 +522,8 @@ pub struct PullRequestDetailPage {
     mention_choices: Vec<String>,
     mention_index: usize,
     image_preview: Option<crate::attachments::PreviewImage>,
+    /// A Markdown or Mermaid file of the patch, rendered over the page.
+    markdown_preview: Option<(String, Entity<crate::files::markdown_preview::MarkdownPreview>)>,
     image_focus: gpui::FocusHandle,
     /// Held by the reading area once clicked, so Cmd/Ctrl+C reaches it.
     content_focus: gpui::FocusHandle,
@@ -621,6 +623,7 @@ impl PullRequestDetailPage {
             mention_choices: Vec::new(),
             mention_index: 0,
             image_preview: None,
+            markdown_preview: None,
             image_focus: cx.focus_handle(),
             content_focus: cx.focus_handle(),
             image_task: None,
@@ -2937,6 +2940,8 @@ fn action(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Statefu
             | "pr-previous-file"
             | "pr-next-file"
             | "pr-split"
+            | "pr-preview"
+            | "pr-preview-close"
     );
     let glyph = match id {
         "pr-split" => Some(crate::icons::SPLIT_COLUMNS),
@@ -2950,6 +2955,8 @@ fn action(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Statefu
         "pr-detail-refresh" | "pr-retry" | "pr-retry-diff" => Some(crate::icons::REFRESH),
         "pr-external" => Some(crate::icons::ARROW_UP_RIGHT),
         "pr-files" => Some(crate::icons::FILE_TREE),
+        "pr-preview" => Some(crate::icons::EYE),
+        "pr-preview-close" => Some(crate::icons::CLOSE),
         _ => None,
     };
     widgets::ghost_action(theme)
@@ -3176,6 +3183,64 @@ impl Render for PullRequestDetailPage {
             .child(content)
             .children(composer)
             .children(footer);
+        if let Some((path, view)) = &self.markdown_preview {
+            let close = |page: &mut Self, cx: &mut Context<Self>| {
+                page.markdown_preview = None;
+                cx.notify();
+            };
+            root = root.child(
+                div()
+                    .id("pr-markdown-preview")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .p(px(24.0))
+                    .flex()
+                    .bg(crate::popover::scrim_alpha(0.5))
+                    .on_key_down(cx.listener(move |page, event: &gpui::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            close(page, cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .rounded(px(12.0))
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.surface_dialog)
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .h(px(40.0))
+                                    .px(px(Theme::SPACE_MD))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .border_b_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(theme.font_mono.clone())
+                                            .text_size(px(12.0))
+                                            .child(path.clone()),
+                                    )
+                                    .child(action("pr-preview-close", "Close", &theme).on_click(
+                                        cx.listener(move |page, _, _, cx| close(page, cx)),
+                                    )),
+                            )
+                            .child(div().flex_1().min_h_0().child(view.clone())),
+                    ),
+            );
+        }
         if let Some(preview) = &self.image_preview {
             let weak = cx.weak_entity();
             root = root.child(crate::attachments::lightbox(
