@@ -1452,10 +1452,10 @@ impl PullRequestDetailPage {
             .detail
             .as_ref()
             .map_or(self.url.clone(), |d| d.url.clone());
-        let (web, link) = (url.clone(), url.clone());
         // A self-hosted GitLab needn't name itself in its host; its links do.
         let gitlab = handoff::is_gitlab(&url);
-        let (noun, host, sigil) = if gitlab { ("MR", "GitLab", "!") } else { ("PR", "GitHub", "#") };
+        let (noun, sigil) = if gitlab { ("MR", "!") } else { ("PR", "#") };
+        // Refresh, Copy link and Open on GitHub live in the toolbar above.
         let mut card = crate::popover::popover_card(theme)
             .w(px(240.0))
             .flex()
@@ -1471,34 +1471,6 @@ impl PullRequestDetailPage {
                         );
                     }),
                 ),
-            )
-            .child(
-                item(
-                    "pr-menu-web",
-                    icons::LUCIDE_SQUARE_ARROW_OUT_UP_RIGHT,
-                    format!("Open on {host}"),
-                )
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    cx.open_url(&web);
-                    page.close_menu(cx);
-                })),
-            )
-            .child(
-                item("pr-menu-refresh", icons::REFRESH, "Refresh".into()).on_click(cx.listener(
-                    |page, _, _, cx| {
-                        page.close_menu(cx);
-                        page.refresh(cx);
-                    },
-                )),
-            )
-            .child(crate::popover::menu_separator())
-            .child(
-                item("pr-menu-link", icons::COPY, "Copy link".into()).on_click(cx.listener(
-                    move |page, _, _, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(link.clone()));
-                        page.close_menu(cx);
-                    },
-                )),
             );
         if let Some(detail) = self.detail.clone() {
             let copy = |id: &'static str, glyph: &'static str, label: &str, text: String| {
@@ -1511,6 +1483,7 @@ impl PullRequestDetailPage {
                 .child(copy(
                     "pr-menu-number",
                     icons::COPY,
+                .child(crate::popover::menu_separator())
                     &format!("Copy {noun} number"),
                     format!("{sigil}{}", detail.number),
                 ))
