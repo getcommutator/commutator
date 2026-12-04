@@ -39,6 +39,14 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     private struct Section {
         var title: String?
         var rows: [Row]
+        /// On a card; else on the page itself.
+        var card: Bool
+
+        init(title: String? = nil, rows: [Row], card: Bool? = nil) {
+            self.title = title
+            self.rows = rows
+            self.card = card ?? (title != nil)
+        }
     }
 
     private let app: AppModel
@@ -94,6 +102,12 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         navigationItem.largeTitleDisplayMode = .never
 
         table.backgroundColor = .clear
+        // The cards 16 pt in, as GitHub's.
+        if !codeOnly {
+            viewRespectsSystemMinimumLayoutMargins = false
+            view.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
+            table.preservesSuperviewLayoutMargins = true
+        }
         table.separatorStyle = codeOnly ? .none : .singleLine
         table.separatorColor = Palette.hairline
         table.dataSource = self
@@ -276,11 +290,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             // The files are sections of their own, after the first.
             return [Section(rows: diff.isEmpty ? [.note("No changes.")] : [])] + diff.indices.map { Section(rows: rows(file: $0)) }
         }
-        // The description is a section of its own so no separator runs under the head.
-        var out = [
-            Section(rows: [.header]),
-            Section(rows: [d.body.isEmpty ? .note("No description provided.") : .markdown(d.body)]),
-        ]
+        var out = [Section(rows: [.header])]
         let commits = d.timeline.filter { $0.kind == .commit }
         var changes: [Row] = [.files]
         if !commits.isEmpty {
@@ -305,6 +315,8 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         }
         if d.state == .merged || (d.state == .open && d.mergeable != .unknown) { status.append(.merge) }
         if !status.isEmpty { out.append(Section(title: "Status", rows: status)) }
+        // Under the cards, on the page.
+        out.append(Section(title: "Description", rows: [d.body.isEmpty ? .note("No description provided.") : .markdown(d.body)], card: false))
 
         let said = d.timeline.filter { $0.kind != .commit }
         out.append(Section(title: "Conversation", rows: said.isEmpty ? [.note("No comments yet.")] : said.map(Row.event)))
@@ -414,10 +426,11 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = makeCell(tableView, indexPath)
-        // A titled section is a card; the rest sits on the page.
+        // A card, or on the page (the head, the description).
         if !codeOnly {
-            var bg = sections[indexPath.section].title == nil ? UIBackgroundConfiguration.clear() : UIBackgroundConfiguration.listGroupedCell()
-            if sections[indexPath.section].title != nil { bg.backgroundColor = Palette.elevated }
+            let card = sections[indexPath.section].card
+            var bg = card ? UIBackgroundConfiguration.listGroupedCell() : UIBackgroundConfiguration.clear()
+            if card { bg.backgroundColor = Palette.elevated }
             cell.backgroundConfiguration = bg
         }
         return cell
@@ -642,7 +655,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     private func updateDock() {
         dock.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if !codeOnly, let d = detail {
-            let font = Fonts.ui(.sansSemibold, TypeScale.size(16))
+            let font = Fonts.ui(.sansSemibold, TypeScale.size(15))
             let button = { (title: String, symbol: String, tint: UIColor?, run: @escaping () -> Void) -> UIButton in
                 var c: UIButton.Configuration = tint == nil ? .glass() : .prominentGlass()
                 c.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: font]))
@@ -650,7 +663,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
                 c.preferredSymbolConfigurationForImage = .init(pointSize: 14, weight: .semibold)
                 c.imagePadding = 7
                 c.cornerStyle = .capsule
-                c.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 22)
+                c.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 18, bottom: 11, trailing: 20)
                 if let tint {
                     c.baseBackgroundColor = tint
                     c.baseForegroundColor = .white
@@ -988,6 +1001,14 @@ private func plainBackground(_ cell: UITableViewCell) {
     cell.selectionStyle = .none
 }
 
+/// On the page rather than a card: no margins of its own, its text on the cards' edge.
+private func onPage(_ cell: UITableViewCell) {
+    cell.preservesSuperviewLayoutMargins = false
+    cell.contentView.preservesSuperviewLayoutMargins = false
+    cell.directionalLayoutMargins = .zero
+    cell.contentView.directionalLayoutMargins = .zero
+}
+
 /// The head, on the page as GitHub's app sets it: the repository and number, the title in bold,
 /// where it stands on a filled capsule beside its branches (base ← head, in mono on a tint),
 /// then who opened it and when.
@@ -1003,6 +1024,7 @@ final class PullRequestHeaderCell: UITableViewCell {
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         plainBackground(self)
+        onPage(self)
         repo.font = Fonts.ui(.sansMedium, TypeScale.size(14))
         repo.textColor = Palette.secondary
         repo.numberOfLines = 0
@@ -1016,11 +1038,14 @@ final class PullRequestHeaderCell: UITableViewCell {
         arrow.tintColor = Palette.tertiary
         arrow.setContentHuggingPriority(.required, for: .horizontal)
         arrow.setContentCompressionResistancePriority(.required, for: .horizontal)
+        // The base on one line, whole unless it's very long; the head takes what's left and wraps.
         let baseChip = Self.chip(base)
-        baseChip.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        baseChip.setContentHuggingPriority(.required, for: .horizontal)
+        base.numberOfLines = 1
+        base.lineBreakMode = .byTruncatingMiddle
+        base.setContentCompressionResistancePriority(.defaultHigh + 1, for: .horizontal)
+        base.setContentHuggingPriority(.required, for: .horizontal)
         let headChip = Self.chip(head)
-        headChip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        head.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let branches = UIStackView(arrangedSubviews: [state, baseChip, arrow, headChip, UIView()])
         branches.spacing = 6
         branches.alignment = .center
@@ -1107,6 +1132,7 @@ final class PullRequestMarkdownCell: UITableViewCell {
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         plainBackground(self)
+        onPage(self)
         body.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(body)
         NSLayoutConstraint.activate([
