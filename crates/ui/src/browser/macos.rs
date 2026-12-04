@@ -1,7 +1,7 @@
 //! AppKit boundary for the browser. Wry owns the native child and its UI
 //! delegate; our navigation delegate supplies browser policy and state. All
 //! callbacks enqueue events, never re-enter GPUI. No page-to-engine IPC.
-use super::model::{PageState, Presentation, allowed_navigation};
+use super::model::{PageState, Presentation, allowed_frame_navigation, allowed_navigation};
 use gpui::{Bounds, Pixels, Window};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -263,10 +263,14 @@ define_class!(
                 let _ = self.ivars().tx.try_send(NativeEvent::InstallExtension(id));
                 return decision.call((WKNavigationActionPolicy::Cancel,));
             }
-            if allowed_navigation(&url) && unsafe { action.targetFrame() }.is_some_and(|frame| unsafe { frame.isMainFrame() }) {
+            // a subframe may hold a frame's own documents and an extension's pages too (Proton Pass's autofill
+            // dropdown is a webkit-extension: iframe); the page itself only web content
+            let main = unsafe { action.targetFrame() }.map(|frame| unsafe { frame.isMainFrame() });
+            if main == Some(true) && allowed_navigation(&url) {
                 *self.ivars().requested_url.borrow_mut() = Some(url.clone());
             }
-            decision.call((if allowed_navigation(&url) { WKNavigationActionPolicy::Allow } else { WKNavigationActionPolicy::Cancel },));
+            let allowed = if main == Some(false) { allowed_frame_navigation(&url) } else { allowed_navigation(&url) };
+            decision.call((if allowed { WKNavigationActionPolicy::Allow } else { WKNavigationActionPolicy::Cancel },));
         }
         #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
         fn response(&self, _view: &WKWebView, response: &WKNavigationResponse, decision: &block2::Block<dyn Fn(WKNavigationResponsePolicy)>) {

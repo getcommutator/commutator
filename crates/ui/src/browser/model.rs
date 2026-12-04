@@ -178,11 +178,13 @@ pub fn allowed_navigation(address: &str) -> bool {
 }
 
 /// Subframe navigations: web content, including a frame's own documents
-/// (`about:blank`, `about:srcdoc`, `data:`, `blob:`) — never a scheme that
+/// (`about:blank`, `about:srcdoc`, `data:`, `blob:`) and an extension's pages
+/// (`webkit-extension:`, Proton Pass's autofill dropdown; WebKit lets a page
+/// frame only those its manifest makes web accessible) — never a scheme that
 /// leaves the page (`file:`, `javascript:`, app links).
 pub fn allowed_frame_navigation(address: &str) -> bool {
     allowed_navigation(address)
-        || url::Url::parse(address).is_ok_and(|u| matches!(u.scheme(), "about" | "data" | "blob"))
+        || url::Url::parse(address).is_ok_and(|u| matches!(u.scheme(), "about" | "data" | "blob" | "webkit-extension"))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -256,6 +258,7 @@ mod tests {
             "about:srcdoc",
             "data:text/html,hi",
             "blob:https://example.com/0f3e",
+            "webkit-extension://ghmbeldphafepmbegfdlkpapadhbakde/dropdown.html#/",
         ] {
             assert!(allowed_frame_navigation(ok), "{ok}");
         }
