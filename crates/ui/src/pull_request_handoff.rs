@@ -309,7 +309,10 @@ pub(super) fn handoffs(detail: &ChangeRequestDetail) -> Vec<Handoff> {
 }
 
 /// Resolve the actual remote on the selected device; registry repository IDs
-/// group checkouts but are not necessarily GitHub owner/name identities.
+/// group checkouts but are not necessarily GitHub owner/name identities. A
+/// GitLab merge request's `repository` is its project path, which the engine
+/// names only when asked (`gitlab`); an older engine answers the GitHub
+/// repository alone.
 async fn matching_checkout(
     engine: &crate::state::EngineHandle,
     spaces: Vec<commutator_proto::Space>,
@@ -322,15 +325,30 @@ async fn matching_checkout(
             .client()
             .call(
                 methods::GET_CHANGE_REQUEST_REPOSITORY,
-                serde_json::json!({"cwd": space.path, "targetDeviceId": device, "repository": repository}),
+                serde_json::json!({"cwd": space.path, "targetDeviceId": device, "repository": repository, "gitlab": true}),
             )
             .await;
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Answer {
+            // ponytail: GitLab paths match without their host; two GitLab hosts
+            // with one project path on one device would pick the first.
+            Both { github: Option<String>, gitlab: Option<String> },
+            Github(Option<String>),
+        }
         match result.and_then(|value| {
-            serde_json::from_value::<Option<String>>(value)
+            serde_json::from_value::<Answer>(value)
                 .map_err(|_| commutator_rpc::RpcError::Failed("invalid repository response".into()))
         }) {
-            Ok(Some(repo)) if repo.eq_ignore_ascii_case(repository) => return Ok(Some(space)),
-            Ok(_) => {}
+            Ok(answer) => {
+                let names = match answer {
+                    Answer::Both { github, gitlab } => [github, gitlab],
+                    Answer::Github(github) => [github, None],
+                };
+                if names.iter().flatten().any(|repo| repo.eq_ignore_ascii_case(repository)) {
+                    return Ok(Some(space));
+                }
+            }
             Err(_) => failed = true,
         }
     }
@@ -482,6 +500,42 @@ mod tests {
                 .await
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn handoff_finds_a_gitlab_checkout_by_its_project_path() {
+        use crate::pull_request_test_support::ScriptedRpc;
+        let rpc = ScriptedRpc::new(|_, params| async move {
+            assert_eq!(params["gitlab"], true);
+            commutator_rpc::RpcReply::value(&serde_json::json!({
+                "github": null,
+                "gitlab": if params["cwd"] == "/mono" { "callcenter/mono" } else { "other/app" },
+            }))
+        });
+        let engine = crate::state::EngineHandle::from_test_client(rpc.client());
+        let space = |id: &str| commutator_proto::Space {
+            icon: Default::default(),
+            github_repo: None,
+            id: id.into(),
+            device_id: "local".into(),
+            path: format!("/{id}"),
+            name: None,
+            git_detected: true,
+            git_checked_at: None,
+            checkout_id: None,
+            repository_id: None,
+            created_at: chrono::Utc::now(),
+        };
+        let found = matching_checkout(&engine, vec![space("app"), space("mono")], "local", "callcenter/mono")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.path, "/mono");
+        // The MR's path, from its link.
+        assert_eq!(
+            repository("https://gitlab.example.com/callcenter/mono/-/merge_requests/12"),
+            "callcenter/mono"
         );
     }
 
