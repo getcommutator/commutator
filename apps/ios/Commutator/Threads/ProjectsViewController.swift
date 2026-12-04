@@ -408,6 +408,7 @@ final class ProjectChatsViewController: SessionListController {
         app.lastDraft.hostId = nil
         app.lastDraft.branch = nil
         app.newChatIn = own == nil ? checkout.path.map { (projectId, $0) } : nil
+        app.projectPicked = true
         router.presentNewSession(prompt: nil)
     }
 

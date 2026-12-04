@@ -581,7 +581,19 @@ class AppModel(private val app: Application) {
         val projectId = own ?: tree.mainSpace ?: return false
         lastDraft = lastDraft.copy(projectId = projectId, hostId = null, branch = null, worktree = false)
         newChatIn = if (own == null) checkout.path?.let { projectId to it } else null
+        projectPicked = true
         return true
+    }
+
+    /** The next new chat's project was just picked on purpose: [draftInProject] leaves it. */
+    private var projectPicked = false
+
+    /** A new chat asked for while `chatId` is open: in that chat's project. */
+    fun draftInProject(chatId: String?) {
+        if (projectPicked) return run { projectPicked = false }
+        val projectId = chatId?.let { row(it) }?.project?.id ?: return
+        lastDraft = lastDraft.copy(projectId = projectId, hostId = null, branch = if (lastDraft.projectId == projectId) lastDraft.branch else null)
+        newChatIn = null
     }
 
     fun stopWaiting(id: String) {

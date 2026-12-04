@@ -82,7 +82,8 @@ class TabletShellState {
         }
     }
 
-    fun newSession() {
+    fun newSession(model: AppModel) {
+        model.draftInProject(selected)
         select(null)
         draftToken++
     }

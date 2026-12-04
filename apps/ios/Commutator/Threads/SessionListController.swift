@@ -637,6 +637,7 @@ class SessionsViewController: SessionListController {
                 self.app.newChatIn = cwd.map { (projectId, $0) }
                 self.app.lastDraft.hostId = nil
                 self.app.lastDraft.branch = nil
+                self.app.projectPicked = true
                 router.presentNewSession(prompt: nil)
             }
             addChild(page)

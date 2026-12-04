@@ -224,6 +224,20 @@ final class AppModel {
         }
     }
 
+    /// The next new chat's project was just picked on purpose (a project's
+    /// own New Chat): `draftInProject` leaves it.
+    var projectPicked = false
+
+    /// A new chat asked for from an open chat: in that chat's project.
+    func draftInProject(of chatId: String?) {
+        if projectPicked { projectPicked = false; return }
+        guard let chatId, let projectId = session(chatId)?.projectId else { return }
+        if lastDraft.projectId != projectId { lastDraft.branch = nil }
+        lastDraft.projectId = projectId
+        lastDraft.hostId = nil
+        newChatIn = nil
+    }
+
     /// The demo (and the UI tests on it) keep the new-session page in memory
     /// only: one run's leftovers must not seed the next.
     private static let persistsNewSession = !ProcessInfo.processInfo.arguments.contains("-demo")

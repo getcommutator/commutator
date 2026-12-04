@@ -193,6 +193,7 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
 
     func presentNewSession(prompt: String?) {
         guard !isCollapsed else { return tabs.presentNewSession(prompt: prompt) }
+        app.draftInProject(of: currentChatId)
         showDraft(prompt: prompt, focus: true)
     }
 

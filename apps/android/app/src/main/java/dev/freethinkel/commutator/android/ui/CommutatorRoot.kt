@@ -154,7 +154,7 @@ private fun MainNav(model: AppModel) {
         val route = model.launch.route ?: return@LaunchedEffect
         val parts = route.split(':')
         when (parts[0]) {
-            "new" -> if (wide) shell.newSession() else nav.navigate(Routes.NEW)
+            "new" -> if (wide) shell.newSession(model) else { model.draftInProject(null); nav.navigate(Routes.NEW) }
             "search" -> if (wide) shell.searching = true else nav.navigate(Routes.SEARCH)
             "settings", "more" -> if (wide) shell.settings = Routes.SETTINGS else nav.navigate(Routes.SETTINGS)
             "archived" -> nav.navigate(Routes.ARCHIVED)
@@ -213,7 +213,7 @@ private fun MainNav(model: AppModel) {
             if (e.type != KeyEventType.KeyDown || !(e.isCtrlPressed || e.isMetaPressed)) return@onPreviewKeyEvent false
             val chat = if (wide) shell.selected else nav.currentBackStackEntry?.takeIf { it.destination.route == Routes.CHAT }?.arguments?.getString("id")
             when {
-                e.key == Key.N -> true.also { if (wide) shell.newSession() else nav.navigate(Routes.NEW) }
+                e.key == Key.N -> true.also { if (wide) shell.newSession(model) else { model.draftInProject(chat); nav.navigate(Routes.NEW) } }
                 e.key == Key.F && e.isShiftPressed -> true.also { if (wide) shell.searching = true else nav.navigate(Routes.SEARCH) }
                 e.key == Key.B && wide -> true.also { shell.sidebar = !shell.sidebar }
                 e.key == Key.J && chat != null -> true.also {
@@ -232,7 +232,7 @@ private fun MainNav(model: AppModel) {
                     model,
                     open,
                     onSearch = { nav.navigate(Routes.SEARCH) },
-                    onNew = { nav.navigate(Routes.NEW) },
+                    onNew = { model.draftInProject(null); nav.navigate(Routes.NEW) },
                     onArchived = { nav.navigate(Routes.ARCHIVED) },
                     onPullRequests = { nav.navigate(Routes.PULL_REQUESTS) },
                     onAppearance = { nav.navigate(Routes.APPEARANCE) },
@@ -259,7 +259,7 @@ private fun MainNav(model: AppModel) {
                                 selected = shell.selected,
                                 onSettings = { shell.settings = Routes.SETTINGS },
                                 onSearch = { shell.searching = true },
-                                onNew = { shell.newSession() },
+                                onNew = { shell.newSession(model) },
                                 onArchived = { shell.settings = Routes.ARCHIVED },
                                 onPullRequests = { shell.settings = Routes.PULL_REQUESTS },
                             )

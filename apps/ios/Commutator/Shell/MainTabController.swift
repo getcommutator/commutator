@@ -93,6 +93,7 @@ final class MainTabController: UIViewController, AppRouter, UINavigationControll
     }
 
     func presentNewSession(prompt: String? = nil) {
+        app.draftInProject(of: (stack.topViewController as? SessionViewController)?.chatId)
         let vc = NewSessionViewController(app: app, prompt: prompt) { [weak self] chatId, handoff in
             guard let self else { return }
             self.openSession(chatId, handoff: handoff)
