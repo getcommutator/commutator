@@ -40,8 +40,22 @@ pub(crate) fn merged_color(theme: &Theme) -> gpui::Hsla {
     )
 }
 
-/// A pull request's size as a pill, `◔ +4.1k −72 ~70`, for the board's rows
-/// and the session card: a ring split into the share of lines added (green)
+/// The added lines' share of the size ring. A side that changed always shows:
+/// at least a tenth of the ring, so 72 removed beside 4,100 added is still a
+/// visible red arc.
+fn added_share(additions: u64, deletions: u64) -> f32 {
+    const MIN_SHARE: f32 = 0.1;
+    match (additions, deletions) {
+        (_, 0) => 1.0,
+        (0, _) => 0.0,
+        _ => (additions as f32 / (additions + deletions) as f32)
+            .clamp(MIN_SHARE, 1.0 - MIN_SHARE),
+    }
+}
+
+/// A change's size as a pill, `◔ +4.1k −72 ~70`, for the board's rows and
+/// the session card (its pull request, its checkout's uncommitted changes):
+/// a ring split into the share of lines added (green)
 /// and removed (red), the two counts, and the files changed. Nothing for a
 /// size of nothing (older engines send none to the session card).
 pub(crate) fn change_request_stats(
@@ -54,10 +68,10 @@ pub(crate) fn change_request_stats(
         return div().into_any_element();
     }
     let (add, del) = (crate::changes::add_color(theme), crate::changes::del_color(theme));
-    let segments: Vec<(f32, gpui::Hsla)> = [(additions, add), (deletions, del)]
+    let added = added_share(additions, deletions);
+    let segments: Vec<(f32, gpui::Hsla)> = [(added, add), (1.0 - added, del)]
         .into_iter()
-        .filter(|&(n, _)| n > 0)
-        .map(|(n, color)| (n as f32 / lines as f32, color))
+        .filter(|&(share, _)| share > 0.0)
         .collect();
     let mut tip = format!("{additions} added · {deletions} removed");
     if changed_files > 0 {
@@ -490,6 +504,14 @@ mod tests {
     use commutator_proto::ChangeRequestState;
 
     use super::*;
+
+    #[test]
+    fn a_small_side_of_the_size_ring_still_shows() {
+        assert_eq!(added_share(4100, 72), 0.9, "72 removed gets a tenth");
+        assert_eq!(added_share(72, 4100), 0.1);
+        assert_eq!(added_share(50, 50), 0.5);
+        assert_eq!((added_share(5, 0), added_share(0, 5)), (1.0, 0.0), "one side, one arc");
+    }
 
     fn chat(id: &str, device: &str, cwd: Option<&str>, checkout: Option<&str>) -> Chat {
         Chat {

@@ -571,7 +571,7 @@ pub fn segmented_ring(
         move |bounds, _, window, _| {
             let center = bounds.center();
             let radius = diameter / 2.0 - stroke / 2.0;
-            let gap = if segments.len() > 1 { 0.06 } else { 0.0 };
+            let gap = if segments.len() > 1 { 0.04 } else { 0.0 };
             let mut from = 0.0f32;
             for (share, color) in &segments {
                 let (start, sweep) = (from + gap / 2.0, share - gap);

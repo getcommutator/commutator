@@ -404,34 +404,26 @@ impl Shell {
                 .tooltip(crate::settings::widgets::text_tooltip(branch))
                 // What the checkout holds uncommitted; it opens the diff.
                 .children(totals.map(|(adds, dels)| {
-                    let stat = |text: String, color: gpui::Hsla| {
-                        div()
-                            .font_family(theme.font_mono.clone())
-                            .text_size(px(11.0))
-                            .text_color(color)
-                            .child(SharedString::from(text))
-                    };
+                    let files = crate::changes::resolve_diff(&self.session_diffs.diffs, &chat)
+                        .map_or(0, |diff| diff.files.len() as u64);
                     div()
                         .id("session-info-diff")
                         .debug_selector(|| "session-info-diff".into())
                         .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px(px(5.0))
-                        .mr(px(-5.0))
-                        .py(px(2.0))
-                        .rounded(px(5.0))
+                        .mr(px(-3.0))
+                        .rounded_full()
                         .cursor_pointer()
                         .hover(|style| style.bg(crate::theme::ink(0.08)))
-                        .tooltip(crate::settings::widgets::text_tooltip("Uncommitted changes"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_session_info_overlay(cx);
                             this.open_turn_diff(window, cx);
                         }))
-                        .child(stat(format!("+{adds}"), crate::changes::add_color(&theme)))
-                        .child(stat(format!("−{dels}"), crate::changes::del_color(&theme)))
+                        .child(crate::change_requests::change_request_stats(
+                            "session-info-diff-stats",
+                            (u64::from(adds), u64::from(dels), files),
+                            &theme,
+                        ))
                 }))
         });
 
