@@ -102,12 +102,15 @@ fn info_row(theme: &Theme, glyph: AnyElement, label: SharedString) -> gpui::Div 
 }
 
 /// The card's status glyph (tooltip label, tint, icon; `None` = spinner):
-/// where the review stands, else the lifecycle state.
+/// what needs doing first, else the lifecycle state.
 fn pull_request_status(
     pr: &commutator_proto::ChangeRequestSummary,
     theme: &Theme,
 ) -> (&'static str, gpui::Hsla, Option<&'static str>) {
-    use commutator_proto::{ChangeRequestReviewDecision as Review, ChangeRequestState as State};
+    use commutator_proto::{
+        ChangeRequestReviewDecision as Review, ChangeRequestState as State,
+        change_request_assessment::CiState,
+    };
     let open = ("Open", theme.success, Some(icons::LUCIDE_CIRCLE_DOT));
     match pr.state {
         State::Merged => {
@@ -123,14 +126,15 @@ fn pull_request_status(
     let Some(signals) = &pr.signals else {
         return open;
     };
-    // The checks have their ring beside the number.
-    match signals.review_decision {
-        Review::ChangesRequested => {
+    match (signals.ci, signals.review_decision) {
+        (CiState::Failed, _) => ("Checks failing", theme.danger, Some(icons::LUCIDE_CIRCLE_X)),
+        (_, Review::ChangesRequested) => {
             ("Changes requested", theme.warning, Some(icons::DANGER_TRIANGLE))
         }
-        Review::Approved => ("Approved", theme.success, Some(icons::LUCIDE_CIRCLE_CHECK)),
-        Review::ReviewRequired => ("Review required", theme.text_muted, Some(icons::EYE)),
-        Review::Unknown => open,
+        (CiState::Pending, _) => ("Checks running", theme.warning, None),
+        (_, Review::Approved) => ("Approved", theme.success, Some(icons::LUCIDE_CIRCLE_CHECK)),
+        (_, Review::ReviewRequired) => ("Review required", theme.text_muted, Some(icons::EYE)),
+        _ => open,
     }
 }
 
@@ -472,7 +476,7 @@ impl Shell {
                             .text_color(glyph)
                             .into_any_element(),
                     ))
-                    // The title, then the number and the checks ring and size.
+                    // The title, then the number and the size.
                     .child(
                         div()
                             .flex_1()
@@ -507,11 +511,6 @@ impl Shell {
                                     .children(pr.signals.as_ref().map(|signals| {
                                         crate::change_requests::change_request_stats(
                                             "session-info-pull-request-stats",
-                                            // Older engines send only the state.
-                                            &commutator_proto::change_request_assessment::ChangeRequestCi {
-                                                state: signals.ci,
-                                                ..signals.checks
-                                            },
                                             (signals.additions, signals.deletions, signals.changed_files),
                                             &theme,
                                         )

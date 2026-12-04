@@ -1903,6 +1903,12 @@ impl PullRequestsPage {
         let selected = self.selected_url.as_deref() == Some(item.url.as_str());
         let mono = theme.font_mono.clone();
         let hover = theme.element_hover;
+        let ci = match item.ci.state {
+            CiState::Passed => Some((icons::LUCIDE_CIRCLE_CHECK, theme.success, "Checks pass")),
+            CiState::Failed => Some((icons::LUCIDE_CIRCLE_X, theme.danger, "Checks fail")),
+            CiState::Pending => Some((icons::LUCIDE_CIRCLE_DOT, theme.warning, "Checks run")),
+            _ => None,
+        };
         let review = match item.review_decision {
             ChangeRequestReviewDecision::Approved => {
                 Some((icons::LUCIDE_USER_CHECK, theme.success, "Approved"))
@@ -1943,6 +1949,7 @@ impl PullRequestsPage {
                     .text_color(theme.text)
                     .child(SharedString::from(item.title.clone())),
             )
+            .children(ci.map(|c| mark(c, "pr-row-ci")))
             .children(review.map(|r| mark(r, "pr-row-review")));
         let line2 = div()
             .mt(px(2.0))
@@ -1989,7 +1996,6 @@ impl PullRequestsPage {
             .gap(px(2.0))
             .child(crate::change_requests::change_request_stats(
                 gpui::ElementId::Name(format!("pr-row-stats-{}", item.url).into()),
-                &item.ci,
                 (item.additions, item.deletions, item.changed_files),
                 theme,
             ))

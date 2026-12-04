@@ -1376,8 +1376,7 @@ pub struct ChangeRequestSignals {
     pub review_requested_of_viewer: Option<bool>,
     /// The checks' rollup.
     pub ci: crate::change_request_assessment::CiState,
-    /// The checks' counts (`ci` is their state); empty from older engines.
-    pub checks: crate::change_request_assessment::ChangeRequestCi,
+    /// The request's size; `0` from older engines.
     pub additions: u64,
     pub deletions: u64,
     pub changed_files: u64,

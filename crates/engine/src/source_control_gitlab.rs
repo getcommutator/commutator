@@ -74,7 +74,7 @@ const MERGE_REQUESTS: &str = "query($path: ID!, $state: MergeRequestState, $afte
         author { username name avatarUrl }
         labels { nodes { title color } }
         reviewers { nodes { username mergeRequestInteraction { reviewState } } }
-        headPipeline { status jobs { count } passed: jobs(statuses: [SUCCESS, SKIPPED]) { count } failed: jobs(statuses: [FAILED, CANCELED]) { count } }
+        headPipeline { status jobs { count } }
         diffStatsSummary { additions deletions fileCount }
       }
     }
@@ -91,7 +91,7 @@ const BRANCH_MERGE_REQUESTS: &str = "query($path: ID!, $branch: String!) {
         iid title webUrl state draft createdAt updatedAt approved conflicts detailedMergeStatus diffHeadSha sourceBranch targetBranch
         author { username name avatarUrl }
         reviewers { nodes { username mergeRequestInteraction { reviewState } } }
-        headPipeline { status jobs { count } passed: jobs(statuses: [SUCCESS, SKIPPED]) { count } failed: jobs(statuses: [FAILED, CANCELED]) { count } }
+        headPipeline { status jobs { count } }
         diffStatsSummary { additions deletions fileCount }
       }
     }
@@ -208,10 +208,6 @@ struct Pipeline {
     status: String,
     #[serde(default)]
     jobs: Option<Count>,
-    #[serde(default)]
-    passed: Option<Count>,
-    #[serde(default)]
-    failed: Option<Count>,
 }
 
 #[derive(Deserialize)]
@@ -508,7 +504,6 @@ fn branch_summary(
             review_decision: item.review_decision,
             review_requested_of_viewer: item.viewer_review_requested,
             ci: item.ci.state,
-            checks: item.ci,
             additions: item.additions,
             deletions: item.deletions,
             changed_files: item.changed_files,
@@ -556,7 +551,7 @@ fn item(
     let ci = match mr.head_pipeline {
         None => ChangeRequestCi {
             state: CiState::NoChecks,
-            ..ChangeRequestCi::default()
+            total_count: 0,
         },
         Some(pipeline) => ChangeRequestCi {
             state: match pipeline.status.as_str() {
@@ -573,8 +568,6 @@ fn item(
                 _ => CiState::Unknown,
             },
             total_count: pipeline.jobs.map_or(0, |jobs| jobs.count),
-            passed: pipeline.passed.map_or(0, |jobs| jobs.count),
-            failed: pipeline.failed.map_or(0, |jobs| jobs.count),
         },
     };
     let stats = mr.diff_stats_summary;
@@ -1479,8 +1472,7 @@ mod tests {
                     "reviewers": { "nodes": [
                         { "username": "me", "mergeRequestInteraction": { "reviewState": "REQUESTED_CHANGES" } }
                     ] },
-                    "headPipeline": { "status": "RUNNING", "jobs": { "count": 17 },
-                        "passed": { "count": 12 }, "failed": { "count": 1 } },
+                    "headPipeline": { "status": "RUNNING", "jobs": { "count": 17 } },
                     "diffStatsSummary": { "additions": 3, "deletions": 1, "fileCount": 2 }
                 }]
             } }
@@ -1512,7 +1504,7 @@ mod tests {
             ChangeRequestReviewDecision::ChangesRequested
         );
         assert_eq!((item.ci.state, item.ci.total_count), (CiState::Pending, 17));
-        assert_eq!((item.ci.passed, item.ci.failed, item.ci.pending(), item.changed_files), (12, 1, 4, 2));
+        assert_eq!(item.changed_files, 2);
         assert_eq!(
             (item.additions, item.deletions, item.head_ref_oid.as_str()),
             (3, 1, "abc")

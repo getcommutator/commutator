@@ -559,7 +559,7 @@ fn progress_arc(
 
 /// A ring split into consecutive arcs clockwise from 12 o'clock, one per
 /// `(share, color)` (shares sum to 1), with a hairline gap between them; a
-/// dot of `core` sits in the middle. The pull request checks' rollup.
+/// dot of `core` sits in the middle. A pull request's added and removed lines.
 pub fn segmented_ring(
     diameter: f32,
     segments: Vec<(f32, gpui::Hsla)>,
