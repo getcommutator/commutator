@@ -5740,16 +5740,14 @@ impl RpcService for EngineRpc {
             }
             methods::READ_ATTACHMENT_CHUNK => {
                 let p: ReadAttachmentChunkParams = parse_params(params)?;
-                // Any local image: an agent saves them anywhere (scratchpads in
-                // /tmp, ~/Downloads), and whoever can call this can also
-                // RUN_COMMAND here. The path's own anchor (`/`, `C:\`) is the
-                // root; `jail` still refuses network paths before touching the
-                // filesystem, and outside uploads reads stay image-only (`inspect`).
-                let roots: Vec<std::path::PathBuf> = std::path::Path::new(&p.path)
-                    .ancestors()
-                    .last()
-                    .map(std::path::Path::to_path_buf)
+                // Path jail: the uploads dir plus every workspace-known chat cwd.
+                let roots: Vec<std::path::PathBuf> = self
+                    .workspace
+                    .read_chats()
+                    .unwrap_or_default()
                     .into_iter()
+                    .filter_map(|chat| chat.cwd)
+                    .map(std::path::PathBuf::from)
                     .collect();
                 let uploads = self.uploads.clone();
                 let chunk = tokio::task::spawn_blocking(move || {
