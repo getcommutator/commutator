@@ -7057,7 +7057,7 @@ impl Shell {
                             ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.begin_worktree_cleanup(target.clone(), cx);
+                                this.begin_worktree_cleanup(target.clone(), false, cx);
                             }))
                             .child("Delete")
                             .into_any_element()

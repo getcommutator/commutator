@@ -328,7 +328,7 @@ impl Shell {
                 branch: None,
             }
         };
-        self.begin_worktree_cleanup(target, cx);
+        self.begin_worktree_cleanup(target, false, cx);
     }
 
     /// The faint row's target: a worktree of `space_id` the sidebar listed.
@@ -373,10 +373,13 @@ impl Shell {
     }
 
     /// Confirm the worktree is a linked one (when the branch is unknown),
-    /// count its uncommitted files, then show the dialog.
+    /// count its uncommitted files, then show the dialog. `archive_if_gone`:
+    /// a worktree row's Delete worktree…, where a worktree already deleted
+    /// (its chats still listed) has its chats archived with no dialog.
     pub(super) fn begin_worktree_cleanup(
         &mut self,
         target: WorktreeTarget,
+        archive_if_gone: bool,
         cx: &mut Context<Self>,
     ) {
         self.worktree_menu = None;
@@ -417,13 +420,37 @@ impl Shell {
                     else {
                         return;
                     };
-                    // Not a linked worktree (a subfolder, the main checkout):
-                    // nothing to offer.
+                    // Not a linked worktree: a subfolder or the main checkout
+                    // (nothing to offer), or one already deleted.
                     let Some(found) = refs.into_iter().find(|r| {
                         r.worktree_path
                             .as_deref()
                             .is_some_and(|path| same_path(path, &target.worktree_path))
                     }) else {
+                        let in_checkout = std::path::Path::new(trim_path(&target.worktree_path))
+                            .starts_with(trim_path(&target.repo_path));
+                        if archive_if_gone && !in_checkout {
+                            this.update(cx, |this, cx| {
+                                let ids: Vec<String> = this
+                                    .state
+                                    .read(cx)
+                                    .chats
+                                    .iter()
+                                    .filter(|chat| {
+                                        !chat.archived
+                                            && chat.device_id == target.device_id
+                                            && chat.cwd.as_deref().is_some_and(|cwd| {
+                                                same_path(cwd, &target.worktree_path)
+                                            })
+                                    })
+                                    .map(|chat| chat.id.clone())
+                                    .collect();
+                                for id in ids {
+                                    this.set_chat_archived(id, true, cx);
+                                }
+                            })
+                            .ok();
+                        }
                         return;
                     };
                     found.name
@@ -650,7 +677,7 @@ impl Shell {
                     .text_color(theme.danger)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.begin_worktree_cleanup(target.clone(), cx);
+                        this.begin_worktree_cleanup(target.clone(), true, cx);
                         cx.notify();
                     }))
                     .child(
