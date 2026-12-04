@@ -468,13 +468,7 @@ private fun Header(d: PullRequestDetail) {
                 Spacer(Modifier.width(6.dp))
                 Text(d.author.display(), style = MaterialTheme.typography.labelLarge)
             }
-            Text(
-                buildAnnotatedString {
-                    withStyle(SpanStyle(color = successColor())) { append("+${d.additions}") }
-                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.error)) { append(" −${d.deletions}") }
-                },
-                style = MaterialTheme.typography.labelLarge,
-            )
+            SizePill(d.additions, d.deletions, d.files.size.toULong())
         }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1402,7 +1396,7 @@ fun ChatChangesScreen(model: AppModel, chatId: String, onBack: () -> Unit) {
                         Text("Changes", style = MaterialTheme.typography.titleLarge)
                         changes?.base?.let { Text("vs $it", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
-                    changes?.takeIf { it.files.isNotEmpty() }?.let { Stat(it.additions.toULong(), it.deletions.toULong()) }
+                    changes?.takeIf { it.files.isNotEmpty() }?.let { SizePill(it.additions.toULong(), it.deletions.toULong(), it.files.size.toULong()) }
                 }
             }
             item("scope") {

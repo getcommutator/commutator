@@ -10745,6 +10745,10 @@ public struct PullRequestItem: Equatable, Hashable {
     public var ci: PullRequestCi
     public var additions: UInt64
     public var deletions: UInt64
+    /**
+     * Files it changes; `0` from older engines.
+     */
+    public var changedFiles: UInt64
     public var updatedAtMs: Int64
     public var createdAtMs: Int64
     /**
@@ -10789,7 +10793,10 @@ public struct PullRequestItem: Equatable, Hashable {
          */provider: String, number: UInt64, title: String, author: String, section: PullRequestSection, tone: PullRequestTone, isDraft: Bool, 
         /**
          * "Changes requested · Your review requested"; empty when nothing to say.
-         */status: String, ci: PullRequestCi, additions: UInt64, deletions: UInt64, updatedAtMs: Int64, createdAtMs: Int64, 
+         */status: String, ci: PullRequestCi, additions: UInt64, deletions: UInt64, 
+        /**
+         * Files it changes; `0` from older engines.
+         */changedFiles: UInt64, updatedAtMs: Int64, createdAtMs: Int64, 
         /**
          * Opened by you (the Authored group).
          */authored: Bool, 
@@ -10824,6 +10831,7 @@ public struct PullRequestItem: Equatable, Hashable {
         self.ci = ci
         self.additions = additions
         self.deletions = deletions
+        self.changedFiles = changedFiles
         self.updatedAtMs = updatedAtMs
         self.createdAtMs = createdAtMs
         self.authored = authored
@@ -10866,6 +10874,7 @@ public struct FfiConverterTypePullRequestItem: FfiConverterRustBuffer {
                 ci: FfiConverterTypePullRequestCi.read(from: &buf), 
                 additions: FfiConverterUInt64.read(from: &buf), 
                 deletions: FfiConverterUInt64.read(from: &buf), 
+                changedFiles: FfiConverterUInt64.read(from: &buf), 
                 updatedAtMs: FfiConverterInt64.read(from: &buf), 
                 createdAtMs: FfiConverterInt64.read(from: &buf), 
                 authored: FfiConverterBool.read(from: &buf), 
@@ -10894,6 +10903,7 @@ public struct FfiConverterTypePullRequestItem: FfiConverterRustBuffer {
         FfiConverterTypePullRequestCi.write(value.ci, into: &buf)
         FfiConverterUInt64.write(value.additions, into: &buf)
         FfiConverterUInt64.write(value.deletions, into: &buf)
+        FfiConverterUInt64.write(value.changedFiles, into: &buf)
         FfiConverterInt64.write(value.updatedAtMs, into: &buf)
         FfiConverterInt64.write(value.createdAtMs, into: &buf)
         FfiConverterBool.write(value.authored, into: &buf)

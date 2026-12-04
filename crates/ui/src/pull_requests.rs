@@ -1949,7 +1949,6 @@ impl PullRequestsPage {
                     .text_color(theme.text)
                     .child(SharedString::from(item.title.clone())),
             )
-            .children(ci.map(|c| mark(c, "pr-row-ci")))
             .children(review.map(|r| mark(r, "pr-row-review")));
         let line2 = div()
             .mt(px(2.0))
@@ -1978,6 +1977,8 @@ impl PullRequestsPage {
                     .text_color(theme.text_faint)
                     .child(SharedString::from(item.repository.clone())),
             )
+            // Checks here, away from the size ring on the right.
+            .children(ci.map(|c| mark(c, "pr-row-ci")))
             .children(item.labels.iter().take(3).map(|l| chip(l, theme)))
             .when(labels > 3, |el| {
                 el.child(

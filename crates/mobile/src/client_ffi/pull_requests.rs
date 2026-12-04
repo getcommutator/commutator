@@ -93,6 +93,8 @@ pub struct PullRequestItem {
     pub ci: PullRequestCi,
     pub additions: u64,
     pub deletions: u64,
+    /// Files it changes; `0` from older engines.
+    pub changed_files: u64,
     pub updated_at_ms: i64,
     pub created_at_ms: i64,
     /// Opened by you (the Authored group).
@@ -249,6 +251,7 @@ fn item(p: &ChangeRequestListItem) -> PullRequestItem {
         },
         additions: p.additions,
         deletions: p.deletions,
+        changed_files: p.changed_files,
         updated_at_ms: p.updated_at.timestamp_millis(),
         created_at_ms: p.created_at.timestamp_millis(),
         authored: p.viewer_did_author == Some(true),

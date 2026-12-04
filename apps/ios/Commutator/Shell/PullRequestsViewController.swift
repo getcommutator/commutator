@@ -579,7 +579,7 @@ final class PullRequestGroupHeader: UICollectionReusableView {
 
 /// A pull request row, t3code's: the state glyph (a conflict lays a red triangle over its
 /// corner); the author, repository and `!number` over the whole title, then the label
-/// chips that fit and how many more on the left, CI and the size on the right.
+/// chips that fit and how many more on the left, the size on the right; CI by the time.
 final class PullRequestCell: UICollectionViewListCell {
     private let icon = UIImageView()
     private let conflict = UIImageView(image: UIImage(systemName: "exclamationmark.triangle"))
@@ -589,18 +589,12 @@ final class PullRequestCell: UICollectionViewListCell {
     private let chips = UIStackView()
     private let size = UIStackView()
     private let ci = UIImageView()
-    private let stats = UILabel()
+    private let stats = SizePill()
     private let time = UILabel()
     private var labels: [PullRequestLabel] = []
     /// How many labels get a chip: as many as fit, measured on layout.
     private var shown = -1
 
-    private static let grouped: NumberFormatter = {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        f.locale = Locale(identifier: "en_US")
-        return f
-    }()
     private static let chipFont = Fonts.ui(.sans, TypeScale.size(12.5))
     private static let chipMaxWidth: CGFloat = 170
     private static let chipGap: CGFloat = 6
@@ -619,7 +613,6 @@ final class PullRequestCell: UICollectionViewListCell {
         chips.spacing = Self.chipGap
         chips.alignment = .center
         ci.preferredSymbolConfiguration = .init(pointSize: 13, weight: .regular)
-        stats.font = Fonts.ui(.mono, TypeScale.size(12.5))
         time.font = Fonts.ui(.sans, TypeScale.size(13))
         time.textColor = Palette.secondary
         for v in [ci, stats, time, size] as [UIView] {
@@ -627,11 +620,11 @@ final class PullRequestCell: UICollectionViewListCell {
             v.setContentHuggingPriority(.required, for: .horizontal)
         }
 
-        size.addArrangedSubview(ci)
         size.addArrangedSubview(stats)
         size.spacing = 6
         size.alignment = .center
-        let head = UIStackView(arrangedSubviews: [avatar, source, UIView(), time])
+        // Checks by the time, away from the size ring below.
+        let head = UIStackView(arrangedSubviews: [avatar, source, UIView(), ci, time])
         head.spacing = 6
         head.alignment = .center
         let foot = UIStackView(arrangedSubviews: [chips, UIView(), size])
@@ -698,11 +691,7 @@ final class PullRequestCell: UICollectionViewListCell {
         case .none: ci.image = nil
         }
         ci.isHidden = ci.image == nil
-        let n = { (v: UInt64) in Self.grouped.string(from: NSNumber(value: v)) ?? String(v) }
-        let text = NSMutableAttributedString(string: "+\(n(pr.additions))", attributes: [.foregroundColor: Palette.success])
-        text.append(NSAttributedString(string: " −\(n(pr.deletions))", attributes: [.foregroundColor: Palette.danger]))
-        stats.attributedText = text
-        stats.isHidden = pr.additions == 0 && pr.deletions == 0
+        stats.set(additions: pr.additions, deletions: pr.deletions, files: pr.changedFiles)
 
         accessibilityIdentifier = "pull-request-\(pr.number)"
         accessibilityLabel = [pr.title, "\(pr.repository) #\(pr.number)", pr.author, pr.tone == .conflict ? "Conflicts" : nil, pr.labels.map(\.name).joined(separator: ", "), time.text]

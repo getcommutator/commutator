@@ -46,10 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import dev.freethinkel.commutator.android.core.AppModel
 import dev.freethinkel.commutator.android.core.ProjectTree
@@ -419,13 +416,7 @@ private fun PullRequestRow(pr: PullRequestItem, index: Int, count: Int, onClick:
         trailingContent = {
             Column(horizontalAlignment = Alignment.End) {
                 CiMark(pr.ci)
-                if (pr.additions > 0u || pr.deletions > 0u) Text(
-                    buildAnnotatedString {
-                        withStyle(SpanStyle(color = successColor())) { append("+${pr.additions}") }
-                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.error)) { append(" −${pr.deletions}") }
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                )
+                SizePill(pr.additions, pr.deletions, pr.changedFiles)
             }
         },
     ) { Text(pr.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis) }
