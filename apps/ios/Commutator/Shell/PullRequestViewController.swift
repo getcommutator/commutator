@@ -1,26 +1,30 @@
 import SafariServices
 import UIKit
 
-/// One pull (GitHub) or merge (GitLab) request, after the desktop page: a header (repository,
-/// title, state, author, branches, size, what blocks it, the actions it offers) over the
-/// desktop's tabs, Overview, Timeline, Code and Checks. Read from the device that listed it;
+/// One pull (GitHub) or merge (GitLab) request, after the desktop page: its tabs, Summary,
+/// Timeline and Code, pinned on top; Summary is the title, who and when, Branch, Reviewers,
+/// Comments and Checks as label rows, then the description. The action it's ready for (Merge)
+/// sits in the navigation bar beside ⋯. Read from the device that listed it;
 /// the patch loads the first time Code opens: a section per file under its sticky header (with
 /// t3code's Viewed box), the lines unwrapped and scrolling sideways together past their numbers.
 // ponytail: a line comment posts at once; no pending review to batch them.
 final class PullRequestViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private enum Tab: Int, CaseIterable {
-        case overview, timeline, code, checks
+        case summary, timeline, code
         var title: String {
             switch self {
-            case .overview: "Overview"
+            case .summary: "Summary"
             case .timeline: "Timeline"
             case .code: "Code"
-            case .checks: "Checks"
             }
         }
     }
 
     private enum Row {
+        /// Summary's head: the title, who and when, and the label rows.
+        case header
+        /// Folds the description under it.
+        case descriptionHeading
         case markdown(String)
         case note(String)
         case heading(String)
@@ -38,7 +42,9 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     private let item: PullRequestItem
     private let table = DiffTableView(frame: .zero, style: .plain)
     private lazy var sideways = SidewaysScroll(table: table)
-    private let tabs = UISegmentedControl(items: Tab.allCases.map(\.title))
+    private lazy var tabButtons: [UIButton] = Tab.allCases.map { tab in
+        UIButton(configuration: .plain(), primaryAction: UIAction { [weak self] _ in self?.select(tab) })
+    }
     private lazy var tabBar = makeTabBar()
     private let placeholder = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
@@ -46,7 +52,10 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     private var detail: PullRequestDetail?
     private var failure: String?
     private var loadTask: Task<Void, Never>?
-    private var shown = Tab.overview
+    private var shown = Tab.summary
+    /// Summary lists the checks under its Checks row.
+    private var checksOpen = false
+    private var descriptionFolded = false
     private var rows: [Row] = []
     /// Code: each file's rows, a section each after the tabs'.
     private var fileRows: [[Row]] = []
@@ -115,12 +124,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             spinner.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
         ])
 
-        tabs.selectedSegmentIndex = shown.rawValue
-        tabs.addAction(UIAction { [weak self] _ in
-            guard let self, let picked = Tab(rawValue: self.tabs.selectedSegmentIndex) else { return }
-            self.select(picked)
-        }, for: .valueChanged)
-
+        styleTabs()
         updateNavItems()
         reload()
         load(refresh: false)
@@ -241,22 +245,63 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
 
     // MARK: Tabs
 
+    /// The tabs as text, the shown one on a tint, over a hairline.
     private func makeTabBar() -> UIView {
         let bar = UIView()
         bar.backgroundColor = Palette.background
-        tabs.translatesAutoresizingMaskIntoConstraints = false
-        bar.addSubview(tabs)
+        let row = UIStackView(arrangedSubviews: tabButtons + [UIView()])
+        row.spacing = 2
+        row.alignment = .center
+        row.translatesAutoresizingMaskIntoConstraints = false
+        bar.addSubview(row)
+        let line = UIView()
+        line.backgroundColor = Palette.hairline
+        line.translatesAutoresizingMaskIntoConstraints = false
+        bar.addSubview(line)
         NSLayoutConstraint.activate([
-            tabs.leadingAnchor.constraint(equalTo: bar.layoutMarginsGuide.leadingAnchor),
-            tabs.trailingAnchor.constraint(equalTo: bar.layoutMarginsGuide.trailingAnchor),
-            tabs.topAnchor.constraint(equalTo: bar.topAnchor, constant: 6),
-            tabs.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -8),
+            row.leadingAnchor.constraint(equalTo: bar.layoutMarginsGuide.leadingAnchor, constant: -10),
+            row.trailingAnchor.constraint(equalTo: bar.layoutMarginsGuide.trailingAnchor),
+            row.topAnchor.constraint(equalTo: bar.topAnchor, constant: 6),
+            row.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -7),
+            line.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+            line.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+            line.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
+            line.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale),
         ])
         return bar
     }
 
+    private func styleTabs() {
+        let said = detail.map(Self.said) ?? 0
+        for (tab, button) in zip(Tab.allCases, tabButtons) {
+            let on = tab == shown
+            var title = AttributedString(tab.title, attributes: AttributeContainer([
+                .font: Fonts.ui(.sansMedium, TypeScale.size(15)),
+                .foregroundColor: on ? Palette.text : Palette.secondary,
+            ]))
+            if tab == .timeline, said > 0 {
+                title += AttributedString(" \(said)", attributes: AttributeContainer([
+                    .font: Fonts.ui(.sansMedium, TypeScale.size(15)), .foregroundColor: Palette.tertiary,
+                ]))
+            }
+            var c = UIButton.Configuration.plain()
+            c.attributedTitle = title
+            c.background.backgroundColor = on ? Palette.chip : .clear
+            c.background.cornerRadius = 9
+            c.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 11, bottom: 6, trailing: 11)
+            button.configuration = c
+            button.accessibilityTraits = on ? [.button, .selected] : .button
+        }
+    }
+
+    /// Comments and reviews that say something: what Timeline holds to read.
+    static func said(_ d: PullRequestDetail) -> Int {
+        d.timeline.filter { $0.kind != .commit && !$0.body.isEmpty }.count
+    }
+
     private func select(_ picked: Tab) {
         shown = picked
+        styleTabs()
         if picked == .code, diff == nil, diffTask == nil, diffError == nil { loadDiff(refresh: false) }
         reload()
         // Scrolled past the header, the new tab starts at its top, under the pinned tabs.
@@ -266,6 +311,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     }
 
     private func reload() {
+        styleTabs()
         rows = detail.map(content) ?? []
         fileRows = shown == .code ? (diff ?? []).indices.map(rows(file:)) : []
         sideways.fit(enabled: shown == .code)
@@ -280,9 +326,17 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
 
     private func content(_ d: PullRequestDetail) -> [Row] {
         switch shown {
-        case .overview:
-            // Labels, reviewers and assignees are on the card under the header.
-            return [d.body.isEmpty ? .note("No description provided.") : .markdown(d.body)]
+        case .summary:
+            var out: [Row] = [.header]
+            if checksOpen {
+                let order: [PullRequestCheckState] = [.failed, .pending, .passed, .skipped]
+                out += d.checks.enumerated()
+                    .sorted { (order.firstIndex(of: $0.element.state)!, $0.offset) < (order.firstIndex(of: $1.element.state)!, $1.offset) }
+                    .map { Row.check($0.element) }
+            }
+            out.append(.descriptionHeading)
+            if !descriptionFolded { out.append(d.body.isEmpty ? .note("No description provided.") : .markdown(d.body)) }
+            return out
         case .timeline:
             var out: [Row] = d.timeline.isEmpty ? [.note("Nothing here yet.")] : d.timeline.map(Row.event)
             if d.actions.comment { out.append(.compose) }
@@ -295,12 +349,6 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             }
             // The files are sections of their own.
             return diff.isEmpty ? [.note("No changes.")] : []
-        case .checks:
-            if d.checks.isEmpty { return [.note("No checks.")] }
-            let order: [PullRequestCheckState] = [.failed, .pending, .passed, .skipped]
-            return d.checks.enumerated()
-                .sorted { (order.firstIndex(of: $0.element.state)!, $0.offset) < (order.firstIndex(of: $1.element.state)!, $1.offset) }
-                .map { Row.check($0.element) }
         }
     }
 
@@ -351,7 +399,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: 1
+        case 0: 0
         case 1: rows.count
         default: fileRows[section - 2].count
         }
@@ -392,13 +440,20 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         guard let d = detail else { return UITableViewCell() }
-        if indexPath.section == 0 {
-            let cell = tableView.dequeueReusableCell(withIdentifier: "header", for: indexPath) as! PullRequestHeaderCell
-            cell.configure(d, card: summaryCard(d))
-            return cell
-        }
         let row = self.row(indexPath)
         switch row {
+        case .header:
+            let cell = tableView.dequeueReusableCell(withIdentifier: "header", for: indexPath) as! PullRequestHeaderCell
+            cell.configure(d, checksOpen: checksOpen, handlers: .init(
+                code: { [weak self] in self?.select(.code) },
+                comments: { [weak self] in self?.select(.timeline) },
+                checks: { [weak self] in
+                    guard let self else { return }
+                    self.checksOpen.toggle()
+                    self.reload()
+                }
+            ))
+            return cell
         case let .markdown(text):
             let cell = tableView.dequeueReusableCell(withIdentifier: "markdown", for: indexPath) as! PullRequestMarkdownCell
             cell.configure(text)
@@ -426,6 +481,13 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             let cell = tableView.dequeueReusableCell(withIdentifier: "plain", for: indexPath)
             cell.backgroundColor = .clear
             cell.accessoryType = .none
+            cell.accessoryView = nil
+            if case .descriptionHeading = row {
+                let chevron = UIImageView(image: UIImage(systemName: descriptionFolded ? "chevron.right" : "chevron.down"))
+                chevron.tintColor = Palette.tertiary
+                chevron.preferredSymbolConfiguration = .init(pointSize: 13, weight: .semibold)
+                cell.accessoryView = chevron
+            }
             cell.contentConfiguration = plainContent(row)
             cell.selectionStyle = selectable(row) ? .default : .none
             if case let .check(check) = row, !check.url.isEmpty { cell.accessoryType = .disclosureIndicator }
@@ -443,6 +505,11 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         case let .note(text):
             c.text = text
             c.textProperties.color = Palette.secondary
+        case .descriptionHeading:
+            c.text = "Description"
+            c.textProperties.font = Fonts.ui(.sansSemibold, TypeScale.size(18))
+            c.directionalLayoutMargins.top = 18
+            c.directionalLayoutMargins.bottom = 2
         case let .heading(text):
             c.text = text
             c.textProperties.font = Fonts.ui(.sansSemibold, TypeScale.size(15))
@@ -472,7 +539,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
 
     private func selectable(_ row: Row) -> Bool {
         switch row {
-        case .compose, .diffRetry: true
+        case .compose, .diffRetry, .descriptionHeading: true
         case let .diffLine(f, l): lineComments && diff?[f].lines[l].kind != .hunk
         case let .check(check): !check.url.isEmpty
         default: false
@@ -488,6 +555,9 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         guard indexPath.section > 0 else { return }
         switch row(indexPath) {
         case .compose: compose()
+        case .descriptionHeading:
+            descriptionFolded.toggle()
+            reload()
         case let .diffLine(f, l): composeLine(file: f, line: l)
         case .diffRetry:
             diffError = nil
@@ -506,16 +576,75 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         if acting {
             let spin = UIActivityIndicatorView(style: .medium)
             spin.startAnimating()
-            navigationItem.rightBarButtonItem = UIBarButtonItem(customView: spin)
-        } else {
-            navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: moreMenu())
+            navigationItem.rightBarButtonItems = [UIBarButtonItem(customView: spin)]
+            return
         }
+        var items = [UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: moreMenu())]
+        if let d = detail, let primary = primary(d) {
+            var c = UIButton.Configuration.filled()
+            c.cornerStyle = .capsule
+            c.baseBackgroundColor = Palette.text
+            c.baseForegroundColor = Palette.background
+            c.image = UIImage(systemName: primary.symbol)
+            c.preferredSymbolConfigurationForImage = .init(pointSize: 12, weight: .semibold)
+            c.imagePadding = 6
+            let font = Fonts.ui(.sansMedium, TypeScale.size(15))
+            c.attributedTitle = AttributedString(primary.title, attributes: AttributeContainer([.font: font]))
+            c.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 14)
+            let button = UIButton(configuration: c, primaryAction: UIAction { _ in primary.run() })
+            items.append(UIBarButtonItem(customView: button))
+        }
+        // The first item sits at the trailing edge: Merge there, ⋯ before it.
+        navigationItem.rightBarButtonItems = items.reversed()
     }
 
-    /// What the header doesn't carry as a button, then the web.
+    private static let methodKey = "pullRequestMergeMethod"
+    private static let methods: [(PullRequestMergeMethod, String, String, String)] = [
+        (.squash, "squash", "Squash and merge", "arrow.down.to.line.compact"),
+        (.merge, "merge", "Create a merge commit", "arrow.triangle.merge"),
+        (.rebase, "rebase", "Rebase and merge", "arrow.triangle.branch"),
+    ]
+
+    private var method: (PullRequestMergeMethod, String, String, String) {
+        let saved = UserDefaults.standard.string(forKey: Self.methodKey)
+        return Self.methods.first { $0.1 == saved } ?? Self.methods[0]
+    }
+
+    /// The action it's ready for, as the navigation bar's button: Merge, else Mark as ready,
+    /// Approve or Reopen.
+    private func primary(_ d: PullRequestDetail) -> (title: String, symbol: String, run: () -> Void)? {
+        let a = d.actions, m = method
+        if a.merge { return ("Merge", "arrow.triangle.merge", { [weak self] in self?.act(.merge(method: m.0), verb: "merge", done: "Merged") }) }
+        if a.ready { return ("Ready", "eye", { [weak self] in self?.act(.ready, verb: "mark as ready", done: "Ready for review") }) }
+        if a.approve { return ("Approve", "checkmark", { [weak self] in self?.act(.approve, verb: "approve", done: "Approved") }) }
+        if a.reopen { return ("Reopen", "arrow.uturn.left", { [weak self] in self?.act(.reopen, verb: "reopen", done: "Reopened") }) }
+        return nil
+    }
+
+    /// What the bar's button isn't (the merge method among them), then the web.
     private func moreMenu() -> UIMenu {
         var actions: [UIMenuElement] = []
         if let a = detail?.actions {
+            let primary = detail.flatMap(primary)?.title
+            if a.merge {
+                let current = method.1
+                actions.append(UIMenu(title: "Merge method", image: UIImage(systemName: "arrow.triangle.merge"), children: Self.methods.map { m in
+                    UIAction(title: m.2, image: UIImage(systemName: m.3), state: m.1 == current ? .on : .off) { [weak self] _ in
+                        UserDefaults.standard.set(m.1, forKey: Self.methodKey)
+                        self?.act(.merge(method: m.0), verb: "merge", done: "Merged")
+                    }
+                }))
+            }
+            if a.approve, primary != "Approve" {
+                actions.append(UIAction(title: "Approve", image: UIImage(systemName: "checkmark")) { [weak self] _ in
+                    self?.act(.approve, verb: "approve", done: "Approved")
+                })
+            }
+            if a.ready, primary != "Ready" {
+                actions.append(UIAction(title: "Mark as Ready", image: UIImage(systemName: "eye")) { [weak self] _ in
+                    self?.act(.ready, verb: "mark as ready", done: "Ready for review")
+                })
+            }
             if a.enableAutoMerge {
                 actions.append(UIAction(title: "Enable Auto-Merge", subtitle: "Squash once the checks pass", image: UIImage(systemName: "clock.arrow.circlepath")) { [weak self] _ in
                     self?.act(.enableAutoMerge, verb: "enable auto-merge", done: "Auto-merge enabled")
@@ -534,6 +663,11 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             if a.comment {
                 actions.append(UIAction(title: "Comment", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in self?.compose() })
             }
+            if a.reopen, primary != "Reopen" {
+                actions.append(UIAction(title: "Reopen", image: UIImage(systemName: "arrow.uturn.left")) { [weak self] _ in
+                    self?.act(.reopen, verb: "reopen", done: "Reopened")
+                })
+            }
             if a.close {
                 actions.append(UIAction(title: "Close", image: UIImage(systemName: "xmark.circle"), attributes: .destructive) { [weak self] _ in self?.confirmClose() })
             }
@@ -546,13 +680,6 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { _ in UIPasteboard.general.string = url },
         ])
         return UIMenu(children: [UIMenu(options: .displayInline, children: actions), web])
-    }
-
-    /// t3code's list card: reviewers, assignees, labels, conflicts, and the action.
-    private func summaryCard(_ d: PullRequestDetail) -> UIView {
-        PullRequestSummaryCard(d, acting: acting, handlers: .init(
-            act: { [weak self] action, verb, done in self?.act(action, verb: verb, done: done) }
-        ))
     }
 
     private func confirmClose() {
@@ -586,7 +713,6 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     private func setActing(_ on: Bool) {
         acting = on
         updateNavItems()
-        if detail != nil, table.numberOfSections > 0 { table.reloadRows(at: [IndexPath(row: 0, section: 0)], with: .none) }
     }
 
     private func alert(_ title: String, _ message: String) {
@@ -787,105 +913,178 @@ private func plainBackground(_ cell: UITableViewCell) {
     cell.selectionStyle = .none
 }
 
-/// Repository and number, the title, state, author, branches and size, what blocks it, the
-/// actions it offers.
+/// Summary's head: the title; the author, when and where it stands; then Branch, Reviewers,
+/// Comments and Checks as label rows over a hairline.
 final class PullRequestHeaderCell: UITableViewCell {
-    private let source = UILabel()
+    struct Handlers {
+        var code: () -> Void
+        var comments: () -> Void
+        var checks: () -> Void
+    }
+
     private let title = UILabel()
-    private let state = UIButton(configuration: .tinted())
-    private let avatar = AvatarView()
-    private let author = UILabel()
-    private let branches = UILabel()
-    private let stats = UILabel()
-    private let card = UIView()
+    private let avatar = AvatarView(side: 20)
+    private let byline = UILabel()
+    private let facts = UIStackView()
+    private var handlers: Handlers?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         plainBackground(self)
-        source.font = Fonts.ui(.sans, TypeScale.size(13.5))
-        source.textColor = Palette.secondary
-        source.lineBreakMode = .byTruncatingMiddle
-        title.font = Fonts.ui(.sansSemibold, TypeScale.size(20))
+        title.font = Fonts.ui(.sansBold, TypeScale.size(20))
         title.textColor = Palette.text
         title.numberOfLines = 0
-        state.isUserInteractionEnabled = false
-        author.font = Fonts.ui(.sansMedium, TypeScale.size(14))
-        author.textColor = Palette.text
-        author.lineBreakMode = .byTruncatingTail
-        branches.font = Fonts.ui(.mono, TypeScale.size(12.5))
-        branches.textColor = Palette.secondary
-        branches.lineBreakMode = .byTruncatingMiddle
-        branches.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        stats.setContentCompressionResistancePriority(.required, for: .horizontal)
-        stats.setContentHuggingPriority(.required, for: .horizontal)
-        for v in [state, avatar] as [UIView] { v.setContentHuggingPriority(.required, for: .horizontal) }
-        state.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let who = UIStackView(arrangedSubviews: [state, avatar, author, UIView()])
+        byline.font = Fonts.ui(.sans, TypeScale.size(15))
+        byline.textColor = Palette.secondary
+        byline.numberOfLines = 0
+        avatar.setContentHuggingPriority(.required, for: .horizontal)
+        let who = UIStackView(arrangedSubviews: [avatar, byline])
         who.spacing = 8
         who.alignment = .center
-        who.setCustomSpacing(10, after: state)
-        who.setCustomSpacing(6, after: avatar)
-        let refs = UIStackView(arrangedSubviews: [branches, stats])
-        refs.spacing = 10
-        refs.alignment = .firstBaseline
-        let column = UIStackView(arrangedSubviews: [source, title, who, refs, card])
+        facts.axis = .vertical
+        let line = UIView()
+        line.backgroundColor = Palette.hairline
+        line.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale).isActive = true
+        let column = UIStackView(arrangedSubviews: [title, who, facts, line])
         column.axis = .vertical
-        column.spacing = 8
-        column.setCustomSpacing(4, after: source)
-        column.setCustomSpacing(16, after: refs)
+        column.spacing = 10
+        column.setCustomSpacing(12, after: who)
+        column.setCustomSpacing(12, after: facts)
         column.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(column)
         NSLayoutConstraint.activate([
             column.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
             column.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
-            column.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
-            column.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+            column.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
+            column.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ d: PullRequestDetail, card summary: UIView) {
-        let mark = d.provider == "gitlab" ? "!" : "#"
-        source.text = "\(d.repository) \(mark)\(d.number) · opened \(PullRequestViewController.ago(d.createdAtMs))"
+    func configure(_ d: PullRequestDetail, checksOpen: Bool, handlers: Handlers) {
+        self.handlers = handlers
         title.text = d.title
-
-        let (word, tone): (String, UIColor) = switch d.state {
-        case .merged: ("Merged", Palette.projectDots[2])
-        case .closed: ("Closed", Palette.danger)
-        case .open: d.isDraft ? ("Draft", Palette.secondary) : ("Open", Palette.success)
-        }
-        var c = UIButton.Configuration.tinted()
-        c.cornerStyle = .capsule
-        c.baseForegroundColor = tone
-        c.baseBackgroundColor = tone
-        c.image = PRIcon.image(side: 14).withRenderingMode(.alwaysTemplate)
-        c.imagePadding = 5
-        c.title = word
-        let font = Fonts.ui(.sansMedium, TypeScale.size(13))
-        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { var a = $0; a.font = font; return a }
-        c.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 9, bottom: 4, trailing: 10)
-        state.configuration = c
-
         avatar.load(d.author.avatarUrl, name: d.author.login)
-        author.text = d.author.login
 
-        let refs = NSMutableAttributedString(string: d.headBranch, attributes: [.foregroundColor: Palette.text])
-        refs.append(NSAttributedString(string: " → ", attributes: [.foregroundColor: Palette.tertiary]))
-        refs.append(NSAttributedString(string: d.baseBranch, attributes: [.foregroundColor: Palette.secondary]))
-        branches.attributedText = refs
-        stats.attributedText = PullRequestViewController.stats(d.additions, d.deletions, size: TypeScale.size(12.5))
+        let font = Fonts.ui(.sans, TypeScale.size(15))
+        let text = NSMutableAttributedString(string: d.author.login, attributes: [.font: font, .foregroundColor: Palette.text])
+        let dot = { NSAttributedString(string: " · ", attributes: [.font: font, .foregroundColor: Palette.tertiary]) }
+        let say = { (word: String, tone: UIColor) in
+            text.append(dot())
+            text.append(NSAttributedString(string: word, attributes: [.font: font, .foregroundColor: tone]))
+        }
+        say(PullRequestViewController.ago(d.updatedAtMs), Palette.secondary)
+        switch d.state {
+        case .merged: say("Merged", Palette.projectDots[2])
+        case .closed: say("Closed", Palette.danger)
+        case .open: say(d.isDraft ? "Draft" : "Ready for review", Palette.secondary)
+        }
+        if d.state == .open, d.review == .approved { say("Approved", Palette.success) }
+        if d.state == .open, d.mergeable == .conflicting { say("Conflicts", Palette.danger) }
+        byline.attributedText = text
 
-        card.subviews.forEach { $0.removeFromSuperview() }
-        summary.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(summary)
+        facts.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        // Head › base and the lines it changes; a tap shows the code.
+        let branch = NSMutableAttributedString(string: d.headBranch, attributes: [.foregroundColor: Palette.text])
+        branch.append(NSAttributedString(string: "  ›  ", attributes: [.foregroundColor: Palette.tertiary]))
+        branch.append(NSAttributedString(string: d.baseBranch, attributes: [.foregroundColor: Palette.text]))
+        let n = { (v: UInt64) in v.formatted(.number.locale(Locale(identifier: "en_US"))) }
+        branch.append(NSAttributedString(string: "  +\(n(d.additions))", attributes: [.foregroundColor: Palette.success]))
+        branch.append(NSAttributedString(string: " -\(n(d.deletions))", attributes: [.foregroundColor: Palette.danger]))
+        facts.addArrangedSubview(Self.fact("arrow.triangle.branch", Palette.secondary, "Branch", Self.link(branch) { [weak self] in self?.handlers?.code() }))
+
+        if !d.reviewPeople.isEmpty {
+            let people = UIStackView()
+            people.spacing = 14
+            people.alignment = .center
+            for reviewer in d.reviewPeople.prefix(2) {
+                let face = AvatarView(side: 20)
+                face.load(reviewer.person.avatarUrl, name: reviewer.person.login)
+                face.setContentHuggingPriority(.required, for: .horizontal)
+                let name = UILabel()
+                name.text = reviewer.person.login
+                name.font = font
+                name.textColor = Palette.text
+                name.lineBreakMode = .byTruncatingTail
+                name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                let one = UIStackView(arrangedSubviews: [face, name])
+                one.spacing = 8
+                one.alignment = .center
+                people.addArrangedSubview(one)
+            }
+            if d.reviewPeople.count > 2 {
+                let more = UILabel()
+                more.text = "+\(d.reviewPeople.count - 2)"
+                more.font = font
+                more.textColor = Palette.secondary
+                more.setContentHuggingPriority(.required, for: .horizontal)
+                people.addArrangedSubview(more)
+            }
+            facts.addArrangedSubview(Self.fact("person.2", Palette.secondary, "Reviewers", people))
+        }
+
+        let said = PullRequestViewController.said(d)
+        let comments = said == 0 ? "No comments" : said == 1 ? "1 comment" : "\(said) comments"
+        facts.addArrangedSubview(Self.fact("text.bubble", Palette.secondary, "Comments", Self.link(
+            NSAttributedString(string: comments, attributes: [.foregroundColor: Palette.text])
+        ) { [weak self] in self?.handlers?.comments() }))
+
+        if let (words, state) = Self.checks(d.checks) {
+            let (symbol, tone) = PullRequestViewController.glyph(state)
+            let label = NSMutableAttributedString(string: words, attributes: [.foregroundColor: Palette.text])
+            label.append(NSAttributedString(string: checksOpen ? "  ⌄" : "  ›", attributes: [.foregroundColor: Palette.tertiary]))
+            facts.addArrangedSubview(Self.fact(symbol, tone, "Checks", Self.link(label) { [weak self] in self?.handlers?.checks() }))
+        }
+    }
+
+    /// How the checks went, and the state whose glyph says it.
+    private static func checks(_ checks: [PullRequestCheck]) -> (String, PullRequestCheckState)? {
+        guard !checks.isEmpty else { return nil }
+        let count = { (s: PullRequestCheckState) in checks.filter { $0.state == s }.count }
+        let some = { (k: Int, what: String) in "\(k) check\(k == 1 ? "" : "s") \(what)" }
+        if count(.failed) > 0 { return (some(count(.failed), "failed"), .failed) }
+        if count(.pending) > 0 { return (some(count(.pending), "running"), .pending) }
+        if count(.passed) > 0 { return ("All checks passed", .passed) }
+        return ("Checks skipped", .skipped)
+    }
+
+    /// A value that does something when tapped.
+    private static func link(_ text: NSAttributedString, _ run: @escaping () -> Void) -> UIView {
+        var c = UIButton.Configuration.plain()
+        let styled = NSMutableAttributedString(attributedString: text)
+        styled.addAttribute(.font, value: Fonts.ui(.sans, TypeScale.size(15)), range: NSRange(location: 0, length: styled.length))
+        c.attributedTitle = AttributedString(styled)
+        c.contentInsets = .zero
+        c.titleLineBreakMode = .byTruncatingMiddle
+        let button = UIButton(configuration: c, primaryAction: UIAction { _ in run() })
+        button.contentHorizontalAlignment = .leading
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return button
+    }
+
+    /// One label row: its glyph and name in a column, the value beside it.
+    private static func fact(_ symbol: String, _ tint: UIColor, _ name: String, _ value: UIView) -> UIView {
+        let icon = UIImageView(image: UIImage(systemName: symbol))
+        icon.tintColor = tint
+        icon.preferredSymbolConfiguration = .init(pointSize: 14, weight: .regular)
+        icon.contentMode = .center
+        let label = UILabel()
+        label.text = name
+        label.font = Fonts.ui(.sans, TypeScale.size(15))
+        label.textColor = Palette.secondary
+        let key = UIStackView(arrangedSubviews: [icon, label])
+        key.spacing = 8
+        key.alignment = .center
+        let row = UIStackView(arrangedSubviews: [key, value])
+        row.spacing = 12
+        row.alignment = .center
         NSLayoutConstraint.activate([
-            summary.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            summary.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            summary.topAnchor.constraint(equalTo: card.topAnchor),
-            summary.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 20),
+            key.widthAnchor.constraint(equalToConstant: 112),
+            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
         ])
+        return row
     }
 }
 
