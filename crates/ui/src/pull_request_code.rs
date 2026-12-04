@@ -258,7 +258,7 @@ fn counts(additions: u64, deletions: u64, size: f32, theme: &Theme) -> gpui::Div
         .flex()
         .gap(px(6.0))
         .font_family(theme.font_mono.clone())
-        .text_size(px(size))
+        .text_size(crate::typography::ui_rems(size))
         .when(additions > 0, |el| {
             el.child(
                 div()
@@ -760,7 +760,7 @@ impl PullRequestDetailPage {
                     .into_any_element()
             }
             Some(CodeImage::Failed(why)) => div()
-                .text_size(px(12.0))
+                .text_size(crate::typography::ui_rems(13.0))
                 .text_color(theme.text_muted)
                 .child(why.clone())
                 .into_any_element(),
@@ -1044,7 +1044,7 @@ impl PullRequestDetailPage {
                     .flex()
                     .overflow_hidden()
                     .font_family(theme.font_mono.clone())
-                    .text_size(px(12.0))
+                    .text_size(crate::typography::ui_rems(13.0))
                     .whitespace_nowrap()
                     .gap(px(6.0))
                     // Linear's order: the name, then where it lives.
@@ -1058,7 +1058,7 @@ impl PullRequestDetailPage {
                             .child(directory),
                     ),
             )
-            .child(counts(additions, deletions, 11.0, theme))
+            .child(counts(additions, deletions, 12.0, theme))
             .child(self.viewed_toggle(file, prefix, theme, cx))
             .when(full_source(self.parsed_diff(), file).is_some(), |el| {
                 el.child(action("pr-preview", "Preview", theme).on_click(cx.listener(
@@ -1134,7 +1134,7 @@ impl PullRequestDetailPage {
             .rounded(px(6.0))
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
-            .text_size(px(11.5))
+            .text_size(crate::typography::ui_rems(12.5))
             .text_color(tone)
             .when(state == Viewed::Changed, |el| {
                 el.tooltip(crate::settings::widgets::text_tooltip(
@@ -1265,7 +1265,7 @@ impl PullRequestDetailPage {
                 div()
                     .px(px(8.0))
                     .py(px(6.0))
-                    .text_size(px(12.0))
+                    .text_size(crate::typography::ui_rems(13.0))
                     .text_color(theme.text_muted)
                     .child("No matching files"),
             );
@@ -1280,7 +1280,7 @@ impl PullRequestDetailPage {
                     .gap(px(6.0))
                     .pl(px(8.0 + depth as f32 * TREE_INDENT))
                     .pr(px(8.0))
-                    .text_size(px(12.0))
+                    .text_size(crate::typography::ui_rems(13.0))
                     .text_color(theme.text_muted)
                     .child(
                         crate::file_icons::icon(
@@ -1315,7 +1315,7 @@ impl PullRequestDetailPage {
                         .pl(px(8.0 + depth as f32 * TREE_INDENT))
                         .pr(px(8.0))
                         .rounded(px(6.0))
-                        .text_size(px(12.0))
+                        .text_size(crate::typography::ui_rems(13.0))
                         .text_color(if selected { theme.text } else { theme.text_dim })
                         .when(selected, |el| el.bg(theme.glass_hover()))
                         .cursor_pointer()
@@ -1329,7 +1329,7 @@ impl PullRequestDetailPage {
                             .flex_none(),
                         )
                         .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
-                        .child(counts(additions, deletions, 10.0, theme))
+                        .child(counts(additions, deletions, 11.0, theme))
                         .on_click(cx.listener(move |page, _, window, cx| {
                             page.select_code_file(index, cx);
                             if !wide {
@@ -1365,7 +1365,7 @@ impl PullRequestDetailPage {
                     .items_center()
                     .gap(px(8.0))
                     .px(px(8.0))
-                    .text_size(px(12.0))
+                    .text_size(crate::typography::ui_rems(13.0))
                     .child(div().font_weight(gpui::FontWeight::MEDIUM).child("Files"))
                     .child(
                         div()
@@ -1373,7 +1373,7 @@ impl PullRequestDetailPage {
                             .text_color(theme.text_muted)
                             .child(file_count.to_string()),
                     )
-                    .child(counts(additions, deletions, 11.0, theme)),
+                    .child(counts(additions, deletions, 12.0, theme)),
             )
             .child(
                 // The shared input grows along its parent axis; this parent is a column.
@@ -1501,7 +1501,7 @@ impl PullRequestDetailPage {
                     .min_w_0()
                     .truncate()
                     .px(px(4.0))
-                    .text_size(px(12.0))
+                    .text_size(crate::typography::ui_rems(13.0))
                     .text_color(theme.text_muted)
                     .child(if loading {
                         "Loading changes…".to_owned()

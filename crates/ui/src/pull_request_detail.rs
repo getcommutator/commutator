@@ -157,6 +157,9 @@ const TABS: [(Tab, &str); 4] = [
 
 /// The body's side padding.
 const PAD: f32 = 16.0;
+/// Descriptions and comments at 14/22.4 instead of the chat's 15/24, so the
+/// prose sits one step above the page's 13 px controls.
+pub(crate) const PROSE_SCALE: f32 = 14.0 / 15.0;
 /// A push of more commits than this (and one) shows this many and folds the rest.
 const PUSH_FOLD: usize = 5;
 /// Room under the Code tab's stream and the comment dock.
@@ -804,14 +807,14 @@ impl PullRequestDetailPage {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(crate::typography::ui_rems(12.0))
+                            .text_size(crate::typography::ui_rems(13.0))
                             .text_color(theme.text_muted)
                             .child(repo),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .text_size(crate::typography::ui_rems(12.0))
+                            .text_size(crate::typography::ui_rems(13.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme.text.opacity(0.85))
                             .child(shown_number),
@@ -1312,7 +1315,7 @@ impl PullRequestDetailPage {
             .items_center()
             .gap(px(6.0))
             .min_w_0()
-            .text_size(px(12.0))
+            .text_size(crate::typography::ui_rems(13.0))
             .text_color(theme.text_faint)
             .child(states)
             .when(!author.login.is_empty(), |el| {
@@ -1338,7 +1341,7 @@ impl PullRequestDetailPage {
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .text_size(px(12.0))
+                .text_size(crate::typography::ui_rems(13.0))
                 .font_family(mono.clone())
                 .text_color(theme.text_faint)
                 .child(branch_chip("pr-head-base", &d.base_ref_name, theme).flex_none())
@@ -1384,8 +1387,8 @@ impl PullRequestDetailPage {
                             .debug_selector(|| "pr-detail-title".into())
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(16.0))
-                            .line_height(px(22.0))
+                            .text_size(crate::typography::ui_rems(18.0))
+                            .line_height(crate::typography::ui_rems(24.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .child(linked_title(
@@ -1448,7 +1451,7 @@ impl PullRequestDetailPage {
                 .items_center()
                 .gap(px(8.0))
                 .rounded(px(6.0))
-                .text_size(px(13.0))
+                .text_size(crate::typography::ui_rems(14.0))
                 .text_color(theme.text)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
@@ -1659,7 +1662,7 @@ impl PullRequestDetailPage {
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .text_size(px(12.0))
+                .text_size(crate::typography::ui_rems(13.0))
                 .cursor_pointer()
                 .child(
                     icon(icons::LUCIDE_FILE_TEXT)
@@ -1720,7 +1723,7 @@ impl PullRequestDetailPage {
                     .items_center()
                     .gap(px(5.0))
                     .rounded(px(6.0))
-                    .text_size(px(12.0))
+                    .text_size(crate::typography::ui_rems(13.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     // The Checks tab wears how they went, named by a tooltip.
                     .when_some(
@@ -1896,7 +1899,7 @@ impl PullRequestDetailPage {
                 .border_1()
                 .border_color(theme.border)
                 .cursor_pointer()
-                .text_size(px(11.5))
+                .text_size(crate::typography::ui_rems(12.5))
                 .text_color(theme.text_muted)
                 .hover(move |s| s.bg(hover).text_color(text))
                 .tooltip(widgets::text_tooltip("Copy the checkout command"))
@@ -1961,7 +1964,7 @@ impl PullRequestDetailPage {
                         .pb(px(12.0))
                         .border_b_1()
                         .border_color(theme.border)
-                        .text_size(px(12.0))
+                        .text_size(crate::typography::ui_rems(13.0))
                         .children(facts.into_iter().flatten()),
                 )
             })
@@ -1969,7 +1972,7 @@ impl PullRequestDetailPage {
                 div()
                     .id("pr-description")
                     .debug_selector(|| "pr-description".into())
-                    .text_size(px(13.0))
+                    .text_size(crate::typography::ui_rems(14.0))
                     .child(description),
             )
             .into_any_element()
@@ -2105,7 +2108,7 @@ impl PullRequestDetailPage {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .text_size(px(12.0))
+            .text_size(crate::typography::ui_rems(13.0))
             .text_color(theme.text_muted)
             .child(if card {
                 crate::pull_requests::avatar(event.avatar.clone(), &event.who, 20.0, &theme)
@@ -2149,7 +2152,7 @@ impl PullRequestDetailPage {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .text_size(px(12.0))
+                    .text_size(crate::typography::ui_rems(13.0))
                     .children(c.iter().take(shown).map(|(sha, headline)| {
                         div()
                             .flex()
@@ -2213,7 +2216,7 @@ impl PullRequestDetailPage {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .text_size(px(11.5))
+                    .text_size(crate::typography::ui_rems(12.5))
                     .text_color(theme.text_muted)
                     .child(
                         div()
@@ -2248,7 +2251,7 @@ impl PullRequestDetailPage {
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .text_size(px(13.0))
+                    .text_size(crate::typography::ui_rems(14.0))
                     .text_color(theme.text)
                     .children(thread)
                     .child(rich_text(
@@ -2299,13 +2302,13 @@ impl PullRequestDetailPage {
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .text_size(px(12.0))
+            .text_size(crate::typography::ui_rems(13.0))
             .child(
                 div()
                     .pb(px(4.0))
                     .flex()
                     .items_center()
-                    .text_size(px(11.0))
+                    .text_size(crate::typography::ui_rems(12.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text_faint)
                     .child(div().flex_1().child("Checks"))
@@ -2427,7 +2430,7 @@ impl PullRequestDetailPage {
             .gap(px(8.0))
             .border_t_1()
             .border_color(theme.border)
-            .text_size(px(12.0));
+            .text_size(crate::typography::ui_rems(13.0));
         let acting = self.acting;
         let hover = theme.element_hover;
         if detail.is_draft {
@@ -2665,7 +2668,7 @@ fn pill(glyph: &'static str, label: &'static str, color: gpui::Hsla) -> gpui::Di
         // A wash alone: an outline on top made the pill read cheap.
         .bg(color.opacity(0.12))
         .text_color(color)
-        .text_size(px(12.0))
+        .text_size(crate::typography::ui_rems(13.0))
         .font_weight(gpui::FontWeight::MEDIUM)
         .child(icon(glyph).size(px(13.0)).text_color(color))
         .child(label)
@@ -2948,6 +2951,7 @@ fn rich_text(
         workspace_root: None,
         code: None,
         math,
+        scale: PROSE_SCALE,
         copy: Some(crate::markdown::render::CopyUi {
             handler: Rc::new(|_, code, _, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.to_string()))
@@ -3070,7 +3074,7 @@ impl Render for PullRequestDetailPage {
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .text_size(px(13.0))
+            .text_size(crate::typography::ui_rems(14.0))
             .text_color(theme.text);
         if let Some(error) = &self.error {
             body = body
@@ -3281,7 +3285,7 @@ impl Render for PullRequestDetailPage {
                                             .min_w_0()
                                             .truncate()
                                             .font_family(theme.font_mono.clone())
-                                            .text_size(px(12.0))
+                                            .text_size(crate::typography::ui_rems(13.0))
                                             .child(path.clone()),
                                     )
                                     .child(action("pr-preview-close", "Close", &theme).on_click(

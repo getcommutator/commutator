@@ -238,7 +238,7 @@ fn placeholder(label: String, theme: &Theme) -> AnyElement {
         .p(px(16.0))
         .rounded(px(8.0))
         .bg(theme.glass_hover())
-        .text_size(px(12.0))
+        .text_size(crate::typography::ui_rems(13.0))
         .text_color(theme.text_muted)
         .child(label)
         .into_any_element()
@@ -574,7 +574,7 @@ pub(super) fn render_description(
                 if !label.trim().is_empty() {
                     card = card.child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(crate::typography::ui_rems(13.0))
                             .text_color(theme.text_muted)
                             .child(label),
                     );
@@ -779,6 +779,7 @@ mod tests {
                 workspace_root: None,
                 code: None,
                 math: Default::default(),
+                scale: crate::pull_request_detail::PROSE_SCALE,
             };
             div().size_full().p(px(24.0)).child(render_description(
                 &parse_description(&self.description),

@@ -7327,6 +7327,7 @@ impl Transcript {
             workspace_root,
             code: (!code.is_empty()).then_some(code),
             math: crate::settings::math_style(cx),
+            scale: 1.0,
         };
         let highlight = self.code_highlight_for(row_id, &tree, None, cx);
         let entity_id = cx.entity_id();
@@ -8368,6 +8369,7 @@ impl Transcript {
                     workspace_root: workspace_root.clone(),
                     code,
                     math: crate::settings::math_style(cx),
+                    scale: 1.0,
                 };
                 let highlight = self.code_highlight_for(&row.id, &tree, Some(*block_ix), cx);
                 render::render_block(
@@ -8439,6 +8441,7 @@ impl Transcript {
                     workspace_root: workspace_root.clone(),
                     code,
                     math: crate::settings::math_style(cx),
+                    scale: 1.0,
                 };
                 if seed_history && let Some(veil) = &veil {
                     let historical = &self.historical_markdown[&row.id];

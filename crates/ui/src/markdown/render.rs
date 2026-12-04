@@ -103,6 +103,9 @@ pub struct RenderOptions {
     /// Whether and in which face formulas typeset; owners fill it from
     /// [`crate::settings::math_style`].
     pub math: super::math::MathStyle,
+    /// Multiplies the prose sizes (body, headings, tables, list markers);
+    /// 1.0 is the chat's 15/24. Code blocks keep the code font size.
+    pub scale: f32,
 }
 
 #[derive(Clone)]
@@ -414,6 +417,7 @@ impl RenderOptions {
             workspace_root: None,
             code: None,
             math: super::math::MathStyle::default(),
+            scale: 1.0,
         }
     }
 }
@@ -671,7 +675,7 @@ pub fn render_block(
                     div()
                         .flex_none()
                         .min_w(px(18.0))
-                        .h(px(MD_LINE_HEIGHT))
+                        .h(px(MD_LINE_HEIGHT * opts.scale))
                         .flex()
                         .items_center()
                         .child(
@@ -723,8 +727,8 @@ pub fn render_block(
                         Some(start) => div()
                             .flex_none()
                             .min_w(px(18.0))
-                            .text_size(crate::typography::ui_rems(MD_TEXT_SIZE))
-                            .line_height(crate::typography::ui_rems(MD_LINE_HEIGHT))
+                            .text_size(crate::typography::ui_rems(MD_TEXT_SIZE * opts.scale))
+                            .line_height(crate::typography::ui_rems(MD_LINE_HEIGHT * opts.scale))
                             .text_color(theme.accent)
                             .child(SharedString::from(format!("{}.", start + item_ix as u64)))
                             .into_any_element(),
@@ -734,7 +738,7 @@ pub fn render_block(
                             // 12px from the text, not 20.
                             .min_w(px(10.0))
                             // Center the disc on the first text line's cap band.
-                            .h(px(MD_LINE_HEIGHT))
+                            .h(px(MD_LINE_HEIGHT * opts.scale))
                             .flex()
                             .items_center()
                             .child(
@@ -968,7 +972,8 @@ fn render_table(
     // column may not shrink below it (its slot would wrap and the formula
     // paint over the next column).
     let mut widest_formula = vec![0.0f32; cols];
-    let cell_font_size = crate::typography::ui_rems(MD_TEXT_SIZE).to_pixels(window.rem_size());
+    let cell_font_size =
+        crate::typography::ui_rems(MD_TEXT_SIZE * opts.scale).to_pixels(window.rem_size());
     for (r, row) in all.iter().enumerate() {
         let weight = if has_header && r == 0 {
             TABLE_HEADER_WEIGHT
@@ -1039,7 +1044,7 @@ fn render_table(
                         super::link_presentation::present(
                             &flat,
                             px(560.),
-                            px(MD_TEXT_SIZE),
+                            px(MD_TEXT_SIZE * opts.scale),
                             window,
                             opts,
                         )
@@ -1054,7 +1059,7 @@ fn render_table(
                 };
                 let width = f32::from(
                     text_system
-                        .shape_line(line, px(MD_TEXT_SIZE), &flat.runs, None)
+                        .shape_line(line, px(MD_TEXT_SIZE * opts.scale), &flat.runs, None)
                         .width(),
                 );
                 if width > *natural {
@@ -1099,8 +1104,8 @@ fn render_table(
                 .flex_basis(px(0.0))
                 .min_w(px(geo.minimums[c]))
                 .p(px(TABLE_CELL_PADDING))
-                .text_size(crate::typography::ui_rems(MD_TEXT_SIZE))
-                .line_height(crate::typography::ui_rems(MD_LINE_HEIGHT));
+                .text_size(crate::typography::ui_rems(MD_TEXT_SIZE * opts.scale))
+                .line_height(crate::typography::ui_rems(MD_LINE_HEIGHT * opts.scale));
             // A centered or right-aligned line shifts its glyphs but not the
             // slot positions formulas are placed by: cells with formulas
             // stay left-aligned so the two agree.
@@ -1138,8 +1143,8 @@ fn render_table(
                 cell = cell
                     .line_height(crate::typography::ui_rems(super::math::line_height(
                         flat,
-                        MD_LINE_HEIGHT,
-                        MD_TEXT_SIZE,
+                        MD_LINE_HEIGHT * opts.scale,
+                        MD_TEXT_SIZE * opts.scale,
                         window,
                     )))
                     .child(flat_text_element(
@@ -2272,6 +2277,7 @@ fn text_element(
     theme: &Theme,
     window: &Window,
 ) -> AnyElement {
+    let (size, line_height) = (size * opts.scale, line_height * opts.scale);
     if let Some(image_ui) = opts.media.as_ref().and_then(|media| media.image.as_ref()) {
         if runs.iter().any(|run| run.style.image.is_some()) {
             let mut elements = Vec::new();
