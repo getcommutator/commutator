@@ -49,7 +49,9 @@ run: $(ICNS)
 dmg: app
 	rm -rf target/dmg && mkdir -p target/dmg && ditto $(APP) target/dmg/$(notdir $(APP))
 	ln -s /Applications target/dmg/Applications  # drag-to-install target
-	hdiutil create -volname Commutator -srcfolder target/dmg -ov -format UDZO target/Commutator-$(VERSION).dmg
+	cp dist/macos/dmg/DS_Store target/dmg/.DS_Store  # the window's committed layout
+	mkdir -p target/dmg/.background && cp dist/macos/dmg/background.png target/dmg/.background/
+	dist/macos/dmg/package.sh target/dmg target/Commutator-$(VERSION).dmg
 
 # One-time: xcrun notarytool store-credentials $(NOTARY_PROFILE) --apple-id <id> --team-id Z7PK4B5KU2
 notarize: dmg

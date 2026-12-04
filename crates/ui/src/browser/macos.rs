@@ -542,7 +542,7 @@ impl NativePage {
             };
             let browser_key = matches!(
                 combo.as_str(),
-                "cmd-l" | "cmd-t" | "cmd-w" | "cmd-[" | "cmd-]" | "cmd-shift-r" | "cmd-k" | "cmd-,"
+                "cmd-l" | "cmd-t" | "cmd-w" | "cmd-[" | "cmd-]" | "cmd-r" | "cmd-shift-r" | "cmd-k" | "cmd-,"
                     | "cmd-alt-i" | "cmd-=" | "cmd--" | "cmd-0"
             );
             let app_key = monitor_shortcuts

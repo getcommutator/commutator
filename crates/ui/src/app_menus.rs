@@ -150,7 +150,9 @@ fn close_active_tab(cx: &mut App) {
         if let Some(window) = window.downcast::<shell::Shell>() {
             window
                 .update(cx, |shell, window, cx| {
-                    if shell.close_focused_bottom_terminal_tab(window, cx) {
+                    if shell.close_focused_bottom_terminal_tab(window, cx)
+                        || shell.close_focused_right_surface(window, cx)
+                    {
                         return;
                     }
                     if shell.close_active_project_chat_tab(cx) {
