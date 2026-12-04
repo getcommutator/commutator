@@ -346,6 +346,7 @@ mod tests {
             review_decision: Default::default(),
             additions: 0,
             deletions: 0,
+            changed_files: 0,
             mergeability: ChangeRequestMergeability::Unknown,
             created_at: DateTime::UNIX_EPOCH,
             updated_at: DateTime::UNIX_EPOCH,

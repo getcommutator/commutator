@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use commutator_proto::{
     ChangeRequestState, ChangeRequestSummary, Chat, CheckoutChangeRequestStatus, Space,
+    change_request_assessment::{ChangeRequestCi, CiState},
 };
 use gpui::{AnyElement, Context, Render, SharedString, Window, div, prelude::*, px};
 
@@ -38,6 +39,94 @@ pub(crate) fn merged_color(theme: &Theme) -> gpui::Hsla {
         0.17,
         300.0,
     )
+}
+
+/// The checks ring's arcs as `(share, color)`: the counts when the engine
+/// sends them, else one full arc in the rollup's color; empty without checks.
+fn checks_segments(ci: &ChangeRequestCi, theme: &Theme) -> Vec<(f32, gpui::Hsla)> {
+    let (passed, failed, pending) = if ci.passed + ci.failed > 0 {
+        (ci.passed, ci.failed, ci.pending())
+    } else {
+        match ci.state {
+            CiState::Passed | CiState::Skipped => (1, 0, 0),
+            CiState::Failed => (0, 1, 0),
+            CiState::Pending => (0, 0, 1),
+            CiState::NoChecks | CiState::Unknown => return Vec::new(),
+        }
+    };
+    let total = (passed + failed + pending) as f32;
+    [(passed, theme.success), (failed, theme.danger), (pending, theme.warning)]
+        .into_iter()
+        .filter(|&(n, _)| n > 0)
+        .map(|(n, color)| (n as f32 / total, color))
+        .collect()
+}
+
+/// A pull request's checks ring and size, `◔ +4.1k −72 ~70`, for the board's
+/// rows and the session card. `changed_files` is `0` from older engines.
+pub(crate) fn change_request_stats(
+    id: impl Into<gpui::ElementId>,
+    ci: &ChangeRequestCi,
+    (additions, deletions, changed_files): (u64, u64, u64),
+    theme: &Theme,
+) -> AnyElement {
+    let segments = checks_segments(ci, theme);
+    if segments.is_empty() && additions + deletions + changed_files == 0 {
+        return div().into_any_element();
+    }
+    let core = match ci.state {
+        CiState::Failed => theme.danger,
+        CiState::Pending => theme.warning,
+        CiState::Passed | CiState::Skipped => theme.success,
+        _ => theme.text_faint,
+    };
+    let mut tip: Vec<String> = Vec::new();
+    if ci.passed + ci.failed > 0 {
+        for (n, what) in [(ci.passed, "passed"), (ci.failed, "failed"), (ci.pending(), "running")] {
+            if n > 0 {
+                tip.push(format!("{n} {what}"));
+            }
+        }
+    } else if !segments.is_empty() {
+        tip.push(ci.state.label().to_owned());
+    }
+    if changed_files > 0 {
+        tip.push(format!(
+            "{changed_files} file{}",
+            if changed_files == 1 { "" } else { "s" }
+        ));
+    }
+    let stat = |text: String, color: gpui::Hsla| div().text_color(color).child(SharedString::from(text));
+    let short = crate::pull_requests::short_count;
+    div()
+        .id(id.into())
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .h(px(20.0))
+        .pl(px(if segments.is_empty() { 7.0 } else { 4.0 }))
+        .pr(px(7.0))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border)
+        .font_family(theme.font_mono.clone())
+        .text_size(px(11.5))
+        .when(!segments.is_empty(), |pill| {
+            pill.child(crate::loaders::segmented_ring(13.0, segments, core.opacity(0.7)))
+        })
+        // Older engines send no size to the session card.
+        .when(additions + deletions > 0, |pill| {
+            pill.child(stat(format!("+{}", short(additions)), crate::changes::add_color(theme)))
+                .child(stat(format!("−{}", short(deletions)), crate::changes::del_color(theme)))
+        })
+        .when(changed_files > 0, |pill| {
+            pill.child(stat(format!("~{}", short(changed_files)), theme.warning))
+        })
+        .when(!tip.is_empty(), |pill| {
+            pill.tooltip(crate::settings::widgets::text_tooltip(tip.join(" · ")))
+        })
+        .into_any_element()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

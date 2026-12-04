@@ -1376,6 +1376,11 @@ pub struct ChangeRequestSignals {
     pub review_requested_of_viewer: Option<bool>,
     /// The checks' rollup.
     pub ci: crate::change_request_assessment::CiState,
+    /// The checks' counts (`ci` is their state); empty from older engines.
+    pub checks: crate::change_request_assessment::ChangeRequestCi,
+    pub additions: u64,
+    pub deletions: u64,
+    pub changed_files: u64,
 }
 
 /// Relationship filter for one repository; never widens repository scope.
@@ -1440,6 +1445,9 @@ pub struct ChangeRequestListItem {
     pub review_decision: ChangeRequestReviewDecision,
     pub additions: u64,
     pub deletions: u64,
+    /// `0` from older engines.
+    #[serde(default)]
+    pub changed_files: u64,
     pub mergeability: ChangeRequestMergeability,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -2200,6 +2208,7 @@ mod tests {
                 review_decision: ChangeRequestReviewDecision::ChangesRequested,
                 additions: 42,
                 deletions: 7,
+                changed_files: 0,
                 mergeability: ChangeRequestMergeability::Conflicting,
                 created_at: Utc.with_ymd_and_hms(2026, 8, 10, 9, 30, 0).unwrap(),
                 updated_at: Utc.with_ymd_and_hms(2026, 8, 19, 12, 0, 0).unwrap(),
@@ -2280,6 +2289,7 @@ mod tests {
             review_decision: ChangeRequestReviewDecision::Approved,
             additions: 1,
             deletions: 0,
+            changed_files: 0,
             mergeability: ChangeRequestMergeability::Mergeable,
             created_at: Utc.with_ymd_and_hms(2026, 8, 10, 9, 30, 0).unwrap(),
             updated_at: Utc.with_ymd_and_hms(2026, 8, 19, 12, 0, 0).unwrap(),

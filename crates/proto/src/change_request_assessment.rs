@@ -38,6 +38,22 @@ impl CiState {
 pub struct ChangeRequestCi {
     pub state: CiState,
     pub total_count: u64,
+    /// Checks that succeeded (or were neutral/skipped). With `failed`, `0`
+    /// from older engines and providers that report only the state.
+    pub passed: u64,
+    pub failed: u64,
+}
+
+impl ChangeRequestCi {
+    /// Checks neither passed nor failed yet.
+    pub fn pending(&self) -> u64 {
+        self.total_count.saturating_sub(self.passed + self.failed)
+    }
+}
+
+/// A check state counts toward `passed`.
+pub fn check_passed(status: &str) -> bool {
+    matches!(status, "SUCCESS" | "NEUTRAL" | "SKIPPED")
 }
 
 pub fn valid_head_oid(head: &str) -> bool {
@@ -66,9 +82,7 @@ impl ChangeRequestCi {
             CiState::NoChecks
         } else if statuses.iter().any(|value| check_failed(value)) {
             CiState::Failed
-        } else if statuses
-            .iter()
-            .any(|value| !matches!(value.as_str(), "SUCCESS" | "NEUTRAL" | "SKIPPED"))
+        } else if statuses.iter().any(|value| !check_passed(value))
         {
             CiState::Pending
         } else if statuses
@@ -82,6 +96,8 @@ impl ChangeRequestCi {
         Self {
             state,
             total_count: checks.len() as u64,
+            passed: statuses.iter().filter(|s| check_passed(s)).count() as u64,
+            failed: statuses.iter().filter(|s| check_failed(s)).count() as u64,
         }
     }
 }
@@ -307,6 +323,7 @@ mod tests {
             ci: ChangeRequestCi {
                 state: ci,
                 total_count: 3,
+                ..ChangeRequestCi::default()
             },
             open: true,
             draft: false,

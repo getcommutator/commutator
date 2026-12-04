@@ -38,7 +38,7 @@ const GITHUB_OUTPUT_LIMIT: usize = 1024 * 1024;
 const FILE_LIMIT: usize = 8 * 1024 * 1024;
 const GITHUB_RESULT_LIMIT: &str = "20";
 const GITHUB_JSON_FIELDS: &str = "number,title,url,state,baseRefName,headRefName,updatedAt,isCrossRepository,headRepositoryOwner";
-const GITHUB_SEARCH_QUERY: &str = "query($search: String!, $owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { nameWithOwner } search(query: $search, type: ISSUE, first: 50, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { author { login avatarUrl } headRefName labels(first: 20) { nodes { name color } } headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } number title url state isDraft mergeable reviewDecision createdAt updatedAt additions deletions repository { nameWithOwner } } } } }";
+const GITHUB_SEARCH_QUERY: &str = "query($search: String!, $owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { nameWithOwner } search(query: $search, type: ISSUE, first: 50, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { author { login avatarUrl } headRefName labels(first: 20) { nodes { name color } } headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } number title url state isDraft mergeable reviewDecision createdAt updatedAt additions deletions changedFiles repository { nameWithOwner } } } } }";
 
 const GITHUB_PR_METADATA_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
 
@@ -1403,8 +1403,8 @@ impl GitHubCli {
         parent
     }
 
-    /// Where an open pull request's review and checks stand (`gh pr view
-    /// --json reviewDecision,reviewRequests,statusCheckRollup`), and whether
+    /// Where an open pull request's review, checks and size stand (`gh pr
+    /// view --json reviewDecision,reviewRequests,statusCheckRollup,…`), and whether
     /// a review is requested of the signed-in account. `None` on any failure.
     async fn signals_for(&self, source: &CheckoutSourceContext, url: &str) -> Option<commutator_proto::ChangeRequestSignals> {
         let request = ProcessRequest {
@@ -1414,7 +1414,7 @@ impl GitHubCli {
                 "view".into(),
                 url.into(),
                 "--json".into(),
-                "reviewDecision,reviewRequests,statusCheckRollup".into(),
+                "reviewDecision,reviewRequests,statusCheckRollup,additions,deletions,changedFiles".into(),
             ],
             stdin: None,
             cwd: Some(source.checkout_root.clone()),
@@ -1920,6 +1920,8 @@ struct GhSearchPullRequest {
     additions: u64,
     deletions: u64,
     #[serde(default)]
+    changed_files: u64,
+    #[serde(default)]
     head_ref_name: String,
     #[serde(default)]
     labels: Option<GhLabels>,
@@ -1991,7 +1993,7 @@ impl GhPrMetadata {
             None => ChangeRequestCi::default(),
             Some(None) => ChangeRequestCi {
                 state: CiState::NoChecks,
-                total_count: 0,
+                ..ChangeRequestCi::default()
             },
             Some(Some(rollup)) => {
                 let mut state = match rollup.state.as_str() {
@@ -2046,9 +2048,24 @@ impl GhPrMetadata {
                 {
                     state = CiState::Unknown;
                 }
+                let count = |keep: fn(&str) -> bool| {
+                    [
+                        &rollup.contexts.check_run_counts_by_state,
+                        &rollup.contexts.status_context_counts_by_state,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter(|count| keep(&count.state))
+                    .map(|count| count.count)
+                    .fold(0u64, u64::saturating_add)
+                };
+                use commutator_proto::change_request_assessment::{check_failed, check_passed};
                 ChangeRequestCi {
                     state,
                     total_count: rollup.contexts.total_count,
+                    passed: count(check_passed),
+                    failed: count(check_failed),
                 }
             }
         };
@@ -2301,12 +2318,21 @@ pub(crate) fn signals_from(value: &serde_json::Value, viewer: Option<&str>) -> c
         .flatten()
         .filter_map(|c| serde_json::from_value(c.clone()).ok())
         .collect();
-    let ci = if value["statusCheckRollup"].is_array() {
-        commutator_proto::change_request_assessment::ChangeRequestCi::from_checks(&checks).state
+    let checks = if value["statusCheckRollup"].is_array() {
+        commutator_proto::change_request_assessment::ChangeRequestCi::from_checks(&checks)
     } else {
-        commutator_proto::change_request_assessment::CiState::Unknown
+        commutator_proto::change_request_assessment::ChangeRequestCi::default()
     };
-    commutator_proto::ChangeRequestSignals { review_decision, review_requested_of_viewer, ci }
+    let count = |key: &str| value[key].as_u64().unwrap_or_default();
+    commutator_proto::ChangeRequestSignals {
+        review_decision,
+        review_requested_of_viewer,
+        ci: checks.state,
+        checks,
+        additions: count("additions"),
+        deletions: count("deletions"),
+        changed_files: count("changedFiles"),
+    }
 }
 
 fn to_summary(
@@ -2387,6 +2413,7 @@ fn to_list_item(
             .unwrap_or_default(),
         additions: pull_request.additions,
         deletions: pull_request.deletions,
+        changed_files: pull_request.changed_files,
         mergeability: pull_request.mergeable.into(),
         created_at: pull_request.created_at,
         updated_at: pull_request.updated_at,
@@ -2851,10 +2878,14 @@ mod tests {
             "statusCheckRollup": [
                 { "__typename": "CheckRun", "name": "tests", "status": "COMPLETED", "conclusion": "FAILURE" },
                 { "__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS" },
+                { "__typename": "CheckRun", "name": "e2e", "status": "IN_PROGRESS", "conclusion": "" },
             ],
+            "additions": 4100, "deletions": 72, "changedFiles": 70,
         });
         let s = signals_from(&value, Some("ada"));
         assert_eq!((s.review_decision, s.review_requested_of_viewer, s.ci), (Decision::ChangesRequested, Some(true), CiState::Failed));
+        assert_eq!((s.checks.passed, s.checks.failed, s.checks.pending()), (1, 1, 1));
+        assert_eq!((s.additions, s.deletions, s.changed_files), (4100, 72, 70));
         assert_eq!(signals_from(&value, Some("lin")).review_requested_of_viewer, Some(false));
         assert_eq!(signals_from(&value, None).review_requested_of_viewer, None, "the account can't be told");
         let quiet = signals_from(&serde_json::json!({ "reviewDecision": "", "reviewRequests": [], "statusCheckRollup": [] }), Some("ada"));
@@ -3807,7 +3838,7 @@ mod tests {
         assert_eq!(requests[1].cwd.as_deref(), Some(Path::new("/checkout")));
         assert_eq!(
             requests[1].args,
-            ["pr", "view", summary.url.as_str(), "--json", "reviewDecision,reviewRequests,statusCheckRollup"]
+            ["pr", "view", summary.url.as_str(), "--json", "reviewDecision,reviewRequests,statusCheckRollup,additions,deletions,changedFiles"]
         );
         assert_eq!(requests[0].program, "gh");
         assert_eq!(requests[0].cwd.as_deref(), Some(Path::new("/checkout")));

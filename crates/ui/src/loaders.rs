@@ -557,6 +557,63 @@ fn progress_arc(
     .inset_0()
 }
 
+/// A ring split into consecutive arcs clockwise from 12 o'clock, one per
+/// `(share, color)` (shares sum to 1), with a hairline gap between them; a
+/// dot of `core` sits in the middle. The pull request checks' rollup.
+pub fn segmented_ring(
+    diameter: f32,
+    segments: Vec<(f32, gpui::Hsla)>,
+    core: gpui::Hsla,
+) -> AnyElement {
+    let stroke = (diameter * 0.13).max(1.5);
+    let ring = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let center = bounds.center();
+            let radius = diameter / 2.0 - stroke / 2.0;
+            let gap = if segments.len() > 1 { 0.06 } else { 0.0 };
+            let mut from = 0.0f32;
+            for (share, color) in &segments {
+                let (start, sweep) = (from + gap / 2.0, share - gap);
+                from += share;
+                if sweep <= 0.0 {
+                    continue;
+                }
+                let steps = ((RING_SEGMENTS * sweep).ceil() as usize).max(2);
+                let at = |i: usize| {
+                    let turn = start + sweep * (i as f32 / steps as f32);
+                    let theta = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * turn;
+                    point(
+                        center.x + px(radius * theta.cos()),
+                        center.y + px(radius * theta.sin()),
+                    )
+                };
+                let mut builder = PathBuilder::stroke(px(stroke));
+                builder.move_to(at(0));
+                for i in 1..=steps {
+                    builder.line_to(at(i));
+                }
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, *color);
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
+    let dot = diameter * 0.36;
+    div()
+        .relative()
+        .flex_none()
+        .size(px(diameter))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(ring)
+        .child(div().size(px(dot)).rounded_full().bg(core))
+        .into_any_element()
+}
+
 /// Full-window boot splash: the app's dot loader (the same [`gradient_spinner`]
 /// the session list and the reconnecting line pulse — user request, replacing
 /// the hero ascii) over the app background with a quiet status line. While

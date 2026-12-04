@@ -102,15 +102,12 @@ fn info_row(theme: &Theme, glyph: AnyElement, label: SharedString) -> gpui::Div 
 }
 
 /// The card's status glyph (tooltip label, tint, icon; `None` = spinner):
-/// what needs doing first, else the lifecycle state.
+/// where the review stands, else the lifecycle state.
 fn pull_request_status(
     pr: &commutator_proto::ChangeRequestSummary,
     theme: &Theme,
 ) -> (&'static str, gpui::Hsla, Option<&'static str>) {
-    use commutator_proto::{
-        ChangeRequestReviewDecision as Review, ChangeRequestState as State,
-        change_request_assessment::CiState,
-    };
+    use commutator_proto::{ChangeRequestReviewDecision as Review, ChangeRequestState as State};
     let open = ("Open", theme.success, Some(icons::LUCIDE_CIRCLE_DOT));
     match pr.state {
         State::Merged => {
@@ -126,15 +123,14 @@ fn pull_request_status(
     let Some(signals) = &pr.signals else {
         return open;
     };
-    match (signals.ci, signals.review_decision) {
-        (CiState::Failed, _) => ("Checks failing", theme.danger, Some(icons::LUCIDE_CIRCLE_X)),
-        (_, Review::ChangesRequested) => {
+    // The checks have their ring beside the number.
+    match signals.review_decision {
+        Review::ChangesRequested => {
             ("Changes requested", theme.warning, Some(icons::DANGER_TRIANGLE))
         }
-        (CiState::Pending, _) => ("Checks running", theme.warning, None),
-        (_, Review::Approved) => ("Approved", theme.success, Some(icons::LUCIDE_CIRCLE_CHECK)),
-        (_, Review::ReviewRequired) => ("Review required", theme.text_muted, Some(icons::EYE)),
-        _ => open,
+        Review::Approved => ("Approved", theme.success, Some(icons::LUCIDE_CIRCLE_CHECK)),
+        Review::ReviewRequired => ("Review required", theme.text_muted, Some(icons::EYE)),
+        Review::Unknown => open,
     }
 }
 
@@ -476,24 +472,51 @@ impl Shell {
                             .text_color(glyph)
                             .into_any_element(),
                     ))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.0))
-                            .font_family(theme.font_mono.clone())
-                            .text_color(theme.text_muted)
-                            .child(format!(
-                                "{}{}",
-                                if pr.provider == "gitlab" { "!" } else { "#" },
-                                pr.number
-                            )),
-                    )
+                    // The title, then the number and the checks ring and size.
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .child(SharedString::from(pr.title.replace(['\r', '\n'], " "))),
+                            .py(px(5.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(SharedString::from(pr.title.replace(['\r', '\n'], " "))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(12.0))
+                                            .font_family(theme.font_mono.clone())
+                                            .text_color(theme.text_muted)
+                                            .child(format!(
+                                                "{}{}",
+                                                if pr.provider == "gitlab" { "!" } else { "#" },
+                                                pr.number
+                                            )),
+                                    )
+                                    .children(pr.signals.as_ref().map(|signals| {
+                                        crate::change_requests::change_request_stats(
+                                            "session-info-pull-request-stats",
+                                            // Older engines send only the state.
+                                            &commutator_proto::change_request_assessment::ChangeRequestCi {
+                                                state: signals.ci,
+                                                ..signals.checks
+                                            },
+                                            (signals.additions, signals.deletions, signals.changed_files),
+                                            &theme,
+                                        )
+                                    })),
+                            ),
                     )
                     // Where it stands, as a glyph; hover names it.
                     .child(
