@@ -2795,6 +2795,7 @@ impl Shell {
 
     fn on_state_changed(&mut self, state: &Entity<AppState>, cx: &mut Context<Self>) {
         self.prune_file_explorers(cx);
+        self.release_archived_chat_surfaces(cx);
         self.refresh_harness_update_watch(cx);
         self.sync_search_warm(cx);
         if state.read(cx).engine().is_none() {
@@ -4907,6 +4908,16 @@ impl Shell {
         }
     }
 
+    /// `⌘W` closes the right pane's active tab when the pane was clicked
+    /// last, before the chat tab strip gets its turn.
+    pub(crate) fn close_focused_right_surface(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.navigation_focus.in_right(window, cx) && self.close_active_surface(window, cx)
+    }
+
     /// The right pane's closable surface for `CloseTab`: the resolved
     /// active surface while the pane is open, or `None` on the picker empty
     /// state / a closed pane / the new-session canvas.
@@ -6583,6 +6594,82 @@ impl Shell {
         if self.jump_hints != visible {
             self.jump_hints = visible;
             cx.notify();
+        }
+    }
+
+    /// An archived chat's right-pane tabs close, wherever the archive came
+    /// from: pages, terminals, diffs, pull requests and subagent watches stop
+    /// costing anything. Files and side chats stay, unsaved edits and drafts
+    /// with them.
+    fn release_archived_chat_surfaces(&mut self, cx: &mut Context<Self>) {
+        let heavy = |surface: &RightSurface| {
+            !matches!(
+                surface,
+                RightSurface::File(_) | RightSurface::SideChat(_) | RightSurface::Picker
+            )
+        };
+        let archived: Vec<String> = self
+            .state
+            .read(cx)
+            .chats
+            .iter()
+            .filter(|chat| {
+                chat.archived
+                    && self
+                        .right_tabs
+                        .get(&chat.id)
+                        .is_some_and(|tabs| tabs.iter().any(heavy))
+            })
+            .map(|chat| chat.id.clone())
+            .collect();
+        for chat_id in archived {
+            let Some(tabs) = self.right_tabs.get_mut(&chat_id) else {
+                continue;
+            };
+            let released: Vec<RightSurface> = tabs.iter().copied().filter(heavy).collect();
+            tabs.retain(|surface| !heavy(surface));
+            for surface in released {
+                match surface {
+                    RightSurface::Browser(id) => {
+                        if let Some(browser) = self.browsers.remove(&id) {
+                            browser.update(cx, |browser, cx| browser.close(cx));
+                        }
+                        self.browser_subs.remove(&id);
+                    }
+                    RightSurface::Diff(id) => {
+                        self.diffs.remove(&id);
+                        self.diff_subs.remove(&id);
+                    }
+                    RightSurface::PullRequest(id) => {
+                        self.chat_pull_requests.remove(&id);
+                    }
+                    RightSurface::Subagent(id) => {
+                        if let Some(tab) = self.subagent_tabs.remove(&id) {
+                            self.state
+                                .update(cx, |s, _| s.unwatch_subagent_doc(&tab.doc_id));
+                        }
+                    }
+                    RightSurface::Terminal(_)
+                    | RightSurface::File(_)
+                    | RightSurface::SideChat(_)
+                    | RightSurface::Picker => {}
+                }
+                self.panels.forget_right_surface(&chat_id, surface);
+            }
+            if let Some(terminal) = &self.right_terminal {
+                terminal.update(cx, |terminal, cx| terminal.close_chat(&chat_id, cx));
+            }
+            let fallback = self.panels.right_surface_fallback(
+                &chat_id,
+                self.right_tabs.get(&chat_id).into_iter().flatten().copied(),
+            );
+            self.panels.update(&chat_id, |panel| {
+                if heavy(&panel.right_active) {
+                    panel.right_active = fallback;
+                }
+            });
+            self.close_empty_right_pane(&chat_id, cx);
+            self.collapse_surfaces_if_empty(&chat_id, cx);
         }
     }
 

@@ -59,6 +59,9 @@ pub(crate) fn bind_keys(cx: &mut App, keymap: &crate::settings::KeymapConfig) {
     bind!("mod-=", ZoomIn);
     bind!("mod--", ZoomOut);
     bind!("mod-0", ZoomReset);
+    // ⌘R reloads as in every browser. Scoped to the page, it outranks the
+    // window-wide right-pane toggle that owns the chord elsewhere.
+    cx.bind_keys([gpui::KeyBinding::new(&platform_combo("mod-r"), Reload, Some("Browser"))]);
     // ⌘⌥I anywhere in the window, as in Safari: the shell hands it to the browser tab its panel shows
     if available("mod-alt-i", None) {
         cx.bind_keys([gpui::KeyBinding::new(&platform_combo("mod-alt-i"), ToggleDevTools, None)]);
@@ -966,7 +969,7 @@ mod tests {
                     .borrow()
                     .bindings_for_action(&Reload)
                     .count(),
-                1
+                2
             );
             cx.clear_key_bindings();
             config.toggle_sidebar = crate::settings::platform_combo("mod-l");
@@ -984,7 +987,7 @@ mod tests {
                     .borrow()
                     .bindings_for_action(&Reload)
                     .count(),
-                0
+                1
             );
             assert_eq!(
                 cx.key_bindings()

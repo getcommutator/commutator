@@ -173,6 +173,23 @@ fn with_target(mut params: serde_json::Value, target: &Option<String>) -> serde_
     params
 }
 
+/// Ends `tab`'s PTY on the device that hosts it.
+fn close_on_engine(engine: Option<EngineHandle>, tab: TerminalTab, cx: &mut Context<TerminalPanel>) {
+    if let (Some(engine), Some(id)) = (engine, tab.terminal_id) {
+        let target = tab.target_device_id;
+        cx.spawn(async move |_, _| {
+            let _ = engine
+                .client()
+                .call(
+                    methods::CLOSE_TERMINAL,
+                    with_target(serde_json::json!({ "terminalId": id }), &target),
+                )
+                .await;
+        })
+        .detach();
+    }
+}
+
 /// Active index after closing `closed` (given the new, shorter length).
 pub fn active_after_close(active: usize, closed: usize, len_after: usize) -> usize {
     let shifted = if closed < active { active - 1 } else { active };
@@ -696,6 +713,18 @@ impl TerminalPanel {
     pub fn close_tab_by_key(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
         let chat = self.selected_chat(cx);
         self.close_tab(&chat, key, window, cx);
+    }
+
+    /// Close every tab `chat` holds and its PTYs, as archiving the chat does.
+    pub fn close_chat(&mut self, chat: &str, cx: &mut Context<Self>) {
+        let Some(tabs) = self.chats.remove(chat) else {
+            return;
+        };
+        let engine = self.engine(cx);
+        for tab in tabs.tabs {
+            close_on_engine(engine.clone(), tab, cx);
+        }
+        cx.notify();
     }
 
     fn on_state_changed(&mut self, cx: &mut Context<Self>) {
@@ -2332,7 +2361,6 @@ impl TerminalPanel {
             return;
         };
         let tab = tabs.tabs.remove(ix);
-        let target = tab.target_device_id.clone();
         tabs.active = active_after_close(tabs.active, ix, tabs.tabs.len());
         let now_empty = tabs.tabs.is_empty();
         self.drag = None;
@@ -2343,18 +2371,7 @@ impl TerminalPanel {
         if now_empty && self.open && !self.embedded {
             window.dispatch_action(Box::new(ToggleTerminal), cx);
         }
-        if let (Some(engine), Some(id)) = (engine, tab.terminal_id.clone()) {
-            cx.spawn(async move |_, _| {
-                let _ = engine
-                    .client()
-                    .call(
-                        methods::CLOSE_TERMINAL,
-                        with_target(serde_json::json!({ "terminalId": id }), &target),
-                    )
-                    .await;
-            })
-            .detach();
-        }
+        close_on_engine(engine, tab, cx);
         cx.notify();
     }
 
