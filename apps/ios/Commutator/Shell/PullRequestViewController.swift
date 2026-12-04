@@ -1,64 +1,63 @@
 import SafariServices
 import UIKit
 
-/// One pull (GitHub) or merge (GitLab) request, after the desktop page: its tabs, Summary,
-/// Timeline and Code, pinned on top; Summary is the title, who and when, Branch, Reviewers,
-/// Comments and Checks as label rows, then the description. The action it's ready for (Merge)
-/// sits in the navigation bar beside ⋯. Read from the device that listed it;
-/// the patch loads the first time Code opens: a section per file under its sticky header (with
-/// t3code's Viewed box), the lines unwrapped and scrolling sideways together past their numbers.
+/// One pull (GitHub) or merge (GitLab) request, as GitHub's app lays it out: on the page the
+/// repository and number, the title, where it stands beside its branches, who opened it and the
+/// description; then grouped cards: Changes (the files, which push the code, and the commits),
+/// Status (reviews, checks and whether it merges, each opening in place) and Conversation.
+/// Comment and the action it's ready for (Merge) float at the bottom; the rest is under ⋯.
+/// The code is this controller again, pushed with the detail: a section per file under its
+/// sticky header (with t3code's Viewed box), the lines unwrapped and scrolling sideways together
+/// past their numbers. Read from the device that listed it.
 // ponytail: a line comment posts at once; no pending review to batch them.
 final class PullRequestViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
-    private enum Tab: Int, CaseIterable {
-        case summary, timeline, code
-        var title: String {
-            switch self {
-            case .summary: "Summary"
-            case .timeline: "Timeline"
-            case .code: "Code"
-            }
-        }
-    }
-
     private enum Row {
-        /// Summary's head: the title, who and when, and the label rows.
+        /// The repository, title, state, branches and author, on the page.
         case header
-        /// Folds the description under it.
-        case descriptionHeading
         case markdown(String)
         case note(String)
-        case heading(String)
+        /// "N files changed": pushes the code.
+        case files
+        /// "N commits": lists them under it.
+        case commits
+        case commit(PullRequestEvent)
+        case reviews
+        case reviewer(PullRequestReviewer)
+        case checks
+        case check(PullRequestCheck)
+        /// Merged, or whether it would.
+        case merge
         case event(PullRequestEvent)
-        case compose
         case diffLine(Int, Int)
         /// An image file's preview.
         case diffImage(Int)
         /// Tap to load the patch again.
         case diffRetry(String)
-        case check(PullRequestCheck)
+    }
+
+    /// A card under its title; untitled, rows on the page itself.
+    private struct Section {
+        var title: String?
+        var rows: [Row]
     }
 
     private let app: AppModel
     private let item: PullRequestItem
-    private let table = DiffTableView(frame: .zero, style: .plain)
+    /// The pushed code rather than the summary.
+    private let codeOnly: Bool
+    private let table: DiffTableView
     private lazy var sideways = SidewaysScroll(table: table)
-    private lazy var tabButtons: [UIButton] = Tab.allCases.map { tab in
-        UIButton(configuration: .plain(), primaryAction: UIAction { [weak self] _ in self?.select(tab) })
-    }
-    private lazy var tabBar = makeTabBar()
     private let placeholder = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
+    /// Comment and the primary action, floating over the bottom.
+    private let dock = UIStackView()
 
     private var detail: PullRequestDetail?
     private var failure: String?
     private var loadTask: Task<Void, Never>?
-    private var shown = Tab.summary
-    /// Summary lists the checks under its Checks row.
-    private var checksOpen = false
-    private var descriptionFolded = false
-    private var rows: [Row] = []
-    /// Code: each file's rows, a section each after the tabs'.
-    private var fileRows: [[Row]] = []
+    /// Rows opened in place: "commits", "reviews", "checks".
+    private var expanded: Set<String> = []
+    private var sections: [Section] = []
 
     private var diff: [PullRequestDiffFile]?
     private var diffError: String?
@@ -70,11 +69,16 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
 
     private var acting = false
 
-    init(app: AppModel, item: PullRequestItem) {
+    /// `code`: the detail already read, to show its files.
+    init(app: AppModel, item: PullRequestItem, code: PullRequestDetail? = nil) {
         self.app = app
         self.item = item
+        codeOnly = code != nil
+        detail = code
+        table = DiffTableView(frame: .zero, style: code != nil ? .plain : .insetGrouped)
         super.init(nibName: nil, bundle: nil)
-        title = "\(item.provider == "gitlab" ? "!" : "#")\(item.number)"
+        title = codeOnly ? "Files changed" : item.title
+        navigationItem.subtitle = "\(item.repository) \(tag)"
         // Code wants the room: over the tab bar, as a chat is.
         hidesBottomBarWhenPushed = true
     }
@@ -82,6 +86,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     required init?(coder: NSCoder) { fatalError() }
 
     private var noun: String { item.provider == "gitlab" ? "merge request" : "pull request" }
+    private var tag: String { "\(item.provider == "gitlab" ? "!" : "#")\(item.number)" }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -89,12 +94,13 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         navigationItem.largeTitleDisplayMode = .never
 
         table.backgroundColor = .clear
-        table.separatorStyle = .none
+        table.separatorStyle = codeOnly ? .none : .singleLine
+        table.separatorColor = Palette.hairline
         table.dataSource = self
         table.delegate = self
         table.estimatedRowHeight = 44
         table.rowHeight = UITableView.automaticDimension
-        table.sectionHeaderTopPadding = 0
+        if codeOnly { table.sectionHeaderTopPadding = 0 }
         table.refreshControl = UIRefreshControl(frame: .zero, primaryAction: UIAction { [weak self] _ in self?.load(refresh: true) })
         table.register(PullRequestHeaderCell.self, forCellReuseIdentifier: "header")
         table.register(PullRequestMarkdownCell.self, forCellReuseIdentifier: "markdown")
@@ -102,6 +108,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         table.register(PullRequestDiffLineCell.self, forCellReuseIdentifier: "line")
         table.register(DiffImageCell.self, forCellReuseIdentifier: "image")
         table.register(PullRequestFileHeaderView.self, forHeaderFooterViewReuseIdentifier: "file")
+        table.register(UITableViewHeaderFooterView.self, forHeaderFooterViewReuseIdentifier: "title")
         table.register(UITableViewCell.self, forCellReuseIdentifier: "plain")
         table.frame = view.bounds
         table.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -112,7 +119,9 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         placeholder.textColor = Palette.secondary
         placeholder.numberOfLines = 0
         placeholder.textAlignment = .center
-        for v in [placeholder, spinner] as [UIView] {
+        dock.spacing = 12
+        dock.alignment = .center
+        for v in [placeholder, spinner, dock] as [UIView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
         }
@@ -122,12 +131,13 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             placeholder.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor, constant: -16),
             spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
+            dock.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            dock.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
         ])
 
-        styleTabs()
         updateNavItems()
         reload()
-        load(refresh: false)
+        if codeOnly { loadDiff(refresh: false) } else { load(refresh: false) }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -137,7 +147,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        sideways.fit(enabled: shown == .code)
+        sideways.fit(enabled: codeOnly)
     }
 
     private var viewedKey: String { "pullRequestViewed:\(item.url)" }
@@ -179,14 +189,15 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         let moved = detail.map { $0.baseRefOid != d.baseRefOid || $0.headRefOid != d.headRefOid } ?? false
         detail = d
         failure = nil
+        if !codeOnly { title = d.title }
         if moved {
             diffTask?.cancel()
             diff = nil
             diffError = nil
             diffTask = nil
         }
-        // A pull to refresh reads the patch again too, once it was read.
-        if shown == .code, diff == nil || refresh { loadDiff(refresh: refresh) }
+        // A pull to refresh reads the patch again too.
+        if codeOnly, diff == nil || refresh { loadDiff(refresh: refresh) }
         updateNavItems()
         reload()
     }
@@ -222,12 +233,12 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
                 self.diff = files
                 self.sideways.measure(files)
                 self.diffTask = nil
-                if self.shown == .code { self.reload() }
+                self.reload()
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 self.diffError = Self.message(error)
                 self.diffTask = nil
-                if self.shown == .code { self.reload() }
+                self.reload()
             }
         }
     }
@@ -243,114 +254,61 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         }
     }
 
-    // MARK: Tabs
-
-    /// The tabs as text, the shown one on a tint, over a hairline.
-    private func makeTabBar() -> UIView {
-        let bar = UIView()
-        bar.backgroundColor = Palette.background
-        let row = UIStackView(arrangedSubviews: tabButtons + [UIView()])
-        row.spacing = 2
-        row.alignment = .center
-        row.translatesAutoresizingMaskIntoConstraints = false
-        bar.addSubview(row)
-        let line = UIView()
-        line.backgroundColor = Palette.hairline
-        line.translatesAutoresizingMaskIntoConstraints = false
-        bar.addSubview(line)
-        NSLayoutConstraint.activate([
-            // The shown tab's tint just inside the edge, its word near the text's column.
-            row.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 8),
-            row.trailingAnchor.constraint(equalTo: bar.layoutMarginsGuide.trailingAnchor),
-            row.topAnchor.constraint(equalTo: bar.topAnchor, constant: 6),
-            row.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -7),
-            line.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
-            line.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
-            line.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
-            line.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale),
-        ])
-        return bar
-    }
-
-    private func styleTabs() {
-        let said = detail.map(Self.said) ?? 0
-        for (tab, button) in zip(Tab.allCases, tabButtons) {
-            let on = tab == shown
-            var title = AttributedString(tab.title, attributes: AttributeContainer([
-                .font: Fonts.ui(.sansMedium, TypeScale.size(15)),
-                .foregroundColor: on ? Palette.text : Palette.secondary,
-            ]))
-            if tab == .timeline, said > 0 {
-                title += AttributedString(" \(said)", attributes: AttributeContainer([
-                    .font: Fonts.ui(.sansMedium, TypeScale.size(15)), .foregroundColor: Palette.tertiary,
-                ]))
-            }
-            var c = UIButton.Configuration.plain()
-            c.attributedTitle = title
-            c.background.backgroundColor = on ? Palette.chip : .clear
-            c.background.cornerRadius = 9
-            c.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 11, bottom: 6, trailing: 11)
-            button.configuration = c
-            button.accessibilityTraits = on ? [.button, .selected] : .button
-        }
-    }
-
-    /// Comments and reviews that say something: what Timeline holds to read.
-    static func said(_ d: PullRequestDetail) -> Int {
-        d.timeline.filter { $0.kind != .commit && !$0.body.isEmpty }.count
-    }
-
-    private func select(_ picked: Tab) {
-        shown = picked
-        styleTabs()
-        if picked == .code, diff == nil, diffTask == nil, diffError == nil { loadDiff(refresh: false) }
-        reload()
-        // Scrolled past the header, the new tab starts at its top, under the pinned tabs.
-        guard table.numberOfSections > 1 else { return }
-        let pinned = table.rectForHeader(inSection: 1).minY - table.adjustedContentInset.top
-        if table.contentOffset.y > pinned { table.setContentOffset(CGPoint(x: 0, y: pinned), animated: false) }
-    }
+    // MARK: Content
 
     private func reload() {
-        styleTabs()
-        rows = detail.map(content) ?? []
-        fileRows = shown == .code ? (diff ?? []).indices.map(rows(file:)) : []
-        sideways.fit(enabled: shown == .code)
+        sections = detail.map(content) ?? []
+        sideways.fit(enabled: codeOnly)
         if detail == nil, let failure {
             placeholder.text = "\(failure)\nPull to try again."
             placeholder.isHidden = false
         } else {
             placeholder.isHidden = true
         }
+        updateDock()
         table.reloadData()
     }
 
-    private func content(_ d: PullRequestDetail) -> [Row] {
-        switch shown {
-        case .summary:
-            var out: [Row] = [.header]
-            if checksOpen {
+    private func content(_ d: PullRequestDetail) -> [Section] {
+        if codeOnly {
+            if d.baseRefOid.isEmpty || d.headRefOid.isEmpty { return [Section(rows: [.note("The host didn't say which revisions to compare.")])] }
+            guard let diff else { return [Section(rows: [diffError.map(Row.diffRetry) ?? .note("Loading changes…")])] }
+            // The files are sections of their own, after the first.
+            return [Section(rows: diff.isEmpty ? [.note("No changes.")] : [])] + diff.indices.map { Section(rows: rows(file: $0)) }
+        }
+        // The description is a section of its own so no separator runs under the head.
+        var out = [
+            Section(rows: [.header]),
+            Section(rows: [d.body.isEmpty ? .note("No description provided.") : .markdown(d.body)]),
+        ]
+        let commits = d.timeline.filter { $0.kind == .commit }
+        var changes: [Row] = [.files]
+        if !commits.isEmpty {
+            changes.append(.commits)
+            if expanded.contains("commits") { changes += commits.reversed().map(Row.commit) }
+        }
+        out.append(Section(title: "Changes", rows: changes))
+
+        var status: [Row] = []
+        if !d.reviewPeople.isEmpty || d.review != .none {
+            status.append(.reviews)
+            if expanded.contains("reviews") { status += d.reviewPeople.map(Row.reviewer) }
+        }
+        if !d.checks.isEmpty {
+            status.append(.checks)
+            if expanded.contains("checks") {
                 let order: [PullRequestCheckState] = [.failed, .pending, .passed, .skipped]
-                out += d.checks.enumerated()
+                status += d.checks.enumerated()
                     .sorted { (order.firstIndex(of: $0.element.state)!, $0.offset) < (order.firstIndex(of: $1.element.state)!, $1.offset) }
                     .map { Row.check($0.element) }
             }
-            out.append(.descriptionHeading)
-            if !descriptionFolded { out.append(d.body.isEmpty ? .note("No description provided.") : .markdown(d.body)) }
-            return out
-        case .timeline:
-            var out: [Row] = d.timeline.isEmpty ? [.note("Nothing here yet.")] : d.timeline.map(Row.event)
-            if d.actions.comment { out.append(.compose) }
-            return out
-        case .code:
-            if d.baseRefOid.isEmpty || d.headRefOid.isEmpty { return [.note("The host didn't say which revisions to compare.")] }
-            guard let diff else {
-                if let diffError { return [.diffRetry(diffError)] }
-                return [.note("Loading changes…")]
-            }
-            // The files are sections of their own.
-            return diff.isEmpty ? [.note("No changes.")] : []
         }
+        if d.state == .merged || (d.state == .open && d.mergeable != .unknown) { status.append(.merge) }
+        if !status.isEmpty { out.append(Section(title: "Status", rows: status)) }
+
+        let said = d.timeline.filter { $0.kind != .commit }
+        out.append(Section(title: "Conversation", rows: said.isEmpty ? [.note("No comments yet.")] : said.map(Row.event)))
+        return out
     }
 
     private func rows(file i: Int) -> [Row] {
@@ -386,74 +344,92 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
 
     /// Folded while stuck at the top, the file's header stays in view.
     private func keepHeader(file i: Int) {
-        let top = table.rect(forSection: i + 2).minY - table.adjustedContentInset.top
+        let top = table.rect(forSection: i + 1).minY - table.adjustedContentInset.top
         if table.contentOffset.y > top { table.setContentOffset(CGPoint(x: 0, y: top), animated: false) }
     }
 
-    private func row(_ indexPath: IndexPath) -> Row {
-        indexPath.section == 1 ? rows[indexPath.row] : fileRows[indexPath.section - 2][indexPath.row]
+    private func row(_ indexPath: IndexPath) -> Row { sections[indexPath.section].rows[indexPath.row] }
+
+    /// What an expandable row opens, by name.
+    private func key(_ row: Row) -> String? {
+        switch row {
+        case .commits: "commits"
+        case .reviews: detail?.reviewPeople.isEmpty == false ? "reviews" : nil
+        case .checks: "checks"
+        default: nil
+        }
     }
 
     // MARK: Table
 
-    func numberOfSections(in tableView: UITableView) -> Int { detail == nil ? 0 : 2 + fileRows.count }
+    func numberOfSections(in tableView: UITableView) -> Int { sections.count }
 
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        switch section {
-        case 0: 0
-        case 1: rows.count
-        default: fileRows[section - 2].count
-        }
-    }
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { sections[section].rows.count }
 
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        switch section {
-        case 0: return nil
-        case 1: return tabBar
-        default:
-            let i = section - 2
-            guard let file = diff?[i] else { return nil }
+        if codeOnly {
+            guard section > 0, let file = diff?[section - 1] else { return nil }
+            let i = section - 1
             let header = tableView.dequeueReusableHeaderFooterView(withIdentifier: "file") as! PullRequestFileHeaderView
             header.configure(file, open: !collapsed.contains(i), viewed: viewed.contains(file.path),
                              toggle: { [weak self] in self?.toggle(file: i) },
                              markViewed: { [weak self] in self?.markViewed(file: i) })
             return header
         }
+        guard let title = sections[section].title else { return nil }
+        let header = tableView.dequeueReusableHeaderFooterView(withIdentifier: "title")!
+        var c = UIListContentConfiguration.prominentInsetGroupedHeader()
+        c.text = title
+        c.textProperties.font = Fonts.ui(.sansBold, TypeScale.size(20))
+        c.textProperties.color = Palette.text
+        header.contentConfiguration = c
+        return header
     }
 
     func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-        section == 0 ? 0 : UITableView.automaticDimension
+        if codeOnly { return section == 0 ? 0 : UITableView.automaticDimension }
+        return sections[section].title == nil ? .leastNormalMagnitude : UITableView.automaticDimension
     }
 
-    func tableView(_ tableView: UITableView, estimatedHeightForHeaderInSection section: Int) -> CGFloat { section == 0 ? 0 : 46 }
+    func tableView(_ tableView: UITableView, estimatedHeightForHeaderInSection section: Int) -> CGFloat {
+        if codeOnly { return section == 0 ? 0 : 46 }
+        return sections[section].title == nil ? .leastNormalMagnitude : 44
+    }
+
+    func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {
+        if codeOnly { return 0 }
+        return sections[section].title == nil ? .leastNormalMagnitude : 12
+    }
 
     /// Patch lines never wrap: their exact height, so long files scroll without the
     /// estimate's jumps.
     func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-        guard indexPath.section > 0, case .diffLine = row(indexPath) else { return UITableView.automaticDimension }
+        guard codeOnly, case .diffLine = row(indexPath) else { return UITableView.automaticDimension }
         return PullRequestDiffLineCell.height
     }
 
     func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
-        guard indexPath.section > 1 else { return 44 }
-        return PullRequestDiffLineCell.height
+        codeOnly && indexPath.section > 0 ? PullRequestDiffLineCell.height : 44
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = makeCell(tableView, indexPath)
+        // A titled section is a card; the rest sits on the page.
+        if !codeOnly {
+            var bg = sections[indexPath.section].title == nil ? UIBackgroundConfiguration.clear() : UIBackgroundConfiguration.listGroupedCell()
+            if sections[indexPath.section].title != nil { bg.backgroundColor = Palette.elevated }
+            cell.backgroundConfiguration = bg
+        }
+        return cell
+    }
+
+    private func makeCell(_ tableView: UITableView, _ indexPath: IndexPath) -> UITableViewCell {
         guard let d = detail else { return UITableViewCell() }
         let row = self.row(indexPath)
         switch row {
         case .header:
             let cell = tableView.dequeueReusableCell(withIdentifier: "header", for: indexPath) as! PullRequestHeaderCell
-            cell.configure(d, checksOpen: checksOpen, handlers: .init(
-                code: { [weak self] in self?.select(.code) },
-                comments: { [weak self] in self?.select(.timeline) },
-                checks: { [weak self] in
-                    guard let self else { return }
-                    self.checksOpen.toggle()
-                    self.reload()
-                }
-            ))
+            cell.configure(d, tag: tag)
             return cell
         case let .markdown(text):
             let cell = tableView.dequeueReusableCell(withIdentifier: "markdown", for: indexPath) as! PullRequestMarkdownCell
@@ -470,7 +446,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             return cell
         case let .diffImage(f):
             let cell = tableView.dequeueReusableCell(withIdentifier: "image", for: indexPath) as! DiffImageCell
-            guard let file = diff?[f], let d = detail, let client = app.client else { return cell }
+            guard let file = diff?[f], let client = app.client else { return cell }
             // A deleted image as it was, any other as it is now.
             let rev = file.status == .deleted ? d.baseRefOid : d.headRefOid
             let device = item.deviceId, url = item.url, path = file.path
@@ -482,67 +458,138 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             let cell = tableView.dequeueReusableCell(withIdentifier: "plain", for: indexPath)
             cell.backgroundColor = .clear
             cell.accessoryType = .none
-            cell.contentConfiguration = plainContent(row)
+            cell.accessoryView = nil
+            cell.contentConfiguration = plainContent(row, d)
             cell.selectionStyle = selectable(row) ? .default : .none
-            if case let .check(check) = row, !check.url.isEmpty { cell.accessoryType = .disclosureIndicator }
+            if let key = key(row) {
+                let chevron = UIImageView(image: UIImage(systemName: expanded.contains(key) ? "chevron.up" : "chevron.down",
+                                                         withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+                chevron.tintColor = Palette.tertiary
+                cell.accessoryView = chevron
+            }
+            switch row {
+            case .files: cell.accessoryType = .disclosureIndicator
+            case let .check(check) where !check.url.isEmpty: cell.accessoryType = .disclosureIndicator
+            default: break
+            }
             return cell
         }
     }
 
-    private func plainContent(_ row: Row) -> UIContentConfiguration {
-        var c = UIListContentConfiguration.cell()
-        c.textProperties.font = Fonts.ui(.sans, TypeScale.size(15))
+    private func plainContent(_ row: Row, _ d: PullRequestDetail) -> UIContentConfiguration {
+        var c = UIListContentConfiguration.subtitleCell()
+        c.textProperties.font = Fonts.ui(.sansMedium, TypeScale.size(16))
         c.textProperties.color = Palette.text
-        c.secondaryTextProperties.font = Fonts.ui(.sans, TypeScale.size(13))
+        c.secondaryTextProperties.font = Fonts.ui(.sans, TypeScale.size(14))
         c.secondaryTextProperties.color = Palette.secondary
+        c.imageProperties.preferredSymbolConfiguration = .init(pointSize: 17, weight: .regular)
+        c.imageProperties.reservedLayoutSize = CGSize(width: 26, height: 0)
+        let symbol = { (name: String, tint: UIColor) in
+            c.image = UIImage(systemName: name)
+            c.imageProperties.tintColor = tint
+        }
+        let count = { (n: Int, one: String) in n == 1 ? "1 \(one)" : "\(n) \(one)s" }
         switch row {
         case let .note(text):
             c.text = text
+            c.textProperties.font = Fonts.ui(.sans, TypeScale.size(15))
             c.textProperties.color = Palette.secondary
-        case .descriptionHeading:
-            // Its chevron right after the word, as on the desktop.
-            let font = Fonts.ui(.sansSemibold, TypeScale.size(18))
-            let text = NSMutableAttributedString(string: "Description  ", attributes: [.font: font, .foregroundColor: Palette.text])
-            let config = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
-            if let chevron = UIImage(systemName: descriptionFolded ? "chevron.right" : "chevron.down", withConfiguration: config)?
-                .withTintColor(Palette.tertiary, renderingMode: .alwaysOriginal) {
-                let mark = NSTextAttachment(image: chevron)
-                mark.bounds = CGRect(x: 0, y: (font.capHeight - chevron.size.height) / 2, width: chevron.size.width, height: chevron.size.height)
-                text.append(NSAttributedString(attachment: mark))
+        case .files:
+            c = UIListContentConfiguration.valueCell()
+            c.text = "\(count(d.files.count, "file")) changed"
+            c.textProperties.font = Fonts.ui(.sansMedium, TypeScale.size(16))
+            c.textProperties.color = Palette.text
+            c.secondaryAttributedText = Self.stats(d.additions, d.deletions, size: TypeScale.size(14))
+        case .commits:
+            let commits = d.timeline.filter { $0.kind == .commit }
+            c = UIListContentConfiguration.valueCell()
+            c.text = count(commits.count, "commit")
+            c.textProperties.font = Fonts.ui(.sansMedium, TypeScale.size(16))
+            c.textProperties.color = Palette.text
+            c.secondaryText = commits.last.map { Self.ago($0.atMs) }
+            c.secondaryTextProperties.font = Fonts.ui(.sans, TypeScale.size(15))
+            c.secondaryTextProperties.color = Palette.secondary
+        case let .commit(e):
+            c.text = e.body
+            c.textProperties.font = Fonts.ui(.sans, TypeScale.size(15))
+            c.textProperties.numberOfLines = 2
+            c.secondaryText = "\(e.detail) · \(e.author.login) · \(Self.ago(e.atMs))"
+            c.secondaryTextProperties.font = Fonts.ui(.sans, TypeScale.size(13))
+            symbol("smallcircle.filled.circle", Palette.tertiary)
+        case .reviews:
+            c.text = "Reviews"
+            let (name, tint, words): (String, UIColor, String) = switch d.review {
+            case .approved: ("checkmark.circle.fill", Palette.success, "Approved")
+            case .changesRequested: ("exclamationmark.circle.fill", Palette.warning, "Changes requested")
+            case .reviewRequired: ("circle.dashed", Palette.warning, "Review required")
+            case .none: ("person.2", Palette.secondary, count(d.reviewPeople.count, "reviewer"))
             }
-            c.attributedText = text
-            c.directionalLayoutMargins.top = 6
-            c.directionalLayoutMargins.bottom = 0
-        case let .heading(text):
-            c.text = text
-            c.textProperties.font = Fonts.ui(.sansSemibold, TypeScale.size(15))
-            c.directionalLayoutMargins.top = 18
-            c.directionalLayoutMargins.bottom = 4
-        case .compose:
-            c.text = "Comment"
-            c.image = UIImage(systemName: "square.and.pencil")
-            c.imageProperties.tintColor = Palette.accent
-            c.textProperties.color = Palette.accent
-            c.directionalLayoutMargins.top = 16
+            symbol(name, tint)
+            c.secondaryText = words
+        case let .reviewer(r):
+            c.text = r.person.login
+            let (name, tint, words): (String, UIColor, String) = switch r.state {
+            case .approved: ("checkmark.circle.fill", Palette.success, "Approved")
+            case .changesRequested: ("exclamationmark.circle.fill", Palette.warning, "Requested changes")
+            case .commented: ("bubble.left", Palette.secondary, "Commented")
+            case .requested: ("clock", Palette.tertiary, "Awaiting review")
+            }
+            c.textProperties.font = Fonts.ui(.sans, TypeScale.size(15))
+            symbol(name, tint)
+            c.secondaryText = words
+        case .checks:
+            c.text = "Checks"
+            if let (words, state) = Self.checks(d.checks) {
+                let (name, tint) = Self.glyph(state)
+                symbol(name + ".fill", tint)
+                c.secondaryText = words
+            }
+        case let .check(check):
+            c.text = check.name
+            c.textProperties.font = Fonts.ui(.sans, TypeScale.size(15))
+            c.secondaryText = check.status.isEmpty ? nil : check.status.replacingOccurrences(of: "_", with: " ").capitalized
+            c.secondaryTextProperties.font = Fonts.ui(.sans, TypeScale.size(13))
+            let (name, tint) = Self.glyph(check.state)
+            symbol(name, tint)
+        case .merge:
+            switch (d.state, d.mergeable) {
+            case (.merged, _):
+                symbol("arrow.triangle.merge", Palette.projectDots[2])
+                c.text = "Merged"
+                c.secondaryText = "Into \(d.baseBranch)" + (d.mergedAtMs.map { " · \(Self.ago($0))" } ?? "")
+            case (_, .conflicting):
+                symbol("xmark.circle.fill", Palette.danger)
+                c.text = "This branch has conflicts"
+                c.secondaryText = "Resolve them before merging"
+            default:
+                symbol("checkmark.circle.fill", Palette.success)
+                c.text = "No conflicts"
+                c.secondaryText = "Merges cleanly into \(d.baseBranch)"
+            }
         case let .diffRetry(message):
             c.text = "Couldn't load the changes"
             c.secondaryText = "\(message)\nTap to try again."
             c.secondaryTextProperties.color = Palette.danger
-        case let .check(check):
-            c.text = check.name
-            c.secondaryText = check.status.isEmpty ? nil : check.status.replacingOccurrences(of: "_", with: " ").capitalized
-            let (symbol, tint) = Self.glyph(check.state)
-            c.image = UIImage(systemName: symbol)
-            c.imageProperties.tintColor = tint
-            c.imageProperties.preferredSymbolConfiguration = .init(pointSize: 15, weight: .regular)
         default: break
         }
         return c
     }
 
+    /// How the checks went, and the state whose glyph says it.
+    static func checks(_ checks: [PullRequestCheck]) -> (String, PullRequestCheckState)? {
+        guard !checks.isEmpty else { return nil }
+        let count = { (s: PullRequestCheckState) in checks.filter { $0.state == s }.count }
+        let some = { (k: Int, what: String) in "\(k) check\(k == 1 ? "" : "s") \(what)" }
+        if count(.failed) > 0 { return (some(count(.failed), "failed"), .failed) }
+        if count(.pending) > 0 { return (some(count(.pending), "running"), .pending) }
+        if count(.passed) > 0 { return ("All checks passed", .passed) }
+        return ("Checks skipped", .skipped)
+    }
+
     private func selectable(_ row: Row) -> Bool {
         switch row {
-        case .compose, .diffRetry, .descriptionHeading: true
+        case .files, .diffRetry: true
+        case .commits, .reviews, .checks: key(row) != nil
         case let .diffLine(f, l): lineComments && diff?[f].lines[l].kind != .hunk
         case let .check(check): !check.url.isEmpty
         default: false
@@ -550,17 +597,22 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
     }
 
     func tableView(_ tableView: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
-        indexPath.section > 0 && selectable(row(indexPath))
+        selectable(row(indexPath))
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard indexPath.section > 0 else { return }
-        switch row(indexPath) {
-        case .compose: compose()
-        case .descriptionHeading:
-            descriptionFolded.toggle()
-            reload()
+        let row = row(indexPath)
+        if let key = key(row), let d = detail {
+            if expanded.contains(key) { expanded.remove(key) } else { expanded.insert(key) }
+            sections = content(d)
+            tableView.reloadSections(IndexSet(integer: indexPath.section), with: .fade)
+            return
+        }
+        switch row {
+        case .files:
+            guard let d = detail else { return }
+            navigationController?.pushViewController(PullRequestViewController(app: app, item: item, code: d), animated: true)
         case let .diffLine(f, l): composeLine(file: f, line: l)
         case .diffRetry:
             diffError = nil
@@ -580,25 +632,44 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             let spin = UIActivityIndicatorView(style: .medium)
             spin.startAnimating()
             navigationItem.rightBarButtonItems = [UIBarButtonItem(customView: spin)]
-            return
+        } else {
+            navigationItem.rightBarButtonItems = [UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: moreMenu())]
         }
-        var items = [UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: moreMenu())]
-        if let d = detail, let primary = primary(d) {
-            var c = UIButton.Configuration.filled()
-            c.cornerStyle = .capsule
-            c.baseBackgroundColor = Palette.text
-            c.baseForegroundColor = Palette.background
-            c.image = UIImage(systemName: primary.symbol)
-            c.preferredSymbolConfigurationForImage = .init(pointSize: 12, weight: .semibold)
-            c.imagePadding = 6
-            let font = Fonts.ui(.sansMedium, TypeScale.size(15))
-            c.attributedTitle = AttributedString(primary.title, attributes: AttributeContainer([.font: font]))
-            c.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 14)
-            let button = UIButton(configuration: c, primaryAction: UIAction { _ in primary.run() })
-            items.append(UIBarButtonItem(customView: button))
+        updateDock()
+    }
+
+    /// Comment on glass, and the action it's ready for on tinted glass, floating at the bottom.
+    private func updateDock() {
+        dock.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if !codeOnly, let d = detail {
+            let font = Fonts.ui(.sansSemibold, TypeScale.size(16))
+            let button = { (title: String, symbol: String, tint: UIColor?, run: @escaping () -> Void) -> UIButton in
+                var c: UIButton.Configuration = tint == nil ? .glass() : .prominentGlass()
+                c.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: font]))
+                c.image = UIImage(systemName: symbol)
+                c.preferredSymbolConfigurationForImage = .init(pointSize: 14, weight: .semibold)
+                c.imagePadding = 7
+                c.cornerStyle = .capsule
+                c.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 22)
+                if let tint {
+                    c.baseBackgroundColor = tint
+                    c.baseForegroundColor = .white
+                } else {
+                    c.baseForegroundColor = Palette.text
+                }
+                let b = UIButton(configuration: c, primaryAction: UIAction { _ in run() })
+                b.isEnabled = !self.acting
+                return b
+            }
+            if d.actions.comment {
+                dock.addArrangedSubview(button("Comment", "bubble.left", nil) { [weak self] in self?.compose() })
+            }
+            if let p = primary(d) {
+                dock.addArrangedSubview(button(p.title, p.symbol, p.title == "Merge" ? Palette.success : Palette.accent, p.run))
+            }
         }
-        // The first item sits at the trailing edge: Merge there, ⋯ before it.
-        navigationItem.rightBarButtonItems = items.reversed()
+        table.contentInset.bottom = dock.arrangedSubviews.isEmpty ? 0 : 68
+        table.verticalScrollIndicatorInsets.bottom = table.contentInset.bottom
     }
 
     private static let methodKey = "pullRequestMergeMethod"
@@ -613,7 +684,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         return Self.methods.first { $0.1 == saved } ?? Self.methods[0]
     }
 
-    /// The action it's ready for, as the navigation bar's button: Merge, else Mark as ready,
+    /// The action it's ready for, as the dock's tinted button: Merge, else Mark as ready,
     /// Approve or Reopen.
     private func primary(_ d: PullRequestDetail) -> (title: String, symbol: String, run: () -> Void)? {
         let a = d.actions, m = method
@@ -624,11 +695,12 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         return nil
     }
 
-    /// What the bar's button isn't (the merge method among them), then the web.
+    /// What the dock isn't (the merge method among them), then the web.
     private func moreMenu() -> UIMenu {
         var actions: [UIMenuElement] = []
         if let a = detail?.actions {
-            let primary = detail.flatMap(primary)?.title
+            // The code page has no dock: its actions all live here.
+            let primary = codeOnly ? nil : detail.flatMap(primary)?.title
             if a.merge {
                 let current = method.1
                 actions.append(UIMenu(title: "Merge method", image: UIImage(systemName: "arrow.triangle.merge"), children: Self.methods.map { m in
@@ -663,7 +735,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
                     self?.act(.draft, verb: "convert to draft", done: "Converted to draft")
                 })
             }
-            if a.comment {
+            if a.comment, codeOnly {
                 actions.append(UIAction(title: "Comment", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in self?.compose() })
             }
             if a.reopen, primary != "Reopen" {
@@ -735,7 +807,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         let device = item.deviceId, url = item.url, head = d.headRefOid, path = file.path
         let quote = NSMutableAttributedString(string: path + "\n", attributes: [.font: Fonts.ui(.mono, TypeScale.size(12.5)), .foregroundColor: Palette.secondary])
         quote.append(NSAttributedString(string: line.text, attributes: [.font: Fonts.ui(.mono, TypeScale.size(14)), .foregroundColor: Palette.text]))
-        let composer = PullRequestCommentController(title: "Review comment", subtitle: "\(title ?? "") · Line \(number)", quote: quote) { [weak self] body in
+        let composer = PullRequestCommentController(title: "Review comment", subtitle: "\(tag) · Line \(number)", quote: quote) { [weak self] body in
             do {
                 try await client.commentOnPullRequestLine(deviceId: device, url: url, headRefOid: head, path: path, line: line, body: body)
                 self?.load(refresh: true)
@@ -916,179 +988,116 @@ private func plainBackground(_ cell: UITableViewCell) {
     cell.selectionStyle = .none
 }
 
-/// Summary's head: the title; the author, when and where it stands; then Branch, Reviewers,
-/// Comments and Checks as label rows over a hairline.
+/// The head, on the page as GitHub's app sets it: the repository and number, the title in bold,
+/// where it stands on a filled capsule beside its branches (base ← head, in mono on a tint),
+/// then who opened it and when.
 final class PullRequestHeaderCell: UITableViewCell {
-    struct Handlers {
-        var code: () -> Void
-        var comments: () -> Void
-        var checks: () -> Void
-    }
-
+    private let repo = UILabel()
     private let title = UILabel()
-    private let avatar = AvatarView(side: 20)
-    private let byline = UILabel()
-    private let facts = UIStackView()
-    private var handlers: Handlers?
+    private let state = UIButton(configuration: .filled())
+    private let base = UILabel()
+    private let head = UILabel()
+    private let avatar = AvatarView(side: 36)
+    private let who = UILabel()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         plainBackground(self)
-        title.font = Fonts.ui(.sansBold, TypeScale.size(20))
+        repo.font = Fonts.ui(.sansMedium, TypeScale.size(14))
+        repo.textColor = Palette.secondary
+        repo.numberOfLines = 0
+        title.font = Fonts.ui(.sansBold, TypeScale.size(24))
         title.textColor = Palette.text
         title.numberOfLines = 0
-        byline.font = Fonts.ui(.sans, TypeScale.size(15))
-        byline.textColor = Palette.secondary
-        byline.numberOfLines = 0
+        state.isUserInteractionEnabled = false
+        state.setContentHuggingPriority(.required, for: .horizontal)
+        state.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let arrow = UIImageView(image: UIImage(systemName: "arrow.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
+        arrow.tintColor = Palette.tertiary
+        arrow.setContentHuggingPriority(.required, for: .horizontal)
+        arrow.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let baseChip = Self.chip(base)
+        baseChip.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        baseChip.setContentHuggingPriority(.required, for: .horizontal)
+        let headChip = Self.chip(head)
+        headChip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let branches = UIStackView(arrangedSubviews: [state, baseChip, arrow, headChip, UIView()])
+        branches.spacing = 6
+        branches.alignment = .center
+        branches.setCustomSpacing(10, after: state)
         avatar.setContentHuggingPriority(.required, for: .horizontal)
-        let who = UIStackView(arrangedSubviews: [avatar, byline])
-        who.spacing = 8
-        who.alignment = .center
-        facts.axis = .vertical
-        let line = UIView()
-        line.backgroundColor = Palette.hairline
-        line.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale).isActive = true
-        let column = UIStackView(arrangedSubviews: [title, who, facts, line])
+        who.numberOfLines = 0
+        let author = UIStackView(arrangedSubviews: [avatar, who])
+        author.spacing = 10
+        author.alignment = .center
+        let column = UIStackView(arrangedSubviews: [repo, title, branches, author])
         column.axis = .vertical
-        column.spacing = 10
-        column.setCustomSpacing(12, after: who)
-        column.setCustomSpacing(12, after: facts)
+        column.spacing = 12
+        column.setCustomSpacing(4, after: repo)
+        column.setCustomSpacing(18, after: branches)
         column.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(column)
         NSLayoutConstraint.activate([
             column.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
             column.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
-            column.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
-            column.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2),
+            column.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
+            column.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ d: PullRequestDetail, checksOpen: Bool, handlers: Handlers) {
-        self.handlers = handlers
-        title.text = d.title
-        avatar.load(d.author.avatarUrl, name: d.author.login)
-
-        let font = Fonts.ui(.sans, TypeScale.size(15))
-        let text = NSMutableAttributedString(string: d.author.login, attributes: [.font: font, .foregroundColor: Palette.text])
-        let dot = { NSAttributedString(string: " · ", attributes: [.font: font, .foregroundColor: Palette.tertiary]) }
-        let say = { (word: String, tone: UIColor) in
-            text.append(dot())
-            text.append(NSAttributedString(string: word, attributes: [.font: font, .foregroundColor: tone]))
-        }
-        say(PullRequestViewController.ago(d.updatedAtMs), Palette.secondary)
-        switch d.state {
-        case .merged: say("Merged", Palette.projectDots[2])
-        case .closed: say("Closed", Palette.danger)
-        case .open: say(d.isDraft ? "Draft" : "Ready for review", Palette.secondary)
-        }
-        if d.state == .open, d.review == .approved { say("Approved", Palette.success) }
-        if d.state == .open, d.mergeable == .conflicting { say("Conflicts", Palette.danger) }
-        byline.attributedText = text
-
-        facts.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        // Head › base and the lines it changes; a tap shows the code.
-        let branch = NSMutableAttributedString(string: d.headBranch, attributes: [.foregroundColor: Palette.text])
-        branch.append(NSAttributedString(string: "  ›  ", attributes: [.foregroundColor: Palette.tertiary]))
-        branch.append(NSAttributedString(string: d.baseBranch, attributes: [.foregroundColor: Palette.text]))
-        let n = { (v: UInt64) in v.formatted(.number.locale(Locale(identifier: "en_US"))) }
-        branch.append(NSAttributedString(string: "  +\(n(d.additions))", attributes: [.foregroundColor: Palette.success]))
-        branch.append(NSAttributedString(string: " -\(n(d.deletions))", attributes: [.foregroundColor: Palette.danger]))
-        facts.addArrangedSubview(Self.fact("arrow.triangle.branch", Palette.secondary, "Branch", Self.link(branch) { [weak self] in self?.handlers?.code() }))
-
-        if !d.reviewPeople.isEmpty {
-            let people = UIStackView()
-            people.spacing = 14
-            people.alignment = .center
-            for reviewer in d.reviewPeople.prefix(2) {
-                let face = AvatarView(side: 20)
-                face.load(reviewer.person.avatarUrl, name: reviewer.person.login)
-                face.setContentHuggingPriority(.required, for: .horizontal)
-                let name = UILabel()
-                name.text = reviewer.person.login
-                name.font = font
-                name.textColor = Palette.text
-                name.lineBreakMode = .byTruncatingTail
-                name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-                let one = UIStackView(arrangedSubviews: [face, name])
-                one.spacing = 8
-                one.alignment = .center
-                people.addArrangedSubview(one)
-            }
-            if d.reviewPeople.count > 2 {
-                let more = UILabel()
-                more.text = "+\(d.reviewPeople.count - 2)"
-                more.font = font
-                more.textColor = Palette.secondary
-                more.setContentHuggingPriority(.required, for: .horizontal)
-                people.addArrangedSubview(more)
-            }
-            facts.addArrangedSubview(Self.fact("person.2", Palette.secondary, "Reviewers", people))
-        }
-
-        let said = PullRequestViewController.said(d)
-        let comments = said == 0 ? "No comments" : said == 1 ? "1 comment" : "\(said) comments"
-        facts.addArrangedSubview(Self.fact("text.bubble", Palette.secondary, "Comments", Self.link(
-            NSAttributedString(string: comments, attributes: [.foregroundColor: Palette.text])
-        ) { [weak self] in self?.handlers?.comments() }))
-
-        if let (words, state) = Self.checks(d.checks) {
-            let (symbol, tone) = PullRequestViewController.glyph(state)
-            let label = NSMutableAttributedString(string: words, attributes: [.foregroundColor: Palette.text])
-            label.append(NSAttributedString(string: checksOpen ? "  ⌄" : "  ›", attributes: [.foregroundColor: Palette.tertiary]))
-            facts.addArrangedSubview(Self.fact(symbol, tone, "Checks", Self.link(label) { [weak self] in self?.handlers?.checks() }))
-        }
-    }
-
-    /// How the checks went, and the state whose glyph says it.
-    private static func checks(_ checks: [PullRequestCheck]) -> (String, PullRequestCheckState)? {
-        guard !checks.isEmpty else { return nil }
-        let count = { (s: PullRequestCheckState) in checks.filter { $0.state == s }.count }
-        let some = { (k: Int, what: String) in "\(k) check\(k == 1 ? "" : "s") \(what)" }
-        if count(.failed) > 0 { return (some(count(.failed), "failed"), .failed) }
-        if count(.pending) > 0 { return (some(count(.pending), "running"), .pending) }
-        if count(.passed) > 0 { return ("All checks passed", .passed) }
-        return ("Checks skipped", .skipped)
-    }
-
-    /// A value that does something when tapped.
-    private static func link(_ text: NSAttributedString, _ run: @escaping () -> Void) -> UIView {
-        var c = UIButton.Configuration.plain()
-        let styled = NSMutableAttributedString(attributedString: text)
-        styled.addAttribute(.font, value: Fonts.ui(.sans, TypeScale.size(15)), range: NSRange(location: 0, length: styled.length))
-        c.attributedTitle = AttributedString(styled)
-        c.contentInsets = .zero
-        // A long branch wraps rather than losing its middle.
-        c.titleLineBreakMode = .byWordWrapping
-        let button = UIButton(configuration: c, primaryAction: UIAction { _ in run() })
-        button.contentHorizontalAlignment = .leading
-        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return button
-    }
-
-    /// One label row: its glyph and name in a column, the value beside it.
-    private static func fact(_ symbol: String, _ tint: UIColor, _ name: String, _ value: UIView) -> UIView {
-        let icon = UIImageView(image: UIImage(systemName: symbol))
-        icon.tintColor = tint
-        icon.preferredSymbolConfiguration = .init(pointSize: 14, weight: .regular)
-        icon.contentMode = .center
-        let label = UILabel()
-        label.text = name
-        label.font = Fonts.ui(.sans, TypeScale.size(15))
-        label.textColor = Palette.secondary
-        let key = UIStackView(arrangedSubviews: [icon, label])
-        key.spacing = 8
-        key.alignment = .center
-        let row = UIStackView(arrangedSubviews: [key, value])
-        row.spacing = 12
-        row.alignment = .center
+    /// A branch name in mono on a rounded tint; a long one wraps rather than losing its middle.
+    private static func chip(_ label: UILabel) -> UIView {
+        label.font = Fonts.ui(.mono, TypeScale.size(13))
+        label.textColor = Palette.text
+        label.numberOfLines = 0
+        label.lineBreakMode = .byCharWrapping
+        label.translatesAutoresizingMaskIntoConstraints = false
+        let chip = UIView()
+        chip.backgroundColor = Palette.codeBackground
+        chip.layer.cornerRadius = 6
+        chip.layer.cornerCurve = .continuous
+        chip.addSubview(label)
         NSLayoutConstraint.activate([
-            icon.widthAnchor.constraint(equalToConstant: 20),
-            key.widthAnchor.constraint(equalToConstant: 100),
-            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
+            label.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 7),
+            label.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -7),
+            label.topAnchor.constraint(equalTo: chip.topAnchor, constant: 4),
+            label.bottomAnchor.constraint(equalTo: chip.bottomAnchor, constant: -4),
         ])
-        return row
+        return chip
+    }
+
+    func configure(_ d: PullRequestDetail, tag: String) {
+        repo.text = d.repository.replacingOccurrences(of: "/", with: " / ") + " " + tag
+        title.text = d.title
+        base.text = d.baseBranch
+        head.text = d.headBranch
+
+        let (word, symbol, tone): (String, String, UIColor) = switch d.state {
+        case .merged: ("Merged", "arrow.triangle.merge", Palette.projectDots[2])
+        case .closed: ("Closed", "xmark.circle", Palette.danger)
+        case .open: d.isDraft ? ("Draft", "pencil.circle", Palette.tertiary) : ("Open", "arrow.triangle.pull", Palette.success)
+        }
+        var c = UIButton.Configuration.filled()
+        c.cornerStyle = .capsule
+        c.baseBackgroundColor = tone
+        c.baseForegroundColor = .white
+        c.image = UIImage(systemName: symbol)
+        c.preferredSymbolConfigurationForImage = .init(pointSize: 11, weight: .semibold)
+        c.imagePadding = 4
+        c.attributedTitle = AttributedString(word, attributes: AttributeContainer([.font: Fonts.ui(.sansSemibold, TypeScale.size(13))]))
+        c.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 9, bottom: 5, trailing: 11)
+        state.configuration = c
+
+        avatar.load(d.author.avatarUrl, name: d.author.login)
+        let text = NSMutableAttributedString(string: d.author.login, attributes: [
+            .font: Fonts.ui(.sansSemibold, TypeScale.size(15)), .foregroundColor: Palette.text,
+        ])
+        text.append(NSAttributedString(string: "\nopened \(PullRequestViewController.ago(d.createdAtMs))", attributes: [
+            .font: Fonts.ui(.sans, TypeScale.size(13)), .foregroundColor: Palette.secondary,
+        ]))
+        who.attributedText = text
     }
 }
 
