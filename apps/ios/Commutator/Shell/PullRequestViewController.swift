@@ -1032,24 +1032,26 @@ final class PullRequestHeaderCell: UITableViewCell {
         title.textColor = Palette.text
         title.numberOfLines = 0
         state.isUserInteractionEnabled = false
-        state.setContentHuggingPriority(.required, for: .horizontal)
-        state.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let arrow = UIImageView(image: UIImage(systemName: "arrow.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
+        let arrow = UIImageView(image: UIImage(systemName: "arrow.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)))
         arrow.tintColor = Palette.tertiary
-        arrow.setContentHuggingPriority(.required, for: .horizontal)
-        arrow.setContentCompressionResistancePriority(.required, for: .horizontal)
-        // The base on one line, whole unless it's very long; the head takes what's left and wraps.
-        let baseChip = Self.chip(base)
-        base.numberOfLines = 1
-        base.lineBreakMode = .byTruncatingMiddle
-        base.setContentCompressionResistancePriority(.defaultHigh + 1, for: .horizontal)
-        base.setContentHuggingPriority(.required, for: .horizontal)
-        let headChip = Self.chip(head)
-        head.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let branches = UIStackView(arrangedSubviews: [state, baseChip, arrow, headChip, UIView()])
-        branches.spacing = 6
-        branches.alignment = .center
-        branches.setCustomSpacing(10, after: state)
+        // The state and the branches on one line, whole; a long one scrolls sideways.
+        let branchRow = UIStackView(arrangedSubviews: [state, Self.chip(base), arrow, Self.chip(head)])
+        branchRow.spacing = 5
+        branchRow.alignment = .center
+        branchRow.setCustomSpacing(8, after: state)
+        branchRow.translatesAutoresizingMaskIntoConstraints = false
+        let branches = UIScrollView()
+        branches.showsHorizontalScrollIndicator = false
+        branches.alwaysBounceHorizontal = false
+        branches.scrollsToTop = false
+        branches.addSubview(branchRow)
+        NSLayoutConstraint.activate([
+            branchRow.leadingAnchor.constraint(equalTo: branches.contentLayoutGuide.leadingAnchor),
+            branchRow.trailingAnchor.constraint(equalTo: branches.contentLayoutGuide.trailingAnchor),
+            branchRow.topAnchor.constraint(equalTo: branches.contentLayoutGuide.topAnchor),
+            branchRow.bottomAnchor.constraint(equalTo: branches.contentLayoutGuide.bottomAnchor),
+            branches.frameLayoutGuide.heightAnchor.constraint(equalTo: branchRow.heightAnchor),
+        ])
         avatar.setContentHuggingPriority(.required, for: .horizontal)
         who.numberOfLines = 0
         let author = UIStackView(arrangedSubviews: [avatar, who])
@@ -1072,12 +1074,10 @@ final class PullRequestHeaderCell: UITableViewCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// A branch name in mono on a rounded tint; a long one wraps rather than losing its middle.
+    /// A branch name in mono on a rounded tint, on one line.
     private static func chip(_ label: UILabel) -> UIView {
-        label.font = Fonts.ui(.mono, TypeScale.size(13))
+        label.font = Fonts.ui(.mono, TypeScale.size(12))
         label.textColor = Palette.text
-        label.numberOfLines = 0
-        label.lineBreakMode = .byCharWrapping
         label.translatesAutoresizingMaskIntoConstraints = false
         let chip = UIView()
         chip.backgroundColor = Palette.codeBackground
@@ -1085,10 +1085,10 @@ final class PullRequestHeaderCell: UITableViewCell {
         chip.layer.cornerCurve = .continuous
         chip.addSubview(label)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 7),
-            label.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -7),
-            label.topAnchor.constraint(equalTo: chip.topAnchor, constant: 4),
-            label.bottomAnchor.constraint(equalTo: chip.bottomAnchor, constant: -4),
+            label.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 6),
+            label.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -6),
+            label.topAnchor.constraint(equalTo: chip.topAnchor, constant: 3),
+            label.bottomAnchor.constraint(equalTo: chip.bottomAnchor, constant: -3),
         ])
         return chip
     }
@@ -1109,10 +1109,10 @@ final class PullRequestHeaderCell: UITableViewCell {
         c.baseBackgroundColor = tone
         c.baseForegroundColor = .white
         c.image = UIImage(systemName: symbol)
-        c.preferredSymbolConfigurationForImage = .init(pointSize: 11, weight: .semibold)
+        c.preferredSymbolConfigurationForImage = .init(pointSize: 10, weight: .semibold)
         c.imagePadding = 4
-        c.attributedTitle = AttributedString(word, attributes: AttributeContainer([.font: Fonts.ui(.sansSemibold, TypeScale.size(13))]))
-        c.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 9, bottom: 5, trailing: 11)
+        c.attributedTitle = AttributedString(word, attributes: AttributeContainer([.font: Fonts.ui(.sansSemibold, TypeScale.size(12))]))
+        c.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 10)
         state.configuration = c
 
         avatar.load(d.author.avatarUrl, name: d.author.login)
