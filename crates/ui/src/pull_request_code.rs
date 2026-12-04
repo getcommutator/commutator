@@ -22,6 +22,17 @@ const CARD_RADIUS: f32 = 12.0;
 // clipped along the inner arc per pixel (`rounded_clip`); a painted corner
 // cover can't do that on frost, which has no solid backdrop color.
 const CARD_CLIP_RADIUS: f32 = CARD_RADIUS - 1.0;
+/// An image file's preview row, as the Changes pane draws one.
+const IMAGE_ROW_HEIGHT: f32 = 280.0;
+/// Decoded image previews kept per page; the oldest is released past this.
+const IMAGES_KEPT: usize = 8;
+
+/// An image file of the patch, read from the host at its commit.
+pub(super) enum CodeImage {
+    Loading,
+    Ready(crate::image_media::MediaImage),
+    Failed(String),
+}
 
 fn stream_frame(theme: &Theme, content: impl IntoElement) -> impl IntoElement {
     div()
@@ -65,6 +76,9 @@ pub(super) enum StreamRow {
     Row(usize),
     /// A split row: a file and an index into its cached pairs.
     Pair(usize, usize),
+    /// An image file's picture, under its header and notices (the patch
+    /// only says "binary").
+    Image(usize),
 }
 
 /// Flatten every file into stream rows plus each file's span. A folded
@@ -89,6 +103,11 @@ pub(super) fn stream(
                     .get(file + 1)
                     .map_or(diff.rows.len(), |(_, end)| *end);
                 rows.extend((start + 1..end).map(StreamRow::Row));
+            }
+            // After its notices (New file, Renamed from…): a binary file has
+            // no hunks.
+            if crate::files::image_preview::is_image(&diff.files[file].0) {
+                rows.push(StreamRow::Image(file));
             }
         }
         ranges.push(first..rows.len());
@@ -407,7 +426,7 @@ impl PullRequestDetailPage {
                 .flatten()
         };
         let (side, number) = match *self.review.stream.get(index)? {
-            StreamRow::File(_) => None,
+            StreamRow::File(_) | StreamRow::Image(_) => None,
             StreamRow::Row(ix) => line(ix as u32),
             StreamRow::Pair(file, pair) => {
                 let (left, right) = *diff.pairs.get(file)?.get(pair)?;
@@ -690,6 +709,144 @@ impl PullRequestDetailPage {
             .into_any_element()
     }
 
+    /// An image file's picture, fitted inside a fixed-height row (never
+    /// enlarged); a click opens it full size. A deleted file shows the base's.
+    fn code_image_row(
+        &mut self,
+        file: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(diff) = self.diff.clone() else {
+            return div().into_any_element();
+        };
+        let (path, start) = diff.files[file].clone();
+        let end = diff.files.get(file + 1).map_or(diff.rows.len(), |(_, end)| *end);
+        let deleted = diff.rows[start..end]
+            .iter()
+            .any(|row| row.role == RowRole::Notice && &*row.text == "Deleted file");
+        let rev = self.detail.as_ref().map(|d| {
+            if deleted { d.base_ref_oid.clone() } else { d.head_ref_oid.clone() }
+        });
+        let key = format!("{}:{path}", rev.clone().unwrap_or_default());
+        if !self.code_images.contains_key(&key)
+            && let Some(rev) = rev.filter(|rev| !rev.is_empty())
+        {
+            self.load_code_image(key.clone(), path.clone(), rev, cx);
+        }
+        let body = match self.code_images.get(&key) {
+            Some(CodeImage::Ready(media)) => {
+                let (image, name) = (media.image.clone(), path.clone());
+                div()
+                    .id(SharedString::from(format!("pr-code-image-{file}")))
+                    .debug_selector(move || format!("pr-code-image-{file}"))
+                    .max_w_full()
+                    .max_h_full()
+                    .w(px(media.width))
+                    .h(px(media.height))
+                    .cursor_pointer()
+                    .child(
+                        gpui::img(media.image.clone())
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Contain),
+                    )
+                    .on_click(cx.listener(move |page, _, window, cx| {
+                        page.image_previous_focus = window.focused(cx);
+                        page.image_preview =
+                            Some(crate::attachments::PreviewImage::new(name.clone(), image.clone()));
+                        window.focus(&page.image_focus, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            Some(CodeImage::Failed(why)) => div()
+                .text_size(px(12.0))
+                .text_color(theme.text_muted)
+                .child(why.clone())
+                .into_any_element(),
+            _ => crate::loaders::grid_spinner(
+                SharedString::from(format!("pr-code-image-loading-{file}")),
+                16.0,
+                theme.text_muted,
+            )
+            .into_any_element(),
+        };
+        div()
+            .w_full()
+            .h(px(IMAGE_ROW_HEIGHT))
+            .p(px(12.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme.ink(0.025))
+            .child(body)
+            .into_any_element()
+    }
+
+    /// Read one image file of the patch at `rev` through the engine (the
+    /// host's file, so a private repository's work too) and decode it off
+    /// the UI thread.
+    fn load_code_image(&mut self, key: String, path: String, rev: String, cx: &mut Context<Self>) {
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        self.code_images.insert(key.clone(), CodeImage::Loading);
+        self.code_image_order.push_back(key.clone());
+        while self.code_image_order.len() > IMAGES_KEPT {
+            if let Some(old) = self.code_image_order.pop_front()
+                && let Some(CodeImage::Ready(media)) = self.code_images.remove(&old)
+            {
+                crate::image_media::release_media([media], cx);
+            }
+        }
+        let mut params = self.params(false);
+        params["path"] = path.clone().into();
+        params["ref"] = rev.into();
+        let mime = if path.to_ascii_lowercase().ends_with(".svg") {
+            "image/svg+xml"
+        } else {
+            // Raster formats are told apart by their bytes.
+            "image/png"
+        };
+        cx.spawn(async move |page, cx| {
+            let result = match engine.client().call(methods::GET_CHANGE_REQUEST_FILE, params).await {
+                Ok(value) => {
+                    use base64::Engine as _;
+                    let bytes = value["data"]
+                        .as_str()
+                        .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok());
+                    match bytes {
+                        Some(bytes) => cx
+                            .background_executor()
+                            .spawn(async move { crate::image_media::decode_image(mime, bytes) })
+                            .await
+                            .map_err(|_| "This image couldn’t be shown.".to_owned()),
+                        None => Err("This image couldn’t be read.".to_owned()),
+                    }
+                }
+                Err(commutator_rpc::RpcError::UnknownMethod(_)) => Err(
+                    "Update Commutator on the device that reads this pull request to preview its images.".to_owned(),
+                ),
+                Err(error) => Err(format!("Couldn’t load this image. {}", super::failure_reason(&error))),
+            };
+            let _ = page.update(cx, |page, cx| {
+                // Released while it loaded: don't bring it back.
+                if !page.code_images.contains_key(&key) {
+                    return;
+                }
+                page.code_images.insert(
+                    key,
+                    match result {
+                        Ok(media) => CodeImage::Ready(media),
+                        Err(why) => CodeImage::Failed(why),
+                    },
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// A stream row. The list owns virtualization; rows are pure functions
     /// of the cached patch.
     pub(super) fn render_code_row(
@@ -727,6 +884,7 @@ impl PullRequestDetailPage {
         };
         let element = match row {
             StreamRow::File(file) => self.file_header(file, false, &theme, cx),
+            StreamRow::Image(file) => self.code_image_row(file, &theme, cx),
             StreamRow::Row(ix) => {
                 let row = &rows[ix];
                 meta(ix, &theme).unwrap_or_else(|| {
@@ -1627,6 +1785,23 @@ mod tests {
                 StreamRow::Pair(1, 1)
             ]
         );
+    }
+
+    #[test]
+    fn pull_request_stream_shows_an_image_file_under_its_header() {
+        let patch = concat!(
+            "diff --git a/logo.png b/logo.png\nnew file mode 100644\nindex 0000000..1111111\n",
+            "Binary files /dev/null and b/logo.png differ\n",
+            "diff --git a/z.rs b/z.rs\n--- a/z.rs\n+++ b/z.rs\n@@ -1 +1 @@\n-old\n+new\n",
+        );
+        let parsed = ParsedDiff::new(patch.into());
+        let (rows, _) = stream(&parsed, false, &Default::default());
+        // Under the header and its New file notice.
+        assert_eq!(rows[..3], [StreamRow::File(0), StreamRow::Row(1), StreamRow::Image(0)]);
+        assert_eq!(rows.iter().filter(|r| matches!(r, StreamRow::Image(_))).count(), 1);
+        // Folded, the picture goes with the rest of the file.
+        let (rows, _) = stream(&parsed, true, &[0].into_iter().collect());
+        assert_eq!(rows[..2], [StreamRow::File(0), StreamRow::File(1)]);
     }
 
     #[test]

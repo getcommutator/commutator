@@ -524,6 +524,9 @@ pub struct PullRequestDetailPage {
     image_preview: Option<crate::attachments::PreviewImage>,
     /// A Markdown or Mermaid file of the patch, rendered over the page.
     markdown_preview: Option<(String, Entity<crate::files::markdown_preview::MarkdownPreview>)>,
+    /// The patch's image files, by `commit:path`, oldest first in the order.
+    code_images: std::collections::HashMap<String, code::CodeImage>,
+    code_image_order: std::collections::VecDeque<String>,
     image_focus: gpui::FocusHandle,
     /// Held by the reading area once clicked, so Cmd/Ctrl+C reaches it.
     content_focus: gpui::FocusHandle,
@@ -624,6 +627,8 @@ impl PullRequestDetailPage {
             mention_index: 0,
             image_preview: None,
             markdown_preview: None,
+            code_images: Default::default(),
+            code_image_order: Default::default(),
             image_focus: cx.focus_handle(),
             content_focus: cx.focus_handle(),
             image_task: None,
@@ -2896,6 +2901,18 @@ impl PullRequestDetailPage {
 
     pub fn fixture_select_file(&mut self, index: usize, cx: &mut Context<Self>) {
         self.select_code_file(index, cx);
+    }
+
+    /// Jump to the patch's first image file.
+    pub fn fixture_select_image(&mut self, cx: &mut Context<Self>) {
+        let first = self.diff.as_ref().and_then(|diff| {
+            diff.files
+                .iter()
+                .position(|(path, _)| crate::files::image_preview::is_image(path))
+        });
+        if let Some(file) = first {
+            self.select_code_file(file, cx);
+        }
     }
 
     /// Scroll the review stream so a file's header is pinned.

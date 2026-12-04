@@ -299,6 +299,10 @@ fn main() -> anyhow::Result<()> {
                     detail.update(cx, |d, cx| d.fixture_select_file(6, cx));
                     pause(cx, 500).await;
                     shot(cx, "08-code-jump")?;
+                    // An image file previews in place, read from the host.
+                    detail.update(cx, |d, cx| d.fixture_select_image(cx));
+                    pause(cx, 4000).await;
+                    shot(cx, "08a-code-image")?;
                     // Expanded, the pane covers the board for code review.
                     window.update(cx, |s, _, cx| s.fixture_toggle_pull_request_pane_expand(cx))?;
                     pause(cx, 500).await;
