@@ -660,6 +660,26 @@ impl Shell {
                     )
                     .child("Delete worktree…"),
             );
+        } else {
+            // A project row: the same confirm as the space menu's Remove….
+            let space_id = menu.space_id.clone();
+            card = card.child(popover::menu_separator()).child(
+                popover::menu_row_nav(theme, false, false, "row-menu-remove-project")
+                    .id("row-menu-remove-project")
+                    .text_color(theme.danger)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.worktree_menu = None;
+                        this.delete_space_confirm = Some(space_id.clone());
+                        cx.notify();
+                    }))
+                    .child(
+                        icon(icons::TRASH_BIN_MINIMALISTIC)
+                            .size(px(14.0))
+                            .text_color(theme.danger),
+                    )
+                    .child("Remove project…"),
+            );
         }
         card.into_any_element()
     }
