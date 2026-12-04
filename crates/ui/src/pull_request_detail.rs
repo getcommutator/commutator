@@ -1483,10 +1483,10 @@ impl PullRequestDetailPage {
                 }))
             };
             card = card
+                .child(crate::popover::menu_separator())
                 .child(copy(
                     "pr-menu-number",
                     icons::COPY,
-                .child(crate::popover::menu_separator())
                     &format!("Copy {noun} number"),
                     format!("{sigil}{}", detail.number),
                 ))
