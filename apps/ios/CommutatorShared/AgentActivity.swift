@@ -43,6 +43,7 @@ struct AgentActivityAttributes: ActivityAttributes, Equatable {
 extension AgentActivityAttributes.ContentState {
     /// "2 agents working · 1 needs you", "All done".
     var headline: String {
+        if rows.isEmpty && active == 0 { return "No agents running" }
         if active == 0 { return rows.contains { $0.phase == "failed" } ? "Finished, with a failure" : "All done" }
         let working = "\(active) agent\(active == 1 ? "" : "s") active"
         return attention > 0 ? "\(working) · \(attention) need\(attention == 1 ? "s" : "") you" : working

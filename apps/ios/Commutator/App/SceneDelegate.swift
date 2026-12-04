@@ -86,6 +86,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard app.account != nil else { return }
         if !app.isDemo { PushNotifications.shared.signedIn() }
         guard app.isSignedIn else { return }
+        LiveActivities.shared.ensureShown()
         // After the root swap, so the router is the new shell.
         DispatchQueue.main.async { PushNotifications.shared.shellReady() }
     }
@@ -133,5 +134,6 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneWillEnterForeground(_ scene: UIScene) {
         app.willEnterForeground()
+        if app.isSignedIn { LiveActivities.shared.ensureShown() }
     }
 }

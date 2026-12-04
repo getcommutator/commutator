@@ -21,7 +21,7 @@ final class LiveActivities {
         get { UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true }
         set {
             UserDefaults.standard.set(newValue, forKey: Self.enabledKey)
-            if !newValue { endAll() }
+            if newValue { ensureShown() } else { endAll() }
         }
     }
 
@@ -72,17 +72,24 @@ final class LiveActivities {
     private static var accent: UInt32 { attributes().accent }
 
     /// The person just sent work: bring the card up if it isn't.
-    func armForLocalWork() {
+    func armForLocalWork() { show(working: true) }
+
+    /// The card stays up while it's on: the app opening (or the switch
+    /// turned on) brings it back after iOS ended it (it caps a card at 8 h)
+    /// or the person swiped it away.
+    func ensureShown() { show(working: false) }
+
+    private func show(working: Bool) {
         guard enabled, allowed, app?.isDemo == false, app?.account != nil else { return }
         let live = Activity<AgentActivityAttributes>.activities.filter { $0.activityState == .active }
         guard live.isEmpty else { return }
         // A placeholder until the server's first push (at once: registering
         // the token sends what every machine is doing).
-        let state = AgentActivityAttributes.ContentState(active: 1, attention: 0, rows: [])
+        let state = AgentActivityAttributes.ContentState(active: working ? 1 : 0, attention: 0, rows: [])
         do {
             let activity = try Activity.request(
                 attributes: Self.attributes(),
-                content: .init(state: state, staleDate: Date().addingTimeInterval(2 * 60 * 60)),
+                content: .init(state: state, staleDate: working ? Date().addingTimeInterval(2 * 60 * 60) : nil),
                 pushType: .token
             )
             watch(activity)
@@ -169,13 +176,8 @@ final class LiveActivities {
             guard let row = state.rows.first(where: { $0.chatId == chatId }), row.phase == "done" else { continue }
             state.rows.removeAll { $0.chatId == chatId }
             if let total = state.total { state.total = max(0, total - 1) }
-            Task {
-                if state.rows.isEmpty && state.active == 0 {
-                    await activity.end(nil, dismissalPolicy: .immediate)
-                } else {
-                    await activity.update(.init(state: state, staleDate: activity.content.staleDate))
-                }
-            }
+            // Empty, it stays up: "No agents running".
+            Task { await activity.update(.init(state: state, staleDate: activity.content.staleDate)) }
         }
     }
 

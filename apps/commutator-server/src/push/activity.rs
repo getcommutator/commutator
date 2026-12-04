@@ -1,8 +1,9 @@
 //! Live Activities: one card per phone with what the account's agents are
 //! doing, as in T3 Code. The phone starts the card itself when it sends work
 //! and registers it here; from then on every machine's chat phases (posted by
-//! the engine, `desktop_notify`) keep it current, and once nothing has moved
-//! for a while the server ends it.
+//! the engine, `desktop_notify`) keep it current. Once nothing has moved for a
+//! while, an iPhone's card goes empty (it stays while its switch is on) and
+//! Android's notification ends.
 //!
 //! - `POST   /activity {chatId, title, project?, phase}` (a machine's bearer):
 //!   `working`, `input`, `failed`, `done`, or `idle` (off the card).
@@ -240,11 +241,12 @@ impl App {
                     // A status change lights the card up (the banner over the Home Screen).
                     "alert": alert.as_ref().map(|(title, body)| serde_json::json!({ "title": title, "body": body })),
                 }}),
+                // Nothing left: the iPhone's card stays up, empty ("No agents
+                // running"); the phone keeps it while the switch is on.
                 None => serde_json::json!({ "aps": {
                     "timestamp": at,
-                    "event": "end",
+                    "event": "update",
                     "content-state": State { active: 0, attention: 0, total: 0, rows: Vec::new() },
-                    "dismissal-date": at,
                 }}),
             };
             let fcm_payload = match &state {
@@ -262,7 +264,7 @@ impl App {
                 };
                 match sent {
                     // An ended card is gone for good: so is its target.
-                    Ok(true) if state.is_none() => app.remove_activity_target(&device),
+                    Ok(true) if state.is_none() && platform == "fcm" => app.remove_activity_target(&device),
                     Ok(true) => {}
                     Ok(false) => app.remove_activity_target(&device),
                     Err(err) => tracing::warn!(%device, error = %err, "activity push failed"),
