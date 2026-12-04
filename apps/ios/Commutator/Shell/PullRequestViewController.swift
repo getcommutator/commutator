@@ -259,7 +259,8 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         line.translatesAutoresizingMaskIntoConstraints = false
         bar.addSubview(line)
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: bar.layoutMarginsGuide.leadingAnchor, constant: -10),
+            // The shown tab's tint just inside the edge, its word near the text's column.
+            row.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 8),
             row.trailingAnchor.constraint(equalTo: bar.layoutMarginsGuide.trailingAnchor),
             row.topAnchor.constraint(equalTo: bar.topAnchor, constant: 6),
             row.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -7),
@@ -481,13 +482,6 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             let cell = tableView.dequeueReusableCell(withIdentifier: "plain", for: indexPath)
             cell.backgroundColor = .clear
             cell.accessoryType = .none
-            cell.accessoryView = nil
-            if case .descriptionHeading = row {
-                let chevron = UIImageView(image: UIImage(systemName: descriptionFolded ? "chevron.right" : "chevron.down"))
-                chevron.tintColor = Palette.tertiary
-                chevron.preferredSymbolConfiguration = .init(pointSize: 13, weight: .semibold)
-                cell.accessoryView = chevron
-            }
             cell.contentConfiguration = plainContent(row)
             cell.selectionStyle = selectable(row) ? .default : .none
             if case let .check(check) = row, !check.url.isEmpty { cell.accessoryType = .disclosureIndicator }
@@ -506,10 +500,19 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
             c.text = text
             c.textProperties.color = Palette.secondary
         case .descriptionHeading:
-            c.text = "Description"
-            c.textProperties.font = Fonts.ui(.sansSemibold, TypeScale.size(18))
-            c.directionalLayoutMargins.top = 18
-            c.directionalLayoutMargins.bottom = 2
+            // Its chevron right after the word, as on the desktop.
+            let font = Fonts.ui(.sansSemibold, TypeScale.size(18))
+            let text = NSMutableAttributedString(string: "Description  ", attributes: [.font: font, .foregroundColor: Palette.text])
+            let config = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+            if let chevron = UIImage(systemName: descriptionFolded ? "chevron.right" : "chevron.down", withConfiguration: config)?
+                .withTintColor(Palette.tertiary, renderingMode: .alwaysOriginal) {
+                let mark = NSTextAttachment(image: chevron)
+                mark.bounds = CGRect(x: 0, y: (font.capHeight - chevron.size.height) / 2, width: chevron.size.width, height: chevron.size.height)
+                text.append(NSAttributedString(attachment: mark))
+            }
+            c.attributedText = text
+            c.directionalLayoutMargins.top = 6
+            c.directionalLayoutMargins.bottom = 0
         case let .heading(text):
             c.text = text
             c.textProperties.font = Fonts.ui(.sansSemibold, TypeScale.size(15))
@@ -1056,7 +1059,8 @@ final class PullRequestHeaderCell: UITableViewCell {
         styled.addAttribute(.font, value: Fonts.ui(.sans, TypeScale.size(15)), range: NSRange(location: 0, length: styled.length))
         c.attributedTitle = AttributedString(styled)
         c.contentInsets = .zero
-        c.titleLineBreakMode = .byTruncatingMiddle
+        // A long branch wraps rather than losing its middle.
+        c.titleLineBreakMode = .byWordWrapping
         let button = UIButton(configuration: c, primaryAction: UIAction { _ in run() })
         button.contentHorizontalAlignment = .leading
         button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1081,7 +1085,7 @@ final class PullRequestHeaderCell: UITableViewCell {
         row.alignment = .center
         NSLayoutConstraint.activate([
             icon.widthAnchor.constraint(equalToConstant: 20),
-            key.widthAnchor.constraint(equalToConstant: 112),
+            key.widthAnchor.constraint(equalToConstant: 100),
             row.heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
         ])
         return row
@@ -1106,7 +1110,8 @@ final class PullRequestMarkdownCell: UITableViewCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ markdown: String) { body.set(markdown) }
+    /// A step under the chat's size, as the desktop sets a description.
+    func configure(_ markdown: String) { body.set(markdown, size: ChatType.body * 15 / 17) }
 }
 
 /// A timeline event: its glyph, who and what and when, the body, a thread's place and
