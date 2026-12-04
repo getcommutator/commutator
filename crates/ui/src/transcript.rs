@@ -2720,6 +2720,7 @@ impl HighlightStore {
                             Lang::GraphQl => "graphql",
                             Lang::Dart => "dart",
                             Lang::ObjC => "objc",
+                            Lang::Xml => "xml",
                         }),
                     })
                     .ok()

@@ -336,6 +336,7 @@ fn language_asset(language: Option<LanguageId>) -> Option<&'static str> {
         LanguageId::GraphQl => "graphql",
         LanguageId::Dart => "dart",
         LanguageId::ObjC => "objective-c",
+        LanguageId::Xml => "xml",
     };
     MANIFEST
         .language_ids

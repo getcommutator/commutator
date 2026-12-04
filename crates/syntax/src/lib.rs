@@ -63,6 +63,7 @@ pub enum LanguageId {
     GraphQl,
     Dart,
     ObjC,
+    Xml,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -391,7 +392,7 @@ fn injected_languages(parent: LanguageId) -> Vec<LanguageId> {
         Markdown => vec![
             Rust, JavaScript, Jsx, TypeScript, Tsx, Python, Go, Json, Jsonc, Bash, Toml, Html, Css,
             Yaml, C, Cpp, CSharp, Java, Kotlin, Swift, Ruby, Php, Sql, Lua, Luau, Dockerfile, Nix,
-            Make, Vue, Svelte, Scss, Zig, GraphQl, Dart, ObjC,
+            Make, Vue, Svelte, Scss, Zig, GraphQl, Dart, ObjC, Xml,
         ],
         Dockerfile => vec![Bash, Json, Yaml, Toml],
         _ => Vec::new(),
@@ -424,7 +425,7 @@ fn cached_configuration(
     registry!(
         Rust, JavaScript, Jsx, TypeScript, Tsx, Python, Go, Json, Jsonc, Bash, Toml, Markdown,
         Html, Css, Yaml, C, Cpp, CSharp, Java, Kotlin, Swift, Ruby, Php, Sql, Lua, Luau,
-        Dockerfile, Nix, Make, Vue, Svelte, Scss, Zig, GraphQl, Dart, ObjC,
+        Dockerfile, Nix, Make, Vue, Svelte, Scss, Zig, GraphQl, Dart, ObjC, Xml,
     )
 }
 
@@ -834,6 +835,13 @@ fn configuration(language: LanguageId) -> Result<HighlightConfiguration, Highlig
             "",
             "",
         ),
+        Xml => make_configuration(
+            tree_sitter_xml::LANGUAGE_XML.into(),
+            "xml",
+            tree_sitter_xml::XML_HIGHLIGHT_QUERY,
+            "",
+            "",
+        ),
     }
 }
 
@@ -962,6 +970,8 @@ pub fn language_for_alias(alias: &str) -> Option<LanguageId> {
         "dart" => LanguageId::Dart,
         // .mm is Objective-C++: the C++ in it is read as C
         "objc" | "objective-c" | "objectivec" | "m" | "mm" => LanguageId::ObjC,
+        "xml" | "plist" | "xsd" | "xsl" | "xslt" | "xaml" | "xib" | "storyboard" | "csproj"
+        | "rss" | "atom" | "svg" => LanguageId::Xml,
         _ => return None,
     })
 }
@@ -1436,6 +1446,11 @@ print(typeof(label), self)"#;
                 LanguageId::ObjC,
                 "App.m",
                 "@implementation App\n- (void)run:(int)n { [self stop]; }\n@end",
+            ),
+            (
+                LanguageId::Xml,
+                "Info.plist",
+                "<?xml version=\"1.0\"?>\n<plist><dict><key>A</key><!-- c --></dict></plist>",
             ),
             (
                 LanguageId::Dockerfile,
