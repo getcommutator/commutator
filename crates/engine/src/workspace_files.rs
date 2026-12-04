@@ -1533,6 +1533,8 @@ fn read_image_blocking(
         "svg" => "image/svg+xml",
         "bmp" => "image/bmp",
         "tif" | "tiff" => "image/tiff",
+        // ponytail: PDFs share the 8 MiB image cap; raise it for PDFs if big ones matter.
+        "pdf" => "application/pdf",
         _ => {
             return Err(WorkspaceFilesError::Unsupported(
                 "Unsupported workspace image format".into(),

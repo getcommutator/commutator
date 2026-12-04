@@ -9,6 +9,11 @@ use std::{sync::Arc, time::Duration};
 
 const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
 
+/// What the Files panel opens here instead of as text: images and PDFs.
+pub(crate) fn is_media(path: &str) -> bool {
+    is_image(path) || super::pdf::is_pdf(path)
+}
+
 pub(crate) fn is_image(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, extension)| {
         matches!(
@@ -16,6 +21,12 @@ pub(crate) fn is_image(path: &str) -> bool {
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "tif" | "tiff"
         )
     })
+}
+
+/// An image, or a PDF's pages (`super::pdf`), which share the loading path.
+pub(crate) enum Loaded {
+    Image(MediaImage),
+    Pdf(super::pdf::Pages),
 }
 
 pub(crate) struct ImagePreview {
@@ -27,6 +38,9 @@ pub(crate) struct ImagePreview {
     task: Option<Task<()>>,
     source: Option<MediaImage>,
     display: Option<MediaImage>,
+    pages: Vec<MediaImage>,
+    page_total: usize,
+    page_scroll: gpui::ScrollHandle,
     error: Option<String>,
     suspended: bool,
     bounds: Bounds<Pixels>,
@@ -50,6 +64,9 @@ impl ImagePreview {
             task: None,
             source: None,
             display: None,
+            pages: Vec::new(),
+            page_total: 0,
+            page_scroll: gpui::ScrollHandle::new(),
             error: None,
             suspended: false,
             bounds: Bounds::default(),
@@ -62,7 +79,11 @@ impl ImagePreview {
     fn release(&mut self, cx: &mut gpui::App) {
         self.viewer.reset();
         release_media(
-            self.source.take().into_iter().chain(self.display.take()),
+            self.source
+                .take()
+                .into_iter()
+                .chain(self.display.take())
+                .chain(self.pages.drain(..)),
             cx,
         );
     }
@@ -129,7 +150,13 @@ impl ImagePreview {
                     .await
                     .map_err(|e| e.to_string())?;
                 executor
-                    .spawn(async move { decode_image(&mime, bytes) })
+                    .spawn(async move {
+                        if mime == "application/pdf" {
+                            super::pdf::render(&bytes).map(Loaded::Pdf)
+                        } else {
+                            decode_image(&mime, bytes).map(Loaded::Image)
+                        }
+                    })
                     .await
             };
             let result = match futures::future::select(
@@ -148,21 +175,23 @@ impl ImagePreview {
     fn complete(
         &mut self,
         generation: u64,
-        result: Result<MediaImage, String>,
+        result: Result<Loaded, String>,
         cx: &mut Context<Self>,
     ) {
         if self.suspended || generation != self.generation {
             return;
         }
         self.task = None;
-        match result.and_then(|media| {
-            if media.bytes > MAX_MEDIA_BYTES {
-                Err("Image exceeds preview memory limit".into())
-            } else {
-                Ok(media)
+        match result {
+            Ok(Loaded::Image(media)) if media.bytes > MAX_MEDIA_BYTES => {
+                self.error = Some("Image exceeds preview memory limit".into())
             }
-        }) {
-            Ok(media) => self.source = Some(media),
+            Ok(Loaded::Image(media)) => self.source = Some(media),
+            // Bounded by `pdf::MAX_PAGES` rather than the image budget.
+            Ok(Loaded::Pdf(pdf)) => {
+                self.page_total = pdf.total;
+                self.pages = pdf.pages;
+            }
             Err(error) => self.error = Some(error),
         }
         cx.notify();
@@ -183,7 +212,42 @@ impl Render for ImagePreview {
             .flex()
             .items_center()
             .justify_center();
-        if let Some(source) = self.source.clone() {
+        if !self.pages.is_empty() {
+            // The pages fill the pane's width, up to a comfortable reading width.
+            let width = (f32::from(self.bounds.size.width) - 32.0).clamp(1.0, 900.0);
+            let shown = self.pages.len();
+            root = root.child(
+                div()
+                    .id("file-pdf-pages")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.page_scroll)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(12.0))
+                    .py(px(16.0))
+                    .children(self.pages.iter().map(|page| {
+                        gpui::img(page.image.clone())
+                            .flex_none()
+                            .w(px(width))
+                            .h(px(width * page.height / page.width.max(1.0)))
+                            .border_1()
+                            .border_color(theme.border)
+                    }))
+                    .when(self.page_total > shown, |pages| {
+                        pages.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(theme.text_muted)
+                                .child(format!(
+                                    "Showing the first {shown} of {} pages",
+                                    self.page_total
+                                )),
+                        )
+                    }),
+            );
+        } else if let Some(source) = self.source.clone() {
             let viewport = (
                 f32::from(self.bounds.size.width).max(1.0),
                 f32::from(self.bounds.size.height).max(1.0),
@@ -218,7 +282,7 @@ impl Render for ImagePreview {
                     .child(
                         self.error
                             .clone()
-                            .unwrap_or_else(|| "Loading image…".into()),
+                            .unwrap_or_else(|| "Loading…".into()),
                     ),
             );
         }
@@ -303,12 +367,12 @@ mod tests {
             let generation = view.generation;
             let loaded = media();
             let weak = Arc::downgrade(&loaded.image);
-            view.complete(generation, Ok(loaded), cx);
+            view.complete(generation, Ok(Loaded::Image(loaded)), cx);
             assert!(view.source.is_some());
             view.suspend(cx);
             assert!(view.task.is_none());
             assert!(view.source.is_none());
-            view.complete(generation, Ok(media()), cx);
+            view.complete(generation, Ok(Loaded::Image(media())), cx);
             assert!(view.source.is_none());
             view.activate(cx);
             assert!(view.task.is_some());
@@ -327,7 +391,7 @@ mod tests {
         view.update(cx, |view, cx| {
             let mut oversized = media();
             oversized.bytes = MAX_MEDIA_BYTES + 1;
-            view.complete(view.generation, Ok(oversized), cx);
+            view.complete(view.generation, Ok(Loaded::Image(oversized)), cx);
             assert!(view.error.as_ref().unwrap().contains("memory limit"));
             assert!(view.source.is_none());
             view.reload(cx);
@@ -340,7 +404,7 @@ mod tests {
             view.reload(cx);
             let loaded = media();
             let weak = Arc::downgrade(&loaded.image);
-            view.complete(view.generation, Ok(loaded), cx);
+            view.complete(view.generation, Ok(Loaded::Image(loaded)), cx);
             weak
         });
         drop(view);

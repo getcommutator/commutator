@@ -1161,7 +1161,7 @@ impl FilesSurface {
             self.read_file(path, cx);
         } else if self.preview.documents.get(&path).is_some_and(|d| {
             d.image.is_none()
-                && (super::image_preview::is_image(&path)
+                && (super::image_preview::is_media(&path)
                     || (d.file.is_none() && d.read_task.is_none()))
         }) {
             self.read_file(path, cx);
@@ -1173,7 +1173,7 @@ impl FilesSurface {
     }
 
     fn read_file(&mut self, path: String, cx: &mut Context<Self>) {
-        if super::image_preview::is_image(&path) {
+        if super::image_preview::is_media(&path) {
             self.read_image_file(path, cx);
             return;
         }
@@ -1739,7 +1739,7 @@ impl FilesSurface {
     }
 
     pub(super) fn reconcile_document(&mut self, path: String, cx: &mut Context<Self>) {
-        if super::image_preview::is_image(&path)
+        if super::image_preview::is_media(&path)
             && !self.preview.documents.get(&path).is_some_and(|d| {
                 d.is_dirty() || d.pending_save.is_some() || matches!(d.phase, DocumentPhase::Saving)
             })
@@ -1907,7 +1907,7 @@ impl FilesSurface {
         let image_renames: HashSet<_> = renames
             .iter()
             .filter(|(old, new)| {
-                super::image_preview::is_image(old) || super::image_preview::is_image(new)
+                super::image_preview::is_media(old) || super::image_preview::is_media(new)
             })
             .map(|(_, new)| new.clone())
             .collect();
@@ -2699,7 +2699,7 @@ impl FilesSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.target_change_pending && super::image_preview::is_image(path) {
+        if self.target_change_pending && super::image_preview::is_media(path) {
             return centered_state(
                 "Workspace changed. Image preview suspended.",
                 theme.text_muted,

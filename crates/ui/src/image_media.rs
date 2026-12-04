@@ -286,6 +286,11 @@ fn decode_raster_image_bounded(
     } else {
         decoded
     };
+    media_from_frame(decoded)
+}
+
+/// One decoded frame as a static PNG preview.
+pub(crate) fn media_from_frame(decoded: image::DynamicImage) -> Result<MediaImage, String> {
     let (width, height) = (decoded.width() as f32, decoded.height() as f32);
     let mut png = Cursor::new(Vec::new());
     decoded
