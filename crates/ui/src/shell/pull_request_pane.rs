@@ -625,15 +625,13 @@ impl Shell {
             .active_pull_request_page()
             .or_else(|| self.pull_request_pane.closing.clone())
         {
-            // The pull request's title and actions sit in the pane's own
-            // toolbar row; its tabs live in the titlebar band above.
+            // The page draws its own bar (its tabs and actions); the pane's
+            // tabs live in the titlebar band above.
             Some(page) => {
-                let toolbar = page.update(cx, |page, cx| page.toolbar(cx));
                 div()
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(crate::surface_chrome::toolbar(&theme).child(toolbar))
                     .child(div().flex_1().min_h_0().child(page))
                     .into_any_element()
             }

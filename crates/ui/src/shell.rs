@@ -16331,9 +16331,9 @@ mod exit_regressions {
                     }
                     let toggle = cx.debug_bounds("toggle-pull-request-pane").unwrap();
                     assert!(toggle.left() >= tab.right() && toggle.right() <= px(width));
-                    // The pull request's own header is the pane's toolbar,
+                    // The pull request's own bar, its tabs and actions,
                     // below the titlebar band.
-                    let title = cx.debug_bounds("pr-toolbar-title").unwrap();
+                    let title = cx.debug_bounds("pr-tab-bar").unwrap();
                     assert!(title.top() >= px(Theme::TITLEBAR_HEIGHT));
                     let external = cx.debug_bounds("pr-external").unwrap();
                     assert!(external.right() <= px(width));

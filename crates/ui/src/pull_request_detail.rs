@@ -145,14 +145,12 @@ enum Tab {
     Summary,
     Timeline,
     Code,
-    Checks,
 }
 
-const TABS: [(Tab, &str); 4] = [
-    (Tab::Summary, "Overview"),
+const TABS: [(Tab, &str); 3] = [
+    (Tab::Summary, "Summary"),
     (Tab::Timeline, "Timeline"),
     (Tab::Code, "Code"),
-    (Tab::Checks, "Checks"),
 ];
 
 /// The body's side padding.
@@ -470,8 +468,6 @@ pub struct PullRequestDetailPage {
     fetched: Option<Instant>,
     task: Option<Task<()>>,
     diff_task: Option<Task<()>>,
-    copy_reset: Option<Task<()>>,
-    copied_link: bool,
     diff: Option<Arc<ParsedDiff>>,
     review: CodeReview,
     diff_error: Option<String>,
@@ -530,6 +526,8 @@ pub struct PullRequestDetailPage {
     code_image_order: std::collections::VecDeque<String>,
     /// The Overview's description is folded under its heading.
     description_folded: bool,
+    /// The Summary lists the checks under its Checks row.
+    checks_open: bool,
     image_focus: gpui::FocusHandle,
     /// Held by the reading area once clicked, so Cmd/Ctrl+C reaches it.
     content_focus: gpui::FocusHandle,
@@ -566,8 +564,6 @@ impl PullRequestDetailPage {
             fetched: None,
             task: None,
             diff_task: None,
-            copy_reset: None,
-            copied_link: false,
             diff: None,
             // Open on the layout last chosen here or in the Changes pane.
             review: CodeReview {
@@ -633,6 +629,7 @@ impl PullRequestDetailPage {
             code_images: Default::default(),
             code_image_order: Default::default(),
             description_folded: false,
+            checks_open: false,
             image_focus: cx.focus_handle(),
             content_focus: cx.focus_handle(),
             image_task: None,
@@ -763,107 +760,6 @@ impl PullRequestDetailPage {
     /// The details are loading, e.g. for the tab's working indicator.
     pub(crate) fn is_loading(&self) -> bool {
         self.loading
-    }
-
-    /// The pane's toolbar row: glyph, title and the pull request's actions.
-    pub(crate) fn toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = Theme::of(cx).clone();
-        let url = self.url.clone();
-        let copy_url = self.url.clone();
-        let (number, title) = self.identity();
-        // The page's head carries the title; the toolbar names where it lives.
-        let repo = handoff::repository(
-            &self.detail.as_ref().map_or(self.url.clone(), |d| d.url.clone()),
-        );
-        let shown_number = number.clone().unwrap_or_default();
-        div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .child(
-                div()
-                    .id("pr-toolbar-title")
-                    .debug_selector(|| "pr-toolbar-title".into())
-                    .role(gpui::Role::Heading)
-                    .aria_label(match number {
-                        Some(number) => format!("Pull request {number}: {title}"),
-                        None => title.clone(),
-                    })
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .px(px(4.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        crate::icons::icon(crate::icons::PULL_REQUEST)
-                            .size(px(14.0))
-                            .flex_none()
-                            .text_color(theme.text_muted),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(crate::typography::ui_rems(13.0))
-                            .text_color(theme.text_muted)
-                            .child(repo),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(crate::typography::ui_rems(13.0))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text.opacity(0.85))
-                            .child(shown_number),
-                    ),
-            )
-            .child(
-                action("pr-detail-refresh", "Refresh pull request", &theme)
-                    .when(self.loading, |el| el.opacity(0.4))
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        cx.stop_propagation();
-                        page.refresh(cx);
-                    })),
-            )
-            .child(
-                action(
-                    "pr-copy-url",
-                    if self.copied_link {
-                        "Link copied"
-                    } else {
-                        "Copy link"
-                    },
-                    &theme,
-                )
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_url.clone()));
-                    page.copied_link = true;
-                    page.copy_reset = Some(cx.spawn(async move |page, cx| {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_secs(2))
-                            .await;
-                        let _ = page.update(cx, |page, cx| {
-                            page.copied_link = false;
-                            cx.notify();
-                        });
-                    }));
-                    cx.notify();
-                })),
-            )
-            .child(
-                action("pr-external", "Open in default browser", &theme).on_click(
-                    move |_, _, cx| {
-                        cx.stop_propagation();
-                        cx.open_url(&url);
-                    },
-                ),
-            )
-            .into_any_element()
     }
 
     /// Reconcile already-loaded board data when this tab becomes active.
@@ -1332,7 +1228,6 @@ impl PullRequestDetailPage {
                     div()
                         .min_w_0()
                         .truncate()
-                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme.text)
                         .child(author.login.clone()),
                 )
@@ -1359,9 +1254,9 @@ impl PullRequestDetailPage {
                     .id("pr-detail-title")
                     .debug_selector(|| "pr-detail-title".into())
                     .min_w_0()
-                    .text_size(crate::typography::ui_rems(22.0))
-                    .line_height(crate::typography::ui_rems(29.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_size(crate::typography::ui_rems(20.0))
+                    .line_height(crate::typography::ui_rems(28.0))
+                    .font_weight(gpui::FontWeight::BOLD)
                     .text_color(theme.text)
                     .child(linked_title(
                         if title.is_empty() { number } else { title },
@@ -1421,7 +1316,7 @@ impl PullRequestDetailPage {
         // A self-hosted GitLab needn't name itself in its host; its links do.
         let gitlab = handoff::is_gitlab(&url);
         let (noun, sigil) = if gitlab { ("MR", "!") } else { ("PR", "#") };
-        // Refresh, Copy link and Open on GitHub live in the toolbar above.
+        // Open in the browser is the bar's own button beside this menu.
         let mut card = crate::popover::popover_card(theme)
             .w(px(240.0))
             .flex()
@@ -1437,7 +1332,25 @@ impl PullRequestDetailPage {
                         );
                     }),
                 ),
-            );
+            )
+            .child(
+                item("pr-menu-refresh", icons::REFRESH, "Refresh".into()).on_click(cx.listener(
+                    |page, _, _, cx| {
+                        page.close_menu(cx);
+                        page.refresh(cx);
+                    },
+                )),
+            )
+            .child({
+                let link = url.clone();
+                item("pr-menu-link", icons::COPY, "Copy link".into()).on_click(cx.listener(
+                    move |page, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(link.clone()));
+                        page.close_menu(cx);
+                        crate::toast::info(cx, "Copied the link");
+                    },
+                ))
+            });
         if let Some(detail) = self.detail.clone() {
             let copy = |id: &'static str, glyph: &'static str, label: &str, text: String| {
                 item(id, glyph, label.into()).on_click(cx.listener(move |page, _, _, cx| {
@@ -1597,56 +1510,17 @@ impl PullRequestDetailPage {
 
     /// A pane too narrow for the stats beside the tabs keeps them in the
     /// head, on the branches' line.
-    /// The diff's size: files, lines added and removed; a click shows the code.
-    fn stats(&self, theme: &Theme, cx: &Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
-        let d = self.detail.as_ref()?;
-        let mono = theme.font_mono.clone();
-        Some(
-            div()
-                .id("pr-stats")
-                .debug_selector(|| "pr-stats".into())
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .text_size(crate::typography::ui_rems(13.0))
-                .cursor_pointer()
-                .child(
-                    icon(icons::LUCIDE_FILE_TEXT)
-                        .size(px(13.0))
-                        .text_color(theme.text_faint),
-                )
-                .child(div().text_color(theme.text_muted).child(format!(
-                    "{} file{}",
-                    crate::pull_requests::thousands(d.files.len() as u64),
-                    if d.files.len() == 1 { "" } else { "s" }
-                )))
-                .child(
-                    div()
-                        .font_family(mono.clone())
-                        .text_color(theme.success)
-                        .child(format!("+{}", crate::pull_requests::thousands(d.additions))),
-                )
-                .child(
-                    div()
-                        .font_family(mono)
-                        .text_color(theme.danger)
-                        .child(format!("−{}", crate::pull_requests::thousands(d.deletions))),
-                )
-                .on_click(cx.listener(|page, _, _, cx| page.select_tab(Tab::Code, cx))),
-        )
-    }
-
-    /// The tabs (Checks wears how they went, Timeline how much was said),
-    /// and the pull request's actions at the row's end.
+    /// The page's top bar: the tabs (Timeline counts what was said), then
+    /// the link out, the ⋯ menu and what an open one can be asked.
     fn render_tabs(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let (text, muted, on) = (theme.text, theme.text_muted, theme.element_hover);
         let faint = theme.text_faint;
-        let ci = self.detail.as_ref().and_then(|d| ci_line(d, theme));
         let said = self.detail.as_ref().map_or(0, said);
         let tabs = self.detail.is_some().then(|| {
             div()
-                .flex_none()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .gap(px(2.0))
@@ -1657,6 +1531,7 @@ impl PullRequestDetailPage {
                         .debug_selector(move || format!("pr-tab-{label}"))
                         .role(gpui::Role::Tab)
                         .aria_selected(selected)
+                        .flex_none()
                         .h(px(28.0))
                         .px(px(10.0))
                         .flex()
@@ -1665,14 +1540,6 @@ impl PullRequestDetailPage {
                         .rounded(px(7.0))
                         .text_size(crate::typography::ui_rems(14.0))
                         .font_weight(gpui::FontWeight::MEDIUM)
-                        // The Checks tab wears how they went, named by a tooltip.
-                        .when_some(
-                            ci.clone().filter(|_| tab == Tab::Checks),
-                            |el, (glyph, color, words)| {
-                                el.child(icon(glyph).size(px(13.0)).flex_none().text_color(color))
-                                    .tooltip(widgets::text_tooltip(words))
-                            },
-                        )
                         .map(|el| {
                             if selected {
                                 el.bg(on).text_color(text)
@@ -1689,36 +1556,33 @@ impl PullRequestDetailPage {
                         .on_click(cx.listener(move |page, _, _, cx| page.select_tab(tab, cx)))
                 }))
         });
+        let url = self.url.clone();
         let actions = self.render_actions(theme, cx);
         let menu = self.menu_button(theme, cx);
-        div()
-            .flex_none()
-            .px(px(PAD - 6.0))
-            .py(px(8.0))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            // Alone while it loads, the menu still keeps to the end.
-            .map(|el| if tabs.is_some() { el.justify_between() } else { el.justify_end() })
-            .gap_x(px(8.0))
-            .gap_y(px(6.0))
-            .border_b_1()
-            .border_color(theme.border)
-            .children(tabs)
+        crate::surface_chrome::toolbar(theme)
+            .id("pr-tab-bar")
+            .debug_selector(|| "pr-tab-bar".into())
+            .border_t_0()
+            .gap(px(6.0))
+            .map(|el| match tabs {
+                Some(tabs) => el.child(tabs),
+                None => el.child(div().flex_1()),
+            })
             .child(
-                div()
+                action("pr-external", "Open in default browser", theme)
                     .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(menu)
-                    .children(actions),
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        cx.open_url(&url);
+                    }),
             )
+            .child(menu)
+            .children(actions)
             .into_any_element()
     }
 
-    /// The Summary: who reviews it and what they said, its labels, its open
-    /// threads; then the description.
+    /// The Summary under the title: Branch, Reviewers, Comments and Checks
+    /// as label rows, then the description under a heading that folds it.
     fn render_summary(
         &mut self,
         detail: &ChangeRequestDetail,
@@ -1726,218 +1590,169 @@ impl PullRequestDetailPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let row = |glyph: &'static str, name: &'static str, value: AnyElement| {
+        let row = |glyph: &'static str, glyph_color: gpui::Hsla, name: &'static str, value: AnyElement| {
             div()
                 .flex()
                 .items_start()
-                .gap(px(8.0))
+                .gap(px(12.0))
                 .child(
                     div()
-                        .w(px(116.0))
-                        .h(px(28.0))
+                        .w(px(112.0))
+                        .h(px(32.0))
                         .flex_none()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(10.0))
                         .text_color(theme.text_muted)
-                        .child(
-                            icon(glyph)
-                                .size(px(15.0))
-                                .flex_none()
-                                .text_color(theme.text_faint),
-                        )
+                        .child(icon(glyph).size(px(15.0)).flex_none().text_color(glyph_color))
                         .child(name),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .min_h(px(28.0))
+                        .min_h(px(32.0))
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap_x(px(12.0))
+                        .text_color(theme.text)
                         .child(value),
                 )
         };
-        let reviewers = reviewers(detail);
-        let reviewers = if reviewers.is_empty() {
-            None
-        } else { Some(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(10.0))
-                .children(reviewers.into_iter().map(|(name, verdict)| {
-                    let (glyph, color, said) = match verdict {
-                        Verdict::Approved => {
-                            (icons::LUCIDE_CIRCLE_CHECK, theme.success, "approved")
-                        }
-                        Verdict::Changes => {
-                            (icons::LUCIDE_CIRCLE_X, theme.danger, "requested changes")
-                        }
-                        Verdict::Commented => {
-                            (icons::LUCIDE_MESSAGE_SQUARE, theme.text_muted, "commented")
-                        }
-                        Verdict::Pending => {
-                            (icons::CLOCK_CIRCLE, theme.text_faint, "hasn’t reviewed yet")
-                        }
-                    };
-                    div()
-                        .id(SharedString::from(format!("pr-reviewer-{name}")))
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .text_color(theme.text)
-                        .tooltip(widgets::text_tooltip(format!("{name} {said}")))
-                        .child(icon(glyph).size(px(14.0)).flex_none().text_color(color))
-                        .child(name)
-                }))
-                .into_any_element())
-        };
-        // Empty facts stay out: three rows of "None" pushed the description
-        // down and read as a broken page.
-        let labels = if detail.labels.is_empty() {
-            None
-        } else {
-            Some(div()
-                .flex()
-                .flex_wrap()
-                .gap(px(4.0))
-                .children(
-                    detail
-                        .labels
-                        .iter()
-                        .map(|l| crate::pull_requests::chip(l, theme).h(px(20.0))),
-                )
-                .into_any_element())
-        };
-        let threads = detail.review_threads.as_ref().and_then(|threads| {
-            match threads.iter().filter(|t| !t.is_resolved).count() {
-                0 if threads.is_empty() => None,
-                0 => Some(div().text_color(theme.text_faint).child("All resolved")),
-                n => Some(
-                    div()
-                        .text_color(theme.warning)
-                        .child(format!("{n} unresolved")),
-                ),
-            }
-        });
-        // Where it goes, from where, and how big: a click on the size shows
-        // the code.
+        let label = theme.text_muted;
+        // Head › base and the lines it changes; a click on them shows the code.
         let branch = div()
             .min_w_0()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_x(px(8.0))
-            .gap_y(px(2.0))
+            .when(!detail.head_ref_name.is_empty(), |el| {
+                el.child(branch_chip("pr-head-branch", &detail.head_ref_name, theme).min_w_0())
+                    .child(div().flex_none().text_color(theme.text_faint).child("›"))
+            })
+            .child(branch_chip("pr-head-base", &detail.base_ref_name, theme).flex_none())
             .child(
                 div()
-                    .min_w_0()
+                    .id("pr-stats")
+                    .debug_selector(|| "pr-stats".into())
+                    .flex_none()
                     .flex()
-                    .items_center()
                     .gap(px(6.0))
-                    .text_color(theme.text)
-                    .when(!detail.head_ref_name.is_empty(), |el| {
-                        el.child(branch_chip("pr-head-branch", &detail.head_ref_name, theme).min_w_0())
-                            .child(
-                                icon(icons::LUCIDE_CHEVRON_RIGHT)
-                                    .size(px(12.0))
-                                    .flex_none()
-                                    .text_color(theme.text_faint),
-                            )
-                    })
-                    .child(branch_chip("pr-head-base", &detail.base_ref_name, theme).flex_none()),
+                    .cursor_pointer()
+                    .tooltip(widgets::text_tooltip(format!(
+                        "{} file{} changed",
+                        crate::pull_requests::thousands(detail.files.len() as u64),
+                        if detail.files.len() == 1 { "" } else { "s" }
+                    )))
+                    .child(
+                        div()
+                            .text_color(theme.success)
+                            .child(format!("+{}", crate::pull_requests::thousands(detail.additions))),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme.danger)
+                            .child(format!("-{}", crate::pull_requests::thousands(detail.deletions))),
+                    )
+                    .on_click(cx.listener(|page, _, _, cx| page.select_tab(Tab::Code, cx))),
             )
-            .children(self.stats(theme, cx))
             .into_any_element();
+        let provider = if handoff::is_gitlab(&self.url) { "gitlab" } else { "github" };
+        let reviewers = reviewers(detail);
+        let reviewers = (!reviewers.is_empty()).then(|| {
+            div()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(14.0))
+                .gap_y(px(4.0))
+                .children(reviewers.into_iter().map(|(name, verdict)| {
+                    let said = match verdict {
+                        Verdict::Approved => "approved",
+                        Verdict::Changes => "requested changes",
+                        Verdict::Commented => "commented",
+                        Verdict::Pending => "hasn’t reviewed yet",
+                    };
+                    // Their face as the host has it: a review's author, or
+                    // whoever was asked.
+                    let avatar = detail
+                        .reviews
+                        .iter()
+                        .map(|r| &r.author)
+                        .chain(&detail.review_requests)
+                        .find(|who| who.login == name)
+                        .and_then(|who| who.avatar(provider));
+                    div()
+                        .id(SharedString::from(format!("pr-reviewer-{name}")))
+                        .min_w_0()
+                        .max_w(px(200.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .tooltip(widgets::text_tooltip(format!("{name} {said}")))
+                        .child(crate::pull_requests::avatar(avatar, &name, 20.0, theme))
+                        .child(div().min_w_0().truncate().child(name))
+                }))
+                .into_any_element()
+        });
         let said = said(detail);
-        let comments = (said > 0).then(|| {
+        let comments = {
             let text = theme.text;
             div()
                 .id("pr-summary-comments")
                 .cursor_pointer()
-                .text_color(theme.text)
                 .hover(move |s| s.text_color(text.opacity(0.75)))
-                .child(format!("{said} comment{}", if said == 1 { "" } else { "s" }))
+                .child(match said {
+                    0 => "No comments".to_owned(),
+                    1 => "1 comment".to_owned(),
+                    n => format!("{n} comments"),
+                })
                 .on_click(cx.listener(|page, _, _, cx| page.select_tab(Tab::Timeline, cx)))
                 .into_any_element()
-        });
+        };
+        // How the checks went; a click lists them under the rows.
         let ci = ci_line(detail, theme);
-        let checks_glyph = ci.as_ref().map_or(icons::LUCIDE_CIRCLE_CHECK, |(glyph, ..)| *glyph);
-        let checks = ci.map(|(_, color, words)| {
+        let checks = ci.as_ref().map(|(_, _, words)| {
             let text = theme.text;
             div()
                 .id("pr-summary-checks")
-                .cursor_pointer()
-                .text_color(theme.text)
-                .hover(move |s| s.text_color(text.opacity(0.75)))
-                .child(div().text_color(color).child(words))
-                .on_click(cx.listener(|page, _, _, cx| page.select_tab(Tab::Checks, cx)))
-                .into_any_element()
-        });
-        // The checkout command as a copyable code chip. Only while it is
-        // open: a merged or closed one keeps it in the menu.
-        let checkout = detail.state.eq_ignore_ascii_case("OPEN").then(|| {
-            let command = handoff::checkout_command(detail, &self.url);
-            let (shown, text, mono) = (command.clone(), theme.text, theme.font_mono.clone());
-            let (wash, hover) = (crate::theme::wash(0.05), crate::theme::wash(0.1));
-            div()
-                .id("pr-head-checkout")
-                .min_w_0()
-                .h(px(26.0))
-                .px(px(8.0))
+                .debug_selector(|| "pr-summary-checks".into())
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .rounded(px(6.0))
-                .bg(wash)
-                .border_1()
-                .border_color(theme.border)
+                .gap(px(6.0))
                 .cursor_pointer()
-                .text_size(crate::typography::ui_rems(12.5))
-                .text_color(theme.text_muted)
-                .hover(move |s| s.bg(hover).text_color(text))
-                .tooltip(widgets::text_tooltip("Copy the checkout command"))
+                .hover(move |s| s.text_color(text.opacity(0.75)))
+                .child(words.clone())
                 .child(
-                    icon(icons::TERMINAL)
-                        .size(px(12.0))
-                        .flex_none()
-                        .text_color(theme.text_faint),
+                    icon(if self.checks_open {
+                        icons::ALT_ARROW_DOWN
+                    } else {
+                        icons::LUCIDE_CHEVRON_RIGHT
+                    })
+                    .size(px(12.0))
+                    .text_color(theme.text_faint),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(mono.clone())
-                        .child(shown),
-                )
-                .child(
-                    icon(icons::COPY)
-                        .size(px(12.0))
-                        .flex_none()
-                        .text_color(theme.text_faint),
-                )
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone()));
-                    crate::toast::info(cx, "Copied the checkout command");
-                })
+                .on_click(cx.listener(|page, _, _, cx| {
+                    page.checks_open = !page.checks_open;
+                    cx.notify();
+                }))
                 .into_any_element()
         });
+        let check_list = (self.checks_open && checks.is_some())
+            .then(|| div().pl(px(124.0)).child(self.render_checks(detail, theme)));
         let facts = [
-            Some(row(icons::GIT_BRANCH, "Branch", branch)),
-            reviewers.map(|v| row(icons::LUCIDE_USERS, "Reviewers", v)),
-            labels.map(|v| row(icons::TAG, "Labels", v)),
-            comments.map(|v| row(icons::LUCIDE_MESSAGE_SQUARE, "Comments", v)),
-            threads.map(|v| row(icons::LUCIDE_MESSAGE_SQUARE, "Threads", v.into_any_element())),
-            checks.map(|v| row(checks_glyph, "Checks", v)),
-            checkout.map(|v| row(icons::TERMINAL, "Checkout", v)),
+            Some(row(icons::GIT_BRANCH, label, "Branch", branch)),
+            reviewers.map(|v| row(icons::LUCIDE_USERS, label, "Reviewers", v)),
+            Some(row(icons::LUCIDE_MESSAGE_SQUARE, label, "Comments", comments)),
+            checks.map(|v| {
+                let (glyph, color, _) = ci.clone().unwrap_or_default();
+                row(glyph, color, "Checks", v)
+            }),
         ];
         let folded = self.description_folded;
-
         let description = match self
             .body
             .as_ref()
@@ -1957,7 +1772,6 @@ impl PullRequestDetailPage {
                 .child("No description provided.")
                 .into_any_element(),
         };
-        let text = theme.text;
         div()
             .flex()
             .flex_col()
@@ -1968,12 +1782,12 @@ impl PullRequestDetailPage {
                     .debug_selector(|| "pr-summary".into())
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
                     .pb(px(16.0))
                     .border_b_1()
                     .border_color(theme.border)
                     .text_size(crate::typography::ui_rems(14.0))
-                    .children(facts.into_iter().flatten()),
+                    .children(facts.into_iter().flatten())
+                    .children(check_list),
             )
             .child(
                 div()
@@ -1983,9 +1797,9 @@ impl PullRequestDetailPage {
                     .items_center()
                     .gap(px(6.0))
                     .cursor_pointer()
-                    .text_size(crate::typography::ui_rems(18.0))
+                    .text_size(crate::typography::ui_rems(17.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(text)
+                    .text_color(theme.text)
                     .child("Description")
                     .child(
                         icon(if folded { icons::LUCIDE_CHEVRON_RIGHT } else { icons::ALT_ARROW_DOWN })
@@ -2918,9 +2732,11 @@ fn timeline(detail: &ChangeRequestDetail) -> Vec<Event> {
 
 #[cfg(feature = "pull-request-fixture")]
 impl PullRequestDetailPage {
-    /// 0 Summary, 1 Timeline, 2 Code, 3 Checks.
+    /// 0 Summary, 1 Timeline, 2 Code, 3 Summary with its checks listed.
     pub fn fixture_select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.select_tab(TABS[index.min(TABS.len() - 1)].0, cx);
+        self.checks_open = index == 3;
+        self.select_tab(TABS[if index == 3 { 0 } else { index.min(TABS.len() - 1) }].0, cx);
+        cx.notify();
     }
 
     pub fn fixture_select_file(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -3120,7 +2936,6 @@ impl Render for PullRequestDetailPage {
                 body.child(match self.tab {
                     Tab::Summary => self.render_summary(&detail, &theme, window, cx),
                     Tab::Timeline => div().into_any_element(),
-                    Tab::Checks => self.render_checks(&detail, &theme),
                     Tab::Code => match &self.diff_error {
                         Some(error) => div()
                             .flex()
@@ -4665,9 +4480,7 @@ mod tests {
 
     impl Render for DetailHost {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            // The pull request pane's shape: the toolbar row, then the page.
-            let header = self.page.update(cx, |page, cx| page.toolbar(cx));
-            let theme = Theme::of(cx).clone();
+            // The pull request pane's shape: the page, its own bar on top.
             div()
                 .size_full()
                 .flex()
@@ -4676,7 +4489,6 @@ mod tests {
                     host.returned = true;
                     cx.notify();
                 }))
-                .child(crate::surface_chrome::toolbar(&theme).child(header))
                 .child(div().flex_1().min_h_0().child(self.page.clone()))
         }
     }
@@ -4723,7 +4535,9 @@ mod tests {
         };
         click(cx, "pr-tab-Timeline");
         page.read_with(cx, |page, _| assert_eq!(page.tab, Tab::Timeline));
-        click(cx, "pr-tab-Checks");
+        click(cx, "pr-tab-Summary");
+        assert!(cx.debug_bounds("pr-check-0").is_none());
+        click(cx, "pr-summary-checks");
         assert!(cx.debug_bounds("pr-check-0").is_some());
         click(cx, "pr-approve");
         rpc.settle(cx, &runtime, |_| !acted.lock().unwrap().is_empty());
@@ -4765,7 +4579,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| DetailHost::new(window, cx, false));
         cx.simulate_resize(gpui::size(px(320.0), px(800.0)));
         cx.run_until_parked();
-        for selector in ["pr-detail-refresh", "pr-external"] {
+        for selector in ["pr-retry", "pr-external"] {
             assert!(cx.debug_bounds(selector).is_some(), "{selector}");
         }
     }
