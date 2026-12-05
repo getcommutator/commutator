@@ -21,7 +21,7 @@ LEVELS = ["alcoholTobaccoOrDrugUseOrReferences", "contests", "gamblingSimulated"
           "matureOrSuggestiveThemes", "medicalOrTreatmentInformation", "profanityOrCrudeHumor", "sexualContentGraphicAndNudity",
           "sexualContentOrNudity", "violenceCartoonOrFantasy", "violenceRealistic", "violenceRealisticProlongedGraphicOrSadistic"]
 FLAGS = ["advertising", "ageAssurance", "gambling", "healthOrWellnessTopics", "lootBox", "messagingAndChat", "parentalControls",
-         "unrestrictedWebAccess", "userGeneratedContent"]
+         "unrestrictedWebAccess", "userGeneratedContent", "socialMedia", "sharedLocation", "datingAndRelationships"]
 
 
 def main():
