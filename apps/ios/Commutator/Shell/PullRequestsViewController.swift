@@ -45,6 +45,10 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
     private var loaded = false
     private var loadTask: Task<Void, Never>?
     private var loading = false
+    private var loadedAt: Date?
+    /// Reads the hosts again every few minutes while the list shows.
+    private var autoRefresh: Timer?
+    private static let autoRefreshEvery: TimeInterval = 5 * 60
     private var token: AnyObject?
     private let empty = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
@@ -148,11 +152,32 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
         }
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        autoRefresh?.invalidate()
+        autoRefresh = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshIfDue() }
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        autoRefresh?.invalidate()
+        autoRefresh = nil
+    }
+
+    /// The desktop's: a read of the hosts once the last one is five minutes old, quietly
+    /// (a failing repository was already said when it first failed).
+    private func refreshIfDue() {
+        guard !loading, let at = loadedAt, Date().timeIntervalSince(at) >= Self.autoRefreshEvery else { return }
+        load(refresh: true, quiet: true)
+    }
+
     // MARK: Loading
 
     /// Every open pull request; the involvement is a filter here, as T3 Code's.
     // ponytail: the core's first page per repository (50); a big repository can drop your own past it.
-    private func load(refresh: Bool) {
+    private func load(refresh: Bool, quiet: Bool = false) {
         guard let client = app.client else { return }
         loadTask?.cancel()
         loading = true
@@ -170,9 +195,10 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
             self.spinner.stopAnimating()
             self.collectionView.refreshControl?.endRefreshing()
             self.loaded = true
+            self.loadedAt = Date()
             self.all = list.items
             self.items = Dictionary(list.items.map { ($0.url, $0) }, uniquingKeysWith: { a, _ in a })
-            self.render(list)
+            self.render(list, announce: !quiet)
         }
     }
 
@@ -185,7 +211,7 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
 
     private var lastList: PullRequestList?
 
-    private func render(_ list: PullRequestList? = nil) {
+    private func render(_ list: PullRequestList? = nil, announce: Bool = true) {
         if let list { lastList = list }
         let shown = sorted(all.filter(matches))
         var snap = NSDiffableDataSourceSnapshot<Section, String>()
@@ -210,7 +236,7 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
         let rows = snap.numberOfItems - 1
         empty.isHidden = rows > 0
         if rows > 0 {
-            if list != nil, let failure = list?.failures.first {
+            if list != nil, announce, let failure = list?.failures.first {
                 Toast.show("\(failure.repository): \(failure.message)", in: view.window)
             }
         } else if lastList?.noRepositories == true {

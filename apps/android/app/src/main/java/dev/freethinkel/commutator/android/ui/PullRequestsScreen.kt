@@ -37,6 +37,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +55,7 @@ import dev.freethinkel.commutator.android.core.AppModel
 import dev.freethinkel.commutator.android.core.ProjectTree
 import dev.freethinkel.commutator.android.design.ZIcon
 import dev.freethinkel.commutator.android.design.ZIcons
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.commutator_core.PullRequestCi
 import uniffi.commutator_core.PullRequestFilter
@@ -167,6 +171,8 @@ private fun label(choices: List<Choice>, picked: String) = choices.firstOrNull {
 private fun counted(values: List<String>): List<Pair<String, Int>> =
     values.groupingBy { it }.eachCount().toList().sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
 
+private const val AUTO_REFRESH_MS = 5 * 60 * 1000L
+
 /**
  * Pull requests of every project repository, grouped like the desktop board,
  * under iOS's row of filter pills. A row opens the pull request's own page
@@ -191,6 +197,18 @@ fun PullRequestsScreen(model: AppModel, onBack: () -> Unit, onOpen: (PullRequest
     LaunchedEffect(client, filters.state) {
         list = null
         list = client?.listPullRequests(PullRequestFilter.ALL, filters.stateFilter, false)
+    }
+    // The desktop's: the hosts read again every five minutes while the list shows.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(client, filters.state, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(AUTO_REFRESH_MS)
+                if (!refreshing && list != null) {
+                    list = client?.listPullRequests(PullRequestFilter.ALL, filters.stateFilter, true) ?: list
+                }
+            }
+        }
     }
     val all = list?.items.orEmpty()
     val shown = filters.sorted(all.filter(filters::matches))
