@@ -727,12 +727,16 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions) {
             colors = ListItemDefaults.segmentedColors(
                 containerColor = if (row.id == actions.selected) MaterialTheme.colorScheme.secondaryContainer else cardColor(),
             ),
-            leadingContent = { HarnessTile(row) },
+            // As on desktop: no leading tile; the harness mark closes the
+            // meta line, right of the PR badge.
             supportingContent = { Subline(row, actions.model.host?.id) },
             trailingContent = {
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatusLabel(row)
-                    row.pullRequest?.let { PrBadge(it.number, it.state) }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.pullRequest?.let { PrBadge(it.number, it.state) }
+                        HarnessMark(row.harness, 16.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             },
         ) {
@@ -838,9 +842,10 @@ fun PrBadge(number: ULong, state: PullRequestState) {
     }
     Surface(shape = RoundedCornerShape(8.dp), color = tone.copy(alpha = 0.12f), contentColor = tone) {
         Row(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            ZIcon(ZIcons.PullRequest, null, Modifier.size(13.dp))
+            // The status label's sizes (StatusLabel): 15 dp icon, labelLarge.
+            ZIcon(ZIcons.PullRequest, null, Modifier.size(15.dp))
             Spacer(Modifier.width(3.dp))
-            Text("$number", style = MaterialTheme.typography.labelMediumEmphasized)
+            Text("$number", style = MaterialTheme.typography.labelLargeEmphasized)
         }
     }
 }

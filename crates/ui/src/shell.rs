@@ -8287,14 +8287,10 @@ impl Shell {
         // Whether the row wears its project icon. Rows inside a project
         // group leave it to the group header.
         project_icon: bool,
-        // The harness mark at the row's right end instead of before the
-        // title (the Agents panel), when not compact.
-        harness_trailing: bool,
         search_query: Option<&str>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let harness_trailing = harness_trailing && !self.settings.sidebar_compact;
         // Activity, not position (t3code Sidebar): status is a small colored
         // word + glyph in the row's top-right corner — Working animates the
         // composer-strip spinner, Done wears a check; Idle rows show the
@@ -8316,6 +8312,10 @@ impl Shell {
             .find(|chat| chat.id == id)
             .map(|chat| chat.device_id.clone());
         let compact = search_query.is_none() && self.settings.sidebar_compact;
+        // Regular rows wear the harness mark at their right end: on the
+        // branch/PR line when there is one, else after the title. Compact
+        // rows keep it before the title.
+        let harness_trailing = !compact;
         let pr_surface = if search_query.is_some() {
             crate::change_requests::ChangeRequestBadgeSurface::Sidebar
         } else {
@@ -8551,7 +8551,7 @@ impl Shell {
                                 .child(glyph)
                                 .child(
                                     div()
-                                        .text_size(crate::typography::ui_rems(10.0))
+                                        .text_size(crate::typography::ui_rems(11.0))
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(status_color)
                                         .child(SharedString::from(label)),
@@ -8564,7 +8564,7 @@ impl Shell {
                     .flex_row()
                     .items_center()
                     .gap(px(6.0))
-                    .text_size(crate::typography::ui_rems(10.0))
+                    .text_size(crate::typography::ui_rems(11.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .children(subagent_pill("idle"))
                     .child(time_ago.clone())
@@ -9085,7 +9085,7 @@ impl Shell {
                     })
                     .when_some(
                         harness
-                            .filter(|_| harness_trailing)
+                            .filter(|_| harness_trailing && !shows_metadata)
                             .map(crate::pickers::harness_brand_icon),
                         |el, (path, tint)| {
                             el.child(
@@ -9145,7 +9145,21 @@ impl Shell {
                                     theme,
                                 )
                             })
-                        }),
+                        })
+                        .when_some(
+                            harness
+                                .filter(|_| harness_trailing)
+                                .map(crate::pickers::harness_brand_icon),
+                            |el, (path, tint)| {
+                                el.child(
+                                    icon(path)
+                                        .size(px(SIDEBAR_ACTIVE_HARNESS_ICON_SIZE))
+                                        .flex_none()
+                                        .ml(px(4.0))
+                                        .text_color(tint.unwrap_or(subline).opacity(0.8)),
+                                )
+                            },
+                        ),
                 )
             })
             .into_any_element()

@@ -256,6 +256,12 @@ fn render_badge_model(
     let color = model.tone.color(theme);
     let tooltip_model = model.clone();
     let composer = surface == ChangeRequestBadgeSurface::Composer;
+    // Session rows match their status word's 11 px; other surfaces keep 10.
+    let size = if composer || surface == ChangeRequestBadgeSurface::SessionRow {
+        11.0
+    } else {
+        10.0
+    };
     let accessible_label = format!("Open pull request {}: {}", model.number, model.title);
 
     div()
@@ -273,7 +279,7 @@ fn render_badge_model(
         .px(px(if composer { 7.0 } else { 4.0 }))
         .rounded(px(if composer { 6.0 } else { 4.0 }))
         .bg(color.opacity(0.08))
-        .text_size(px(if composer { 11.0 } else { 10.0 }))
+        .text_size(px(size))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(color.opacity(0.85))
         .when(interactive, |el| {
@@ -303,7 +309,7 @@ fn render_badge_model(
         )
         .child(
             crate::icons::icon(crate::icons::PULL_REQUEST)
-                .size(px(if composer { 11.0 } else { 10.0 }))
+                .size(px(size))
                 .flex_none()
                 .text_color(color.opacity(0.85)),
         )
