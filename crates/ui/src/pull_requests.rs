@@ -32,6 +32,8 @@ const PAGE_PAD_X: f32 = 28.0;
 /// A stored listing younger than this is shown as is; an older one is shown
 /// and read again behind it.
 const FRESH: Duration = Duration::from_secs(60);
+/// While the page shows, the providers are asked again this often.
+const AUTO_REFRESH: Duration = Duration::from_secs(5 * 60);
 
 // ---- the picks -----------------------------------------------------------
 
@@ -507,6 +509,7 @@ pub struct PullRequestsPage {
     sub_search: Entity<ComposerInput>,
     sub_query: String,
     _subscriptions: Vec<Subscription>,
+    _auto_refresh: Task<()>,
 }
 
 impl PullRequestsPage {
@@ -548,6 +551,22 @@ impl PullRequestsPage {
                 }
             }),
         ];
+        // Read the providers again every few minutes while the page shows,
+        // unless a read is running or one just finished.
+        let auto_refresh = cx.spawn(async move |page, cx| {
+            loop {
+                cx.background_executor().timer(AUTO_REFRESH).await;
+                let alive = page.update(cx, |page, cx| {
+                    let due = page.loaded_at.is_some_and(|at| at.elapsed() >= AUTO_REFRESH);
+                    if page.visible && !page.loading && due {
+                        page.load(Read::Refresh, cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
         let picks = crate::settings::current(cx).pull_request_picks;
         // The list has no scroll handle: its rail repaints on the scroll handler.
         let rows = ListState::new(0, gpui::ListAlignment::Top, px(600.0));
@@ -591,6 +610,7 @@ impl PullRequestsPage {
             sub_search,
             sub_query: String::new(),
             _subscriptions: subscriptions,
+            _auto_refresh: auto_refresh,
         }
     }
 
@@ -777,7 +797,12 @@ impl PullRequestsPage {
                 page.loading = false;
                 page.loaded = true;
                 page.loaded_at = Some(Instant::now());
+                // A read behind the list keeps where it's scrolled to.
+                let top = page.list.logical_scroll_top();
                 page.rebuild();
+                if top.item_ix < page.lines.len() {
+                    page.list.scroll_to(top);
+                }
                 if read == Read::Stored && stale {
                     page.load(Read::Fresh, cx);
                 }
