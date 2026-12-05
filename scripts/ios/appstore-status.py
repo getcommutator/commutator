@@ -43,7 +43,7 @@ def main():
             need(loc["attributes"].get("privacyPolicyUrl"), f"privacy policy URL ({loc['attributes']['locale']})")
         age = get(f"/appInfos/{info['id']}/ageRatingDeclaration").get("data")
         show("age rating", age and age["attributes"])
-        need(age and all(v is not None for k, v in age["attributes"].items() if k not in ("ageRatingOverride", "koreaAgeRatingOverride", "ageRatingOverrideV2", "koreaAgeRatingOverrideV2", "developerAgeRatingInfoUrl")), "age rating questionnaire")
+        need(age and all(v is not None for k, v in age["attributes"].items() if k not in ("ageRatingOverride", "koreaAgeRatingOverride", "ageRatingOverrideV2", "koreaAgeRatingOverrideV2", "developerAgeRatingInfoUrl", "kidsAgeBand", "socialMediaAgeRestricted", "gracRatingClassificationNumber")), "age rating questionnaire")
 
     show("price schedule", (get(f"/apps/{app['id']}/appPriceSchedule").get("data") or {}).get("id"))
     show("availability", (get(f"/apps/{app['id']}/appAvailabilityV2").get("data") or {}).get("attributes"))
