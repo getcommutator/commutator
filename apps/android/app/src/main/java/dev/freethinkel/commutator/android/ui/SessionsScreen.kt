@@ -729,9 +729,10 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions) {
             ),
             // As on desktop: no leading tile; the harness mark closes the
             // meta line, right of the PR badge.
-            supportingContent = { Subline(row, actions.model.host?.id) },
+            // A little more air: above the title, below the meta line, and between them.
+            supportingContent = { Box(Modifier.padding(top = 4.dp, bottom = 6.dp)) { Subline(row, actions.model.host?.id) } },
             trailingContent = {
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     StatusLabel(row)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.pullRequest?.let { PrBadge(it.number, it.state) }
@@ -745,6 +746,7 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions) {
                 style = if (row.unseen) MaterialTheme.typography.titleMediumEmphasized else MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 6.dp),
             )
         }
         ActionMenu(

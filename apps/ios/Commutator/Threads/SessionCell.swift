@@ -71,7 +71,7 @@ struct FolderRowVM: Hashable {
 ///
 /// Compact keeps the mark before the title, as on desktop.
 final class SessionCell: UICollectionViewListCell {
-    static var height: CGFloat { (62 * TypeScale.factor).rounded() }
+    static var height: CGFloat { (72 * TypeScale.factor).rounded() }
 
     private let harness = UIImageView()
     private let title = FadingLabel()
@@ -223,8 +223,8 @@ final class SessionCell: UICollectionViewListCell {
         let right: CGFloat = 20
         let k = TypeScale.factor
         let titleH = (22 * k).rounded()
-        let titleY = compact ? ((b.height - titleH) / 2).rounded() : (10 * k).rounded()
-        let metaY = (35 * k).rounded()
+        let titleY = compact ? ((b.height - titleH) / 2).rounded() : (14 * k).rounded()
+        let metaY = (42 * k).rounded()
         let metaH = (18 * k).rounded()
         // The mark centers on the title's x-height (font metrics, not the
         // line box): titles are mostly lowercase, and centering on the
