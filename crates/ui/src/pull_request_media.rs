@@ -238,7 +238,7 @@ fn placeholder(label: String, theme: &Theme) -> AnyElement {
         .p(px(16.0))
         .rounded(px(8.0))
         .bg(theme.glass_hover())
-        .text_size(crate::typography::ui_rems(13.0))
+        .text_size(crate::typography::ui_rems(12.0))
         .text_color(theme.text_muted)
         .child(label)
         .into_any_element()
@@ -574,7 +574,7 @@ pub(super) fn render_description(
                 if !label.trim().is_empty() {
                     card = card.child(
                         div()
-                            .text_size(crate::typography::ui_rems(13.0))
+                            .text_size(crate::typography::ui_rems(12.0))
                             .text_color(theme.text_muted)
                             .child(label),
                     );

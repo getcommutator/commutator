@@ -1215,7 +1215,7 @@ impl PullRequestDetailPage {
             .gap_x(px(6.0))
             .gap_y(px(4.0))
             .min_w_0()
-            .text_size(crate::typography::ui_rems(14.0))
+            .text_size(crate::typography::ui_rems(13.0))
             .text_color(theme.text_muted)
             .when(!author.login.is_empty(), |el| {
                 el.child(crate::pull_requests::avatar(
@@ -1254,8 +1254,8 @@ impl PullRequestDetailPage {
                     .id("pr-detail-title")
                     .debug_selector(|| "pr-detail-title".into())
                     .min_w_0()
-                    .text_size(crate::typography::ui_rems(20.0))
-                    .line_height(crate::typography::ui_rems(28.0))
+                    .text_size(crate::typography::ui_rems(18.0))
+                    .line_height(crate::typography::ui_rems(26.0))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(theme.text)
                     .child(linked_title(
@@ -1297,7 +1297,7 @@ impl PullRequestDetailPage {
                 .items_center()
                 .gap(px(8.0))
                 .rounded(px(6.0))
-                .text_size(crate::typography::ui_rems(14.0))
+                .text_size(crate::typography::ui_rems(13.0))
                 .text_color(theme.text)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
@@ -1538,7 +1538,7 @@ impl PullRequestDetailPage {
                         .items_center()
                         .gap(px(5.0))
                         .rounded(px(7.0))
-                        .text_size(crate::typography::ui_rems(14.0))
+                        .text_size(crate::typography::ui_rems(crate::surface_chrome::TAB_CHIP_FONT))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .map(|el| {
                             if selected {
@@ -1785,7 +1785,7 @@ impl PullRequestDetailPage {
                     .pb(px(16.0))
                     .border_b_1()
                     .border_color(theme.border)
-                    .text_size(crate::typography::ui_rems(14.0))
+                    .text_size(crate::typography::ui_rems(13.0))
                     .children(facts.into_iter().flatten())
                     .children(check_list),
             )
@@ -1797,7 +1797,7 @@ impl PullRequestDetailPage {
                     .items_center()
                     .gap(px(6.0))
                     .cursor_pointer()
-                    .text_size(crate::typography::ui_rems(17.0))
+                    .text_size(crate::typography::ui_rems(15.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .child("Description")
@@ -1816,7 +1816,7 @@ impl PullRequestDetailPage {
                     div()
                         .id("pr-description")
                         .debug_selector(|| "pr-description".into())
-                        .text_size(crate::typography::ui_rems(14.0))
+                        .text_size(crate::typography::ui_rems(13.0))
                         .child(description),
                 )
             })
@@ -1953,7 +1953,7 @@ impl PullRequestDetailPage {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .text_size(crate::typography::ui_rems(13.0))
+            .text_size(crate::typography::ui_rems(12.0))
             .text_color(theme.text_muted)
             .child(if card {
                 crate::pull_requests::avatar(event.avatar.clone(), &event.who, 20.0, &theme)
@@ -1997,7 +1997,7 @@ impl PullRequestDetailPage {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .text_size(crate::typography::ui_rems(13.0))
+                    .text_size(crate::typography::ui_rems(12.0))
                     .children(c.iter().take(shown).map(|(sha, headline)| {
                         div()
                             .flex()
@@ -2061,7 +2061,7 @@ impl PullRequestDetailPage {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .text_size(crate::typography::ui_rems(12.5))
+                    .text_size(crate::typography::ui_rems(12.0))
                     .text_color(theme.text_muted)
                     .child(
                         div()
@@ -2096,7 +2096,7 @@ impl PullRequestDetailPage {
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .text_size(crate::typography::ui_rems(14.0))
+                    .text_size(crate::typography::ui_rems(13.0))
                     .text_color(theme.text)
                     .children(thread)
                     .child(rich_text(
@@ -2147,13 +2147,13 @@ impl PullRequestDetailPage {
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .text_size(crate::typography::ui_rems(13.0))
+            .text_size(crate::typography::ui_rems(12.0))
             .child(
                 div()
                     .pb(px(4.0))
                     .flex()
                     .items_center()
-                    .text_size(crate::typography::ui_rems(12.0))
+                    .text_size(crate::typography::ui_rems(11.5))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text_faint)
                     .child(div().flex_1().child("Checks"))
@@ -2273,7 +2273,7 @@ impl PullRequestDetailPage {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .text_size(crate::typography::ui_rems(13.0));
+            .text_size(crate::typography::ui_rems(12.0));
         let acting = self.acting;
         let hover = theme.element_hover;
         if detail.is_draft {
@@ -2910,7 +2910,7 @@ impl Render for PullRequestDetailPage {
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .text_size(crate::typography::ui_rems(14.0))
+            .text_size(crate::typography::ui_rems(13.0))
             .text_color(theme.text);
         let code = self.tab == Tab::Code && self.detail.is_some();
         let timeline = self.tab == Tab::Timeline && self.detail.is_some();
@@ -3122,7 +3122,7 @@ impl Render for PullRequestDetailPage {
                                             .min_w_0()
                                             .truncate()
                                             .font_family(theme.font_mono.clone())
-                                            .text_size(crate::typography::ui_rems(13.0))
+                                            .text_size(crate::typography::ui_rems(12.0))
                                             .child(path.clone()),
                                     )
                                     .child(action("pr-preview-close", "Close", &theme).on_click(

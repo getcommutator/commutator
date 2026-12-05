@@ -760,7 +760,7 @@ impl PullRequestDetailPage {
                     .into_any_element()
             }
             Some(CodeImage::Failed(why)) => div()
-                .text_size(crate::typography::ui_rems(13.0))
+                .text_size(crate::typography::ui_rems(12.0))
                 .text_color(theme.text_muted)
                 .child(why.clone())
                 .into_any_element(),
@@ -1044,7 +1044,7 @@ impl PullRequestDetailPage {
                     .flex()
                     .overflow_hidden()
                     .font_family(theme.font_mono.clone())
-                    .text_size(crate::typography::ui_rems(13.0))
+                    .text_size(crate::typography::ui_rems(12.0))
                     .whitespace_nowrap()
                     .gap(px(6.0))
                     // Linear's order: the name, then where it lives.
@@ -1134,7 +1134,7 @@ impl PullRequestDetailPage {
             .rounded(px(6.0))
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
-            .text_size(crate::typography::ui_rems(12.5))
+            .text_size(crate::typography::ui_rems(12.0))
             .text_color(tone)
             .when(state == Viewed::Changed, |el| {
                 el.tooltip(crate::settings::widgets::text_tooltip(
@@ -1265,7 +1265,7 @@ impl PullRequestDetailPage {
                 div()
                     .px(px(8.0))
                     .py(px(6.0))
-                    .text_size(crate::typography::ui_rems(13.0))
+                    .text_size(crate::typography::ui_rems(12.0))
                     .text_color(theme.text_muted)
                     .child("No matching files"),
             );
@@ -1280,7 +1280,7 @@ impl PullRequestDetailPage {
                     .gap(px(6.0))
                     .pl(px(8.0 + depth as f32 * TREE_INDENT))
                     .pr(px(8.0))
-                    .text_size(crate::typography::ui_rems(13.0))
+                    .text_size(crate::typography::ui_rems(12.0))
                     .text_color(theme.text_muted)
                     .child(
                         crate::file_icons::icon(
@@ -1315,7 +1315,7 @@ impl PullRequestDetailPage {
                         .pl(px(8.0 + depth as f32 * TREE_INDENT))
                         .pr(px(8.0))
                         .rounded(px(6.0))
-                        .text_size(crate::typography::ui_rems(13.0))
+                        .text_size(crate::typography::ui_rems(12.0))
                         .text_color(if selected { theme.text } else { theme.text_dim })
                         .when(selected, |el| el.bg(theme.glass_hover()))
                         .cursor_pointer()
@@ -1365,7 +1365,7 @@ impl PullRequestDetailPage {
                     .items_center()
                     .gap(px(8.0))
                     .px(px(8.0))
-                    .text_size(crate::typography::ui_rems(13.0))
+                    .text_size(crate::typography::ui_rems(12.0))
                     .child(div().font_weight(gpui::FontWeight::MEDIUM).child("Files"))
                     .child(
                         div()
@@ -1501,7 +1501,7 @@ impl PullRequestDetailPage {
                     .min_w_0()
                     .truncate()
                     .px(px(4.0))
-                    .text_size(crate::typography::ui_rems(13.0))
+                    .text_size(crate::typography::ui_rems(12.0))
                     .text_color(theme.text_muted)
                     .child(if loading {
                         "Loading changes…".to_owned()
