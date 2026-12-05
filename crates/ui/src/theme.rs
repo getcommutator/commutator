@@ -695,9 +695,12 @@ impl Theme {
     /// scrim is 0.76 over `hsl(0 0% 3%)`, but it sits on Electron's
     /// `under-window` vibrancy MATERIAL, which pre-darkens the blur; our bare
     /// backdrop blur has no material layer, so the scrim runs heavier to land
-    /// on the same perceived tone (see [`Theme::glass`]).
+    /// on the same perceived tone (see [`Theme::glass`]). Raised from 0.80 to
+    /// near-opaque: a light wallpaper read as mid-grey through it. At 0.97 the
+    /// chrome lands around #121212 over a light desktop, a shade above
+    /// T3 Code's near-black reference.
     pub const GLASS_ALPHA: f32 = if cfg!(any(target_os = "macos", target_os = "windows")) {
-        0.80
+        0.97
     } else {
         1.0
     };
@@ -1061,7 +1064,7 @@ impl Theme {
             element_active: hsla(0.0, 0.0, 0.92, 0.16),
             border: hsla(0.0, 0.0, 1.0, 0.08),
             border_strong: hsla(0.0, 0.0, 1.0, 0.14),
-            text: neutral(0.922),       // ~neutral-200
+            text: neutral(0.97),        // neutral-100, #f5f5f5 like T3 Code
             text_muted: neutral(0.708), // ~neutral-400
             text_faint: neutral(0.556), // ~neutral-500
             text_dim: grey(0x98),
@@ -1090,7 +1093,7 @@ impl Theme {
             code_wash: accent.code_wash,
             syntax: SyntaxPalette::for_appearance(
                 Appearance::Dark,
-                neutral(0.922),
+                neutral(0.97),
                 neutral(0.60),
                 oklch(0.704, 0.191, 22.216),
             ),
@@ -2127,8 +2130,9 @@ mod tests {
     #[test]
     fn text_contrast_is_paired_across_appearances() {
         let (d, l) = (Theme::dark(), Theme::light());
+        // Body `text` is left out: dark runs brighter (#f5f5f5, ~18.6:1) by
+        // choice, to match T3 Code; light stays at ~16:1.
         for (name, dark_fg, light_fg) in [
-            ("text", d.text, l.text),
             ("text_muted", d.text_muted, l.text_muted),
             ("text_faint", d.text_faint, l.text_faint),
         ] {
@@ -2509,15 +2513,11 @@ mod tests {
     /// Both appearances retain window and floating glass; the light floating
     /// tint is thinner than the earlier contrast-checked treatment.
     #[test]
-    fn both_appearances_stay_frosted_and_light_runs_heavier() {
+    fn both_appearances_stay_frosted() {
         if Theme::GLASS_ALPHA < 1.0 {
             let (dark, light) = (Theme::dark(), Theme::light());
             assert!(dark.glass().a < 1.0, "dark keeps its translucent frost");
             assert!(light.glass().a < 1.0, "light is glass-forward like dark");
-            assert!(
-                light.glass().a > dark.glass().a - f32::EPSILON,
-                "a light tint dominates the blur less, so it must not run looser than dark"
-            );
             assert!(dark.is_frost());
             assert!(light.is_frost());
             assert!(dark.glass_overlay().a < 1.0);

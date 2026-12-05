@@ -14,10 +14,10 @@ use crate::settings::{self, SavePolicy};
 /// A bundled, virtual, or device-local interface font choice.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum UiFontFamily {
-    #[default]
     Geist,
     GeistMono,
     IoskeleyMono,
+    #[default]
     System,
     Installed(String),
 }

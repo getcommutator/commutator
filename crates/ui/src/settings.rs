@@ -3731,7 +3731,7 @@ mod tests {
         let loaded = UiSettings::load(dir.path());
         assert_eq!(
             loaded.ui_font_family,
-            crate::typography::UiFontFamily::Geist
+            crate::typography::UiFontFamily::System
         );
         assert_eq!(loaded.sidebar_width, 300.0);
         assert!(!loaded.sound_enabled);
