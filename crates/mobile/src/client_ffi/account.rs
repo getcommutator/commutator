@@ -193,3 +193,16 @@ pub async fn server_sign_out(server_url: String, token: String, device_id: Strin
     })
     .await
 }
+
+/// Delete the account (`DELETE /me`): the user, every device, push target
+/// and session. Unlike sign-out, the platform keeps the saved sign-in when
+/// this fails.
+#[uniffi::export]
+pub async fn server_delete_account(server_url: String, token: String) -> CoreResult<()> {
+    on_runtime(async move {
+        commutator_account::delete_account(&server_url, &token)
+            .await
+            .map_err(|e| zc::ClientError::Network(e.to_string()))
+    })
+    .await
+}

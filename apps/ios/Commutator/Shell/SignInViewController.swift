@@ -1,9 +1,9 @@
 import AuthenticationServices
 import UIKit
 
-/// Signed out: the welcome page — the mark, a line, and "Continue with
-/// Google" (the hosted server's sign-in, in the system web-auth sheet, coming
-/// back to `commutator://auth`).
+/// Signed out: the welcome page — the mark, a line, and "Sign In" (the hosted
+/// server's sign-in page, Google or Apple, in the system web-auth sheet,
+/// coming back to `commutator://auth`).
 final class SignInViewController: UIViewController {
     /// The hosted Commutator server every app signs in to.
     static let serverURL = "https://commutator.freethinkel.dev"
@@ -54,7 +54,7 @@ final class SignInViewController: UIViewController {
         status.textAlignment = .center
         status.numberOfLines = 0
 
-        start = Controls.primaryButton("Continue with Google") { [weak self] in self?.go() }
+        start = Controls.primaryButton("Sign In") { [weak self] in self?.go() }
         start.accessibilityIdentifier = "sign-in"
 
         let top = UIStackView(arrangedSubviews: [mark, title, tagline])
@@ -95,7 +95,7 @@ final class SignInViewController: UIViewController {
     }
 }
 
-/// The server's Google sign-in in the system web-auth sheet: the core builds
+/// The server's sign-in (Google or Apple) in the system web-auth sheet: the core builds
 /// the PKCE URL, the sheet comes back to `commutator://auth?code=…`, the core
 /// redeems the code for this phone's token.
 @MainActor

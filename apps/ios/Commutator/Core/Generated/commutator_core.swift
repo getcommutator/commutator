@@ -22498,6 +22498,25 @@ public func authCallbackScheme() -> String  {
 })
 }
 /**
+ * Delete the account (`DELETE /me`): the user, every device, push target
+ * and session. Unlike sign-out, the platform keeps the saved sign-in when
+ * this fails.
+ */
+public func serverDeleteAccount(serverUrl: String, token: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_func_server_delete_account(FfiConverterString.lower(serverUrl),FfiConverterString.lower(token)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_void,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_void,
+            freeFunc: ffi_commutator_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+/**
  * The account's devices, oldest first.
  */
 public func serverDevices(serverUrl: String, token: String)async throws  -> [ServerDevice]  {
@@ -22848,6 +22867,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_func_auth_callback_scheme() != 15705) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_func_server_delete_account() != 45638) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_func_server_devices() != 25073) {

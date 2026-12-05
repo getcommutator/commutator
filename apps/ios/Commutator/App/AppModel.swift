@@ -457,6 +457,16 @@ final class AppModel {
         onSignOut?()
     }
 
+    /// More › Delete Account: the server deletes the user, every device and
+    /// session; then this phone signs out as Sign Out does. Throws (still
+    /// signed in) when the server didn't delete it.
+    @MainActor func deleteAccount() async throws {
+        guard let account else { throw CoreError.Auth(message: "Signed out") }
+        try await serverDeleteAccount(serverUrl: account.serverUrl, token: account.token)
+        forgetOnSignOut = true
+        onSignOut?()
+    }
+
     /// Set only by a sign-out the user asked for. An expired session keeps its
     /// store (the outbox may hold unsent messages); the `.owner` marker still
     /// keeps a different account out of it.

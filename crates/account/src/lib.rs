@@ -1,7 +1,7 @@
 //! Signing a device in to a Commutator server (`apps/commutator-server`).
 //!
-//! The server runs Google sign-in with PKCE: a device opens
-//! `{server}/auth/google?challenge&name&kind[&redirect]` in a browser, the
+//! The server runs Google or Apple sign-in with PKCE: a device opens
+//! `{server}/auth/start?challenge&name&kind[&redirect]` in a browser, the
 //! server hands a one-time code to `redirect` (a loopback callback, or the
 //! apps' `commutator://auth`) or shows it to paste, and only the holder of the
 //! verifier can trade it (`POST /auth/redeem`) for the device's bearer token.
@@ -91,7 +91,7 @@ impl SignIn {
         if let Some(redirect) = redirect {
             query.push(("redirect", redirect.to_owned()));
         }
-        let url = reqwest::Url::parse_with_params(&format!("{server_url}/auth/google"), &query)
+        let url = reqwest::Url::parse_with_params(&format!("{server_url}/auth/start"), &query)
             .map_err(|err| Error::Invalid(format!("{server_url}: {err}")))?
             .to_string();
         Ok(Self {
@@ -297,6 +297,12 @@ pub async fn remove_device(server_url: &str, token: &str, device_id: &str) -> Re
     }
 }
 
+/// Delete the account and everything of it (`DELETE /me`); every device's
+/// token, this one's too, stops working.
+pub async fn delete_account(server_url: &str, token: &str) -> Result<(), Error> {
+    send(reqwest::Client::new().delete(push_url(server_url, "/me")), token).await
+}
+
 /// Which session notifications a phone wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct PushPrefs {
@@ -410,7 +416,7 @@ mod tests {
         )
         .unwrap();
         let url = reqwest::Url::parse(sign_in.url()).unwrap();
-        assert_eq!(url.path(), "/auth/google");
+        assert_eq!(url.path(), "/auth/start");
         let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(q["challenge"], pkce_challenge(&sign_in.verifier));
         assert_eq!(q["challenge"].len(), 43);

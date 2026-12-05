@@ -1,10 +1,10 @@
-//! Commutator's own small server: Google sign-in, the account's devices, and the
+//! Commutator's own small server: Google and Apple sign-in, the account's devices, and the
 //! device-room relay the engine's `HostRelay` and `LinkCache` already speak
 //! (`commutator_rpc::device_room`).
 //!
 //! Every device (a machine running the engine, a phone, a desktop app) signs
 //! in once and gets its own bearer token; the server keeps only its SHA-256.
-//! Sign-in is Google's authorization-code flow run by the server, handed to
+//! Sign-in is Google's (or Apple's) authorization-code flow run by the server, handed to
 //! the device as a one-time code it redeems with a PKCE verifier, so a code
 //! caught on the way (a deep link another app also claims, a pasted code
 //! shoulder-surfed) is useless on its own.
@@ -13,18 +13,27 @@
 //! - a computer, `commutator login`: `redirect` is a loopback callback; the
 //!   engine redeems the code, then sends the browser on to `/signed-in`
 //!   (`--paste`/SSH: no `redirect`, the code is shown to paste);
-//! - a phone or desktop app: opens `/auth/google?...&kind=client&redirect=
+//! - a phone or desktop app: opens `/auth/start?...&kind=client&redirect=
 //!   commutator://auth` in the system sign-in sheet (iOS
 //!   `ASWebAuthenticationSession`, Android Custom Tabs), which closes on
 //!   that redirect and hands the app `?code=`; the app redeems it.
 //!
 //! Routes:
-//! - `GET  /`: the web page: sign in with Google, see and remove devices
-//!   (`web.rs`; `/auth/web`, `/web/devices/{id}/remove`, `/web/sign-out`),
+//! - `GET  /`: the web page: sign in with Google or Apple, see and remove
+//!   devices, delete the account (`web.rs`; `/auth/web[?provider=google|apple]`,
+//!   `/web/devices/{id}/remove`, `/web/sign-out`, `/web/delete-account`),
 //!   and `/signed-in`, where `commutator login` leaves the browser.
-//! - `GET  /auth/google?challenge&name&kind[&redirect]`: start sign-in.
+//! - `GET  /auth/start?challenge&name&kind[&redirect]`: start sign-in: a page
+//!   to pick Google or Apple (`/auth/google?state`, `/auth/apple?state`, both
+//!   continuing the same pending sign-in); straight to Google when Apple
+//!   isn't configured.
+//! - `GET  /auth/google?challenge&name&kind[&redirect]`: start sign-in with
+//!   Google directly (what clients before `/auth/start` open).
 //! - `GET  /auth/google/callback`: Google's redirect; sends the one-time code
 //!   to `redirect`, or shows it to paste.
+//! - `GET  /auth/apple?state`, `POST /auth/apple/callback` (Apple's
+//!   `form_post`): the same with Sign in with Apple (`apple.rs`), when
+//!   `COMMUTATOR_APPLE_*` are set.
 //! - `POST /auth/redeem {code, verifier}` → `{token, deviceId, user}`.
 //! - `POST /devices/pair` (bearer) → `{code, expiresIn}`: a one-time code a
 //!   new machine signs in with, no browser (the desktop's Add a server,
@@ -34,6 +43,9 @@
 //! - `GET  /install.sh`: `scripts/install.sh` with this server's address, for
 //!   `curl -fsSL {server}/install.sh | sh -s -- --code {pair code}`.
 //! - `GET  /me`, `GET /devices`, `DELETE /devices/{id}` (bearer).
+//! - `DELETE /me` (bearer) → 204: delete the account and everything of it
+//!   (devices, browser sessions, push and activity targets); its machines'
+//!   rooms and sockets close.
 //! - `PUT|DELETE /push/target`, `POST /push` (bearer): session
 //!   notifications on the account's phones (`push.rs`).
 //! - `POST /activity`, `PUT|DELETE /activity/target` (bearer): their Live
@@ -42,6 +54,7 @@
 //! - `GET  /preview/ws?device={id}` (bearer): WebRTC signaling between the
 //!   account's devices (`signal.rs`).
 
+mod apple;
 mod relay;
 mod signal;
 mod push;
@@ -77,12 +90,16 @@ pub struct Config {
     /// Handed to every device on its signaling socket, replacing its own
     /// default (public STUN). Empty: devices keep their default.
     pub ice_servers: Vec<IceServer>,
+    /// Sign in with Apple; `None`: Google only.
+    pub apple: Option<AppleConfig>,
 }
 
+pub use apple::AppleConfig;
 pub use signal::IceServer;
 
 pub struct App {
     config: Config,
+    apple: Option<apple::Apple>,
     db: Mutex<rusqlite::Connection>,
     /// `state` → a sign-in waiting for Google.
     signing_in: Mutex<HashMap<String, SignIn>>,
@@ -180,7 +197,7 @@ fn redirect_allowed(redirect: &str) -> bool {
 }
 
 impl App {
-    pub fn open(config: Config, db: &Path) -> anyhow::Result<Arc<Self>> {
+    pub fn open(mut config: Config, db: &Path) -> anyhow::Result<Arc<Self>> {
         let db = rusqlite::Connection::open(db)?;
         db.execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -211,8 +228,13 @@ impl App {
         db.execute_batch(push::activity::SCHEMA)?;
         // ponytail: added after launch; fails harmlessly once the column exists.
         let _ = db.execute("ALTER TABLE users ADD COLUMN picture TEXT", []);
+        // ponytail: likewise, with Sign in with Apple.
+        let _ = db.execute("ALTER TABLE users ADD COLUMN apple_sub TEXT", []);
+        db.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS users_apple_sub ON users(apple_sub);")?;
+        let apple = config.apple.take().map(apple::Apple::new).transpose()?;
         Ok(Arc::new(Self {
             config,
+            apple,
             db: Mutex::new(db),
             signing_in: Mutex::default(),
             codes: Mutex::default(),
@@ -228,7 +250,8 @@ impl App {
         }))
     }
 
-    /// The user with this Google account, created on first sign-in.
+    /// The user with this Google account, created on first sign-in. An
+    /// account made with Apple under the same (verified) email takes it on.
     pub fn upsert_user(
         &self,
         google_sub: &str,
@@ -236,6 +259,13 @@ impl App {
         name: Option<&str>,
     ) -> anyhow::Result<String> {
         let db = lock(&self.db);
+        db.execute(
+            "UPDATE users SET google_sub = ?1 WHERE id = (
+                 SELECT id FROM users WHERE google_sub LIKE 'apple:%' AND email = ?2
+                 ORDER BY created LIMIT 1
+             ) AND NOT EXISTS (SELECT 1 FROM users WHERE google_sub = ?1)",
+            rusqlite::params![google_sub, email],
+        )?;
         db.execute(
             "INSERT INTO users (id, google_sub, email, name, created) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(google_sub) DO UPDATE SET email = excluded.email, name = excluded.name",
@@ -345,17 +375,23 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/account", get(web::home))
         .route("/", get(|| async { Redirect::to("/account") }))
         .route("/icon.png", get(web::icon))
+        // ponytail: the landing's privacy page, served here because the tunnel sends only the landing's own paths to it.
+        .route("/privacy", get(|| async { Html(include_str!("../../../site/privacy.html")) }))
         .route("/auth/web", get(web::start))
         .route("/signed-in", get(web::signed_in_page))
         .route("/web/devices/:id/remove", post(web::remove_device))
         .route("/web/sign-out", post(web::sign_out))
+        .route("/web/delete-account", post(web::delete_account))
+        .route("/auth/start", get(start_choice))
         .route("/auth/google", get(start_sign_in))
         .route("/auth/google/callback", get(google_callback))
+        .route("/auth/apple", get(apple::start))
+        .route("/auth/apple/callback", post(apple::callback))
         .route("/auth/redeem", post(redeem))
         .route("/auth/pair", post(redeem_pair))
         .route("/install.sh", get(install_script))
         .route("/devices/pair", post(start_pair))
-        .route("/me", get(me))
+        .route("/me", get(me).delete(delete_me))
         .route("/devices", get(list_devices))
         .route("/devices/:id", delete(remove_device))
         .route("/device/:id/ws", get(relay::device_ws))
@@ -376,43 +412,89 @@ fn fail(status: StatusCode, message: &str) -> Response {
 
 #[derive(Deserialize)]
 struct StartSignIn {
-    challenge: String,
-    name: String,
-    kind: Kind,
+    challenge: Option<String>,
+    name: Option<String>,
+    kind: Option<Kind>,
     redirect: Option<String>,
+    /// `/auth/google?state`: the chooser's Google button, continuing a
+    /// sign-in `/auth/start` began.
+    state: Option<String>,
 }
 
-async fn start_sign_in(State(app): State<Arc<App>>, Query(q): Query<StartSignIn>) -> Response {
-    if q.challenge.len() < 43 || q.name.trim().is_empty() || q.name.len() > 100 {
-        return fail(StatusCode::BAD_REQUEST, "challenge and name are required");
-    }
-    if q.redirect.as_deref().is_some_and(|r| !redirect_allowed(r)) {
-        return fail(
-            StatusCode::BAD_REQUEST,
-            "redirect must be loopback or commutator://",
-        );
-    }
-    to_google(
-        &app,
-        SignIn {
-            challenge: q.challenge,
-            name: q.name.trim().to_owned(),
-            kind: q.kind,
-            redirect: q.redirect,
+impl StartSignIn {
+    /// The device's sign-in these parameters ask for, or why not.
+    fn sign_in(self) -> Result<SignIn, Response> {
+        let (Some(challenge), Some(name), Some(kind)) = (self.challenge, self.name, self.kind)
+        else {
+            return Err(fail(StatusCode::BAD_REQUEST, "challenge, name and kind are required"));
+        };
+        if challenge.len() < 43 || name.trim().is_empty() || name.len() > 100 {
+            return Err(fail(StatusCode::BAD_REQUEST, "challenge and name are required"));
+        }
+        if self.redirect.as_deref().is_some_and(|r| !redirect_allowed(r)) {
+            return Err(fail(
+                StatusCode::BAD_REQUEST,
+                "redirect must be loopback or commutator://",
+            ));
+        }
+        Ok(SignIn {
+            challenge,
+            name: name.trim().to_owned(),
+            kind,
+            redirect: self.redirect,
             expires: Instant::now() + SIGN_IN_TTL,
             web: false,
-        },
-    )
+        })
+    }
 }
 
-/// Remember `sign_in` and send the browser to Google's account chooser.
-fn to_google(app: &App, sign_in: SignIn) -> Response {
-    let state = random();
-    {
-        let mut signing_in = lock(&app.signing_in);
+/// `/auth/google`: straight to Google, a new sign-in or the chooser's.
+async fn start_sign_in(State(app): State<Arc<App>>, Query(q): Query<StartSignIn>) -> Response {
+    if let Some(state) = &q.state {
+        if !app.pending(state) {
+            return fail(StatusCode::BAD_REQUEST, "this sign-in expired; start again");
+        }
+        return to_google(&app, state);
+    }
+    match q.sign_in() {
+        Ok(sign_in) => to_google(&app, &app.remember(sign_in)),
+        Err(response) => response,
+    }
+}
+
+/// `/auth/start`: pick Google or Apple; just Google when Apple isn't set up.
+async fn start_choice(State(app): State<Arc<App>>, Query(q): Query<StartSignIn>) -> Response {
+    let sign_in = match q.sign_in() {
+        Ok(sign_in) => sign_in,
+        Err(response) => return response,
+    };
+    let state = app.remember(sign_in);
+    if app.apple.is_none() {
+        return to_google(&app, &state);
+    }
+    web::chooser(&state)
+}
+
+impl App {
+    /// Keep `sign_in` until its provider answers; its `state`.
+    fn remember(&self, sign_in: SignIn) -> String {
+        let state = random();
+        let mut signing_in = lock(&self.signing_in);
         signing_in.retain(|_, s| s.expires > Instant::now());
         signing_in.insert(state.clone(), sign_in);
+        state
     }
+
+    /// A sign-in waiting under `state`.
+    fn pending(&self, state: &str) -> bool {
+        lock(&self.signing_in)
+            .get(state)
+            .is_some_and(|s| s.expires > Instant::now())
+    }
+}
+
+/// Send the browser to Google's account chooser for the sign-in under `state`.
+fn to_google(app: &App, state: &str) -> Response {
     let url = reqwest::Url::parse_with_params(
         GOOGLE_AUTHORIZE,
         [
@@ -423,7 +505,7 @@ fn to_google(app: &App, sign_in: SignIn) -> Response {
             ),
             ("response_type", "code"),
             ("scope", "openid email profile"),
-            ("state", &state),
+            ("state", state),
             ("prompt", "select_account"),
         ],
     )
@@ -488,8 +570,14 @@ async fn google_callback(State(app): State<Arc<App>>, Query(q): Query<Callback>)
     if let Err(err) = app.set_picture(&user, picture.as_deref()) {
         tracing::warn!(error = %err, "storing the profile photo");
     }
+    finish_sign_in(&app, sign_in, user)
+}
+
+/// The provider said who this is: a browser session for the web page, else a
+/// one-time code to `redirect` or to paste.
+fn finish_sign_in(app: &App, sign_in: SignIn, user: String) -> Response {
     if sign_in.web {
-        return web::signed_in(&app, &user);
+        return web::signed_in(app, &user);
     }
     let code = random();
     {
@@ -753,6 +841,60 @@ async fn me(
         })
         .into_response(),
         None => StatusCode::UNAUTHORIZED.into_response(),
+    }
+}
+
+/// Delete the caller's account and everything of it (App Store 5.1.1(v)).
+async fn delete_me(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    let device = match app.authenticate(&headers, q.token.as_deref()) {
+        Ok(device) => device,
+        Err(status) => return status.into_response(),
+    };
+    match app.delete_account(&device.user) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => fail(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    }
+}
+
+impl App {
+    /// `user` and all of theirs goes: devices (their tokens stop working,
+    /// machines' rooms and sockets close), browser sessions, push and
+    /// activity targets, and codes still waiting to be redeemed.
+    pub fn delete_account(&self, user: &str) -> rusqlite::Result<()> {
+        let devices: Vec<String> = {
+            let mut db = lock(&self.db);
+            let tx = db.transaction()?;
+            let devices = {
+                let mut stmt = tx.prepare("SELECT id FROM devices WHERE user_id = ?1")?;
+                stmt.query_map([user], |row| row.get(0))?
+                    .collect::<rusqlite::Result<_>>()?
+            };
+            tx.execute(
+                "DELETE FROM push_targets WHERE device_id IN (SELECT id FROM devices WHERE user_id = ?1)",
+                [user],
+            )?;
+            tx.execute(
+                "DELETE FROM activity_targets WHERE device_id IN (SELECT id FROM devices WHERE user_id = ?1)",
+                [user],
+            )?;
+            tx.execute("DELETE FROM devices WHERE user_id = ?1", [user])?;
+            tx.execute("DELETE FROM web_sessions WHERE user_id = ?1", [user])?;
+            tx.execute("DELETE FROM users WHERE id = ?1", [user])?;
+            tx.commit()?;
+            devices
+        };
+        lock(&self.codes).retain(|_, grant| grant.user != user);
+        lock(&self.pairs).retain(|_, (owner, _)| owner != user);
+        self.activities.forget(user);
+        for id in devices {
+            self.rooms.close_device(&id);
+            self.signaling.close_device(&id);
+        }
+        Ok(())
     }
 }
 

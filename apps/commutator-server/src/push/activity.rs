@@ -102,6 +102,11 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 impl Board {
+    /// A deleted account: its card goes.
+    pub(crate) fn forget(&self, user: &str) {
+        lock(&self.0).remove(user);
+    }
+
     /// Drop rows past their time; whether any went.
     fn prune(rows: &mut HashMap<(String, String), Row>, at: i64) -> bool {
         let before = rows.len();

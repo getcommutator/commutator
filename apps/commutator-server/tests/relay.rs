@@ -29,6 +29,7 @@ async fn serve(db: &std::path::Path) -> (Arc<App>, String) {
             google_client_id: "unused".into(),
             google_client_secret: "unused".into(),
             ice_servers: Vec::new(),
+            apple: None,
         },
         db,
     )

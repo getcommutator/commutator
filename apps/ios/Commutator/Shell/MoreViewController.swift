@@ -125,7 +125,11 @@ final class MoreViewController: SettingsListController {
         out.append(("Activity", AppModel.SessionsView.allCases.map { view in
             Row(id: "view:" + view.rawValue, title: view.title, symbol: view.symbol, accessory: .check(app.sessionsView == view))
         }))
-        out.append((" ", [Row(id: "signout", title: "Sign Out", symbol: "rectangle.portrait.and.arrow.right", accessory: .none, destructive: true)]))
+        var leave = [Row(id: "signout", title: "Sign Out", symbol: "rectangle.portrait.and.arrow.right", accessory: .none, destructive: true)]
+        if !app.isDemo && app.account != nil {
+            leave.append(Row(id: "delete-account", title: "Delete Account…", symbol: "person.crop.circle.badge.xmark", accessory: .none, destructive: true))
+        }
+        out.append((" ", leave))
         return out
     }
 
@@ -149,8 +153,34 @@ final class MoreViewController: SettingsListController {
             alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
             alert.popoverPresentationController?.sourceView = collectionView.cellForItem(at: path)
             present(alert, animated: true)
+        case "delete-account":
+            let alert = UIAlertController(
+                title: "Delete your account?",
+                message: "This permanently deletes your Commutator account and signs out every device, phones and machines alike. It can't be undone.\n\nThe agents' chats and code on your machines aren't touched.",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            alert.addAction(UIAlertAction(title: "Delete Account", style: .destructive) { [weak self] _ in self?.deleteAccount() })
+            present(alert, animated: true)
         default:
             break
+        }
+    }
+
+    /// Signed out on success (the scene shows the sign-in page); still signed
+    /// in, with the server's reason, on failure.
+    private func deleteAccount() {
+        view.isUserInteractionEnabled = false
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.app.deleteAccount()
+            } catch {
+                self.view.isUserInteractionEnabled = true
+                let alert = UIAlertController(title: "Couldn't delete your account", message: PullRequestViewController.message(error), preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                self.present(alert, animated: true)
+            }
         }
     }
 }

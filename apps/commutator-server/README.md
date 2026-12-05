@@ -1,6 +1,6 @@
 # commutator-server
 
-Google sign-in, the account's devices, and the device-room relay between them.
+Google and Apple sign-in, the account's devices, and the device-room relay between them.
 Routes are listed at the top of `src/lib.rs`.
 
 ## Run
@@ -31,12 +31,32 @@ COMMUTATOR_SERVER_ADDR=127.0.0.1:8787 \
 - `COMMUTATOR_FCM_SERVICE_ACCOUNT_FILE` (optional): a Firebase service account's
   JSON (Firebase › Project settings › Service accounts › Generate new private
   key) that sends them to the Android app over FCM.
+- `COMMUTATOR_APPLE_SERVICES_ID`, `COMMUTATOR_APPLE_TEAM_ID`, `COMMUTATOR_APPLE_KEY_ID`,
+  `COMMUTATOR_APPLE_KEY_FILE` (optional, all four or none): Sign in with Apple
+  beside Google (see below). Without them `/auth/start` goes straight to Google.
 - `COMMUTATOR_SERVER_DB` defaults to `./commutator-server.db`; `COMMUTATOR_SERVER_ADDR` to `127.0.0.1:8787`.
 
 ## Google OAuth client
 
 Google Cloud Console → APIs & Services → Credentials → Create OAuth client ID →
 Web application. Authorized redirect URI: `{COMMUTATOR_SERVER_URL}/auth/google/callback`.
+
+## Sign in with Apple
+
+Apple Developer → Certificates, Identifiers & Profiles:
+
+1. Identifiers → the app's App ID → enable Sign in with Apple.
+2. Identifiers → + → Services IDs (e.g. `dev.freethinkel.commutator.signin`)
+   → enable Sign in with Apple → Configure: primary App ID the app's,
+   domain `{host of COMMUTATOR_SERVER_URL}`, return URL
+   `{COMMUTATOR_SERVER_URL}/auth/apple/callback`. This is
+   `COMMUTATOR_APPLE_SERVICES_ID`.
+3. Keys → + → Sign in with Apple (primary App ID the app's) → download the
+   `.p8` (`COMMUTATOR_APPLE_KEY_FILE`); its Key ID is `COMMUTATOR_APPLE_KEY_ID`,
+   the account's Team ID `COMMUTATOR_APPLE_TEAM_ID`.
+
+An Apple ID whose verified (not private relay) email matches an existing
+account joins that account; otherwise it gets its own.
 
 ## cloudflared
 

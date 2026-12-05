@@ -18,6 +18,7 @@ async fn serve(ice_servers: Vec<IceServer>) -> (tempfile::TempDir, Arc<App>, Str
             google_client_id: "unused".into(),
             google_client_secret: "unused".into(),
             ice_servers,
+            apple: None,
         },
         &dir.path().join("db"),
     )

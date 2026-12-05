@@ -103,6 +103,34 @@ fn apns() -> String {
     "apns".into()
 }
 
+/// An App Store Connect `.p8` key (PKCS#8 P-256, PEM): APNs and Sign in
+/// with Apple both sign with one.
+pub(crate) fn p8_key(pem: &str) -> anyhow::Result<ring::signature::EcdsaKeyPair> {
+    let der: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    let der = STANDARD.decode(der.trim())?;
+    ring::signature::EcdsaKeyPair::from_pkcs8(
+        &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+        &der,
+        &ring::rand::SystemRandom::new(),
+    )
+    .map_err(|err| anyhow::anyhow!("{err}"))
+}
+
+/// An ES256 JWT of `claims`, its header naming key `kid`.
+pub(crate) fn es256_jwt(
+    key: &ring::signature::EcdsaKeyPair,
+    kid: &str,
+    claims: &serde_json::Value,
+) -> anyhow::Result<String> {
+    let header = URL_SAFE_NO_PAD.encode(format!(r#"{{"alg":"ES256","kid":"{kid}"}}"#));
+    let claims = URL_SAFE_NO_PAD.encode(claims.to_string());
+    let input = format!("{header}.{claims}");
+    let signature = key
+        .sign(&ring::rand::SystemRandom::new(), input.as_bytes())
+        .map_err(|err| anyhow::anyhow!("ES256 sign: {err}"))?;
+    Ok(format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature.as_ref())))
+}
+
 /// APNs token-based auth: a `.p8` key signs a JWT that stays good for an
 /// hour; Apple asks for it to be reused, not minted per push.
 pub(crate) struct Apns {
@@ -137,16 +165,8 @@ impl Apns {
     }
 
     fn new(pem: &str, key_id: &str, team_id: &str, topic: &str) -> anyhow::Result<Self> {
-        let der: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
-        let der = STANDARD.decode(der.trim())?;
-        let key = ring::signature::EcdsaKeyPair::from_pkcs8(
-            &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
-            &der,
-            &ring::rand::SystemRandom::new(),
-        )
-        .map_err(|err| anyhow::anyhow!("APNs key: {err}"))?;
         Ok(Self {
-            key,
+            key: p8_key(pem).map_err(|err| anyhow::anyhow!("APNs key: {err}"))?,
             key_id: key_id.to_owned(),
             team_id: team_id.to_owned(),
             topic: topic.to_owned(),
@@ -168,14 +188,8 @@ impl Apns {
         {
             return Ok(jwt.clone());
         }
-        let header = URL_SAFE_NO_PAD.encode(format!(r#"{{"alg":"ES256","kid":"{}"}}"#, self.key_id));
-        let claims = URL_SAFE_NO_PAD.encode(format!(r#"{{"iss":"{}","iat":{at}}}"#, self.team_id));
-        let input = format!("{header}.{claims}");
-        let signature = self
-            .key
-            .sign(&ring::rand::SystemRandom::new(), input.as_bytes())
-            .map_err(|err| anyhow::anyhow!("APNs sign: {err}"))?;
-        let jwt = format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature.as_ref()));
+        let claims = serde_json::json!({ "iss": self.team_id, "iat": at });
+        let jwt = es256_jwt(&self.key, &self.key_id, &claims)?;
         *cached = Some((jwt.clone(), at));
         Ok(jwt)
     }

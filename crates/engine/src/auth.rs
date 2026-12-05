@@ -293,7 +293,7 @@ mod tests {
         let auth = Auth::new(dir.path());
         let server = redeeming_server().await;
         let page = auth.sign_in(Some(server.clone())).await.unwrap();
-        assert!(page.starts_with(&format!("{server}/auth/google?")), "{page}");
+        assert!(page.starts_with(&format!("{server}/auth/start?")), "{page}");
         let redirect = reqwest::Url::parse(&page)
             .unwrap()
             .query_pairs()

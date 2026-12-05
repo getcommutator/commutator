@@ -1443,6 +1443,11 @@ RustBuffer uniffi_commutator_mobile_fn_func_auth_callback_scheme(RustCallStatus 
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_SERVER_DELETE_ACCOUNT
+#define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_SERVER_DELETE_ACCOUNT
+uint64_t uniffi_commutator_mobile_fn_func_server_delete_account(RustBuffer server_url, RustBuffer token
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_SERVER_DEVICES
 #define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_SERVER_DEVICES
 uint64_t uniffi_commutator_mobile_fn_func_server_devices(RustBuffer server_url, RustBuffer token
@@ -1881,6 +1886,12 @@ uint16_t uniffi_commutator_mobile_checksum_func_relative_time_label(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_AUTH_CALLBACK_SCHEME
 #define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_AUTH_CALLBACK_SCHEME
 uint16_t uniffi_commutator_mobile_checksum_func_auth_callback_scheme(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_SERVER_DELETE_ACCOUNT
+#define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_SERVER_DELETE_ACCOUNT
+uint16_t uniffi_commutator_mobile_checksum_func_server_delete_account(void
     
 );
 #endif

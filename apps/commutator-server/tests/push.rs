@@ -12,6 +12,7 @@ async fn a_machine_notifies_its_own_accounts_phones() {
             google_client_id: "unused".into(),
             google_client_secret: "unused".into(),
             ice_servers: Vec::new(),
+            apple: None,
         },
         &dir.path().join("db"),
     )
@@ -80,6 +81,7 @@ async fn machines_feed_the_cards_phones_registered() {
             google_client_id: "unused".into(),
             google_client_secret: "unused".into(),
             ice_servers: Vec::new(),
+            apple: None,
         },
         &dir.path().join("db"),
     )
