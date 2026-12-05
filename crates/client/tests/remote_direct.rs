@@ -78,6 +78,7 @@ fn a_remote_terminal_goes_direct_and_falls_back_to_the_relay() {
             google_client_id: "unused".into(),
             google_client_secret: "unused".into(),
             ice_servers: Vec::new(),
+            apple: None,
         },
         &server_dir.path().join("db"),
     )

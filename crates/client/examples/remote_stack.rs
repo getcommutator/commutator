@@ -31,6 +31,7 @@ async fn main() -> anyhow::Result<()> {
             google_client_id: "unused".into(),
             google_client_secret: "unused".into(),
             ice_servers: Vec::new(),
+            apple: None,
         },
         &server_dir.join("db"),
     )?;
