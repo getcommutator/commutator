@@ -28,6 +28,7 @@ use crate::commutator::{
 mod browser;
 mod commands;
 mod mcp_servers;
+mod pull_requests;
 
 /// Default and ceiling for the blocking waits.
 const MAX_BATCH: usize = 32;
@@ -341,6 +342,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(commands::catalog());
     tools.extend(browser::catalog());
     tools.extend(mcp_servers::catalog());
+    tools.extend(pull_requests::catalog());
     tools
 }
 
@@ -983,6 +985,9 @@ impl Tools {
             // otherwise grow every call's frame.)
             tool if mcp_servers::NAMES.contains(&tool) => {
                 return self.mcp_servers_boxed(tool, args).await;
+            }
+            tool if pull_requests::NAMES.contains(&tool) => {
+                return self.pull_requests_boxed(tool, args).await;
             }
             other => return Err(format!("unknown tool: {other}")),
         };
