@@ -187,12 +187,12 @@ fun StatusLabel(row: SessionRow) {
     // run reads Done only until it's been seen.
     if (row.sendState == uniffi.commutator_core.SendState.FAILED) return label("Failed", MaterialTheme.colorScheme.error, dot = true)
     when (row.indicator) {
-        // (Waiting on background work is drawn as Working, as on desktop and iOS.)
         ChatIndicator.WORKING -> Row(verticalAlignment = Alignment.CenterVertically) {
             LoadingIndicator(Modifier.size(26.dp))
             row.workingSinceMs?.let { WorkingElapsed(it) }
         }
-        ChatIndicator.WAITING -> LoadingIndicator(Modifier.size(26.dp))
+        // Waiting on background work that will wake it: the desktop's muted dot.
+        ChatIndicator.WAITING -> label("Waiting", MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f), dot = true)
         ChatIndicator.AWAITING_INPUT -> label("Input", MaterialTheme.colorScheme.error, dot = false, icon = dev.freethinkel.commutator.android.design.ZIcons.Question)
         ChatIndicator.ERRORED -> label("Failed", MaterialTheme.colorScheme.error, dot = true)
         ChatIndicator.COMPLETED, ChatIndicator.IDLE -> if (row.wokeAtMs != null) label("Woke", MaterialTheme.colorScheme.onSurfaceVariant, dot = false, icon = dev.freethinkel.commutator.android.design.ZIcons.Alarm) else if (row.indicator == ChatIndicator.COMPLETED && row.unseen) label("Done", successColor(), dot = false) else Row(verticalAlignment = Alignment.CenterVertically) {

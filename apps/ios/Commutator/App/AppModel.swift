@@ -865,8 +865,8 @@ final class AppModel {
 
     static func status(_ i: ChatIndicator) -> SessionRowVM.Status {
         switch i {
-        // Waiting is drawn exactly as Working (`SessionRowVM.waiting` tells
-        // them apart).
+        // Waiting groups with Working; `SessionRowVM.waiting` sets its own
+        // corner ("Waiting", a muted dot).
         case .working, .waiting: .working
         case .awaitingInput: .awaiting
         case .errored: .errored

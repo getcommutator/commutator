@@ -32,8 +32,8 @@ struct SessionRowVM: Hashable {
     var unseen: Bool
     var pinned: Bool
     var sendFailed: Bool
-    /// Waiting on background work that will wake its agent (drawn as
-    /// Working: `status` reads `.working`).
+    /// Waiting on background work that will wake its agent (`status` reads
+    /// `.working` so it groups with them; the corner reads "Waiting").
     var waiting = false
     /// …on a process its agent said it waits on: Stop Waiting is offered.
     var canStopWaiting = false
@@ -148,6 +148,8 @@ final class SessionCell: UICollectionViewListCell {
     static func corner(_ vm: SessionRowVM, now: Date = Date()) -> (word: String, color: UIColor, glyph: StatusGlyph.Kind)? {
         if vm.sendFailed { return ("Failed", Palette.danger, .dot(Palette.danger)) }
         switch vm.status {
+        case .working where vm.waiting:
+            return ("Waiting", StatusTone.waiting, .dot(StatusTone.waiting))
         case .working:
             let word = vm.workingSince.map { "Working · " + WorkingTime.label(Int(now.timeIntervalSince($0))) } ?? "Working"
             return (word, StatusTone.working, .spinner)

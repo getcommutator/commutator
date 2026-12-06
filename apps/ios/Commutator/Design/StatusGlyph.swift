@@ -4,6 +4,8 @@ import UIKit
 enum StatusTone {
     static let working = Palette.themed(alpha: 0.55) { $0.app.accent }
     static let input = Palette.themed(alpha: 0.6) { $0.app.accent }
+    /// Waiting on background work that will wake it: the desktop's muted dot.
+    static let waiting = Palette.themed(alpha: 0.55) { $0.app.secondary }
     /// The awaiting-input "?": the theme's red.
     static let question = Palette.danger
     static let failed = Palette.themed(alpha: 0.65) { $0.app.danger }
