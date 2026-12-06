@@ -81,6 +81,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -90,7 +91,6 @@ import kotlinx.coroutines.launch
 import dev.freethinkel.commutator.android.core.AppModel
 import dev.freethinkel.commutator.android.design.HarnessMark
 import dev.freethinkel.commutator.android.design.LocalDarkTheme
-import dev.freethinkel.commutator.android.design.ProjectColors
 import dev.freethinkel.commutator.android.design.ZIcon
 import dev.freethinkel.commutator.android.design.ZIcons
 import uniffi.commutator_core.ChatIndicator
@@ -732,12 +732,8 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions) {
             // A little more air: above the title, below the meta line, and between them.
             supportingContent = { Box(Modifier.padding(top = 4.dp, bottom = 6.dp)) { Subline(row, actions.model.host?.id) } },
             trailingContent = {
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    StatusLabel(row)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.pullRequest?.let { PrBadge(it.number, it.state) }
-                        HarnessMark(row.harness, 16.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                HarnessTrailing(row, spacing = 10.dp, top = { StatusLabel(row) }) {
+                    row.pullRequest?.let { PrBadge(it.number, it.state) }
                 }
             },
         ) {
@@ -791,14 +787,17 @@ private fun CompactSessionItem(row: SessionRow, index: Int, count: Int, actions:
     }
 }
 
-/** The harness mark on a tile toned by the session's project. */
+/** A row's trailing column, as on desktop: [top] (status or time) over the
+ *  second line's [before] (the PR badge) and the harness mark closing it. */
 @Composable
-fun HarnessTile(row: SessionRow) {
-    val tone = ProjectColors.color(row.colorIndex(), LocalDarkTheme.current)
-    Box(
-        Modifier.size(48.dp).clip(RoundedCornerShape(16.dp)).background(tone.copy(alpha = if (LocalDarkTheme.current) 0.18f else 0.12f)),
-        contentAlignment = Alignment.Center,
-    ) { HarnessMark(row.harness, 24.dp, tint = MaterialTheme.colorScheme.onSurface) }
+fun HarnessTrailing(row: SessionRow, spacing: Dp = 6.dp, top: @Composable () -> Unit, before: @Composable () -> Unit = {}) {
+    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(spacing)) {
+        top()
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            before()
+            HarnessMark(row.harness, 16.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 /** Project monogram + name, then the branch — the desktop sidebar subline. */
@@ -894,9 +893,9 @@ private fun ReorderPinsSheet(model: AppModel, pinned: List<SessionRow>, onDismis
                     onClick = {},
                     shapes = segmentedShapes(i, pinned.size),
                     colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    leadingContent = { HarnessTile(row) },
                     trailingContent = {
-                        Row {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            HarnessMark(row.harness, 16.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(end = 4.dp))
                             IconButton(onClick = { model.movePin(row.id, pinned.getOrNull(i - 2)?.id, pinned[i - 1].id) }, enabled = i > 0) {
                                 ZIcon(ZIcons.ChevronUp, "Move up", Modifier.size(20.dp))
                             }

@@ -113,11 +113,12 @@ private fun ArchivedRow(model: AppModel, row: SessionRow, index: Int, count: Int
                 },
                 shapes = segmentedShapes(index, count),
                 colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                leadingContent = { HarnessTile(row) },
                 supportingContent = {
                     Text(row.project?.name ?: row.deviceName ?: "No project", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
-                trailingContent = { Text(row.timeLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.outline) },
+                trailingContent = {
+                    HarnessTrailing(row, top = { Text(row.timeLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.outline) })
+                },
             ) { Text(row.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             ActionMenu(
                 menu,
