@@ -49,7 +49,6 @@
 
 <h2>What passes through but isn't stored</h2>
 <p>When a phone or desktop app opens a chat on one of your computers, the traffic between them goes through the server's relay: chat messages, the agent's replies, diffs and files you open. It's encrypted in transit (TLS), but not end to end, so the server could read it while relaying. It isn't stored or logged. Live previews of pages your agents run go directly between your devices where the network allows (WebRTC), using a public STUN server to find the way.</p>
-<p>You can run your own relay server instead, and then none of this reaches ours.</p>
 
 <h2>On your devices</h2>
 <p>The iPhone and iPad app asks for the camera or the photo library only when you attach a picture to a message, and the picture goes to the agent on your computer. Settings, drafts and a cache of your chats stay on the device. The desktop app checks GitHub for new versions.</p>
