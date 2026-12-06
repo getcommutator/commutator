@@ -7011,28 +7011,10 @@ impl Transcript {
         self.open_context_menu(items, position, window, cx);
     }
 
-    /// A message's menu: the selection and the whole message, as Markdown.
-    fn open_message_menu(
-        &mut self,
-        entry_id: &SharedString,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let mut items = Vec::new();
+    /// A message's menu: Copy the selection as Markdown (none without one).
+    fn open_message_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = crate::markdown::selection::selected_markdown() {
-            items.push(("Copy", crate::icons::COPY, MenuAction::Copy(text)));
-        }
-        if let Some(text) = self
-            .rows
-            .iter()
-            .rev()
-            .find(|row| &row.entry_id == entry_id && row.copy_text.is_some())
-            .and_then(|row| row.copy_text.clone())
-        {
-            items.push(("Copy message", crate::icons::LUCIDE_FILE_TEXT, MenuAction::Copy(text.into())));
-        }
-        if !items.is_empty() {
+            let items = vec![("Copy", crate::icons::COPY, MenuAction::Copy(text))];
             self.open_context_menu(items, position, window, cx);
         }
     }
@@ -8701,20 +8683,19 @@ impl Transcript {
         });
         let entry_id = row.entry_id.clone();
         let row_id = row.id.clone();
-        let menu_entry = matches!(
+        let message = matches!(
             row.kind,
             RowKind::User { .. } | RowKind::Markdown { .. } | RowKind::LiveMarkdown { .. }
-        )
-        .then(|| row.entry_id.clone());
+        );
         let outer = div()
             .id(row.id.clone())
             // Links and images open their own menus and stop the event first.
-            .when_some(menu_entry, |el, entry| {
+            .when(message, |el| {
                 el.on_mouse_down(
                     gpui::MouseButton::Right,
-                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        this.open_message_menu(&entry, event.position, window, cx);
+                        this.open_message_menu(event.position, window, cx);
                     }),
                 )
             })
