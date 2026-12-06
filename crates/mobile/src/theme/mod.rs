@@ -233,8 +233,8 @@ fn derive(v: &ThemeVariant) -> PhonePalette {
             use ColorRole::*;
             match role {
                 Text | CodeText => app.text,
-                // The desktop's inline code (`crates/ui` theme): accent text on an accent wash.
-                InlineCodeText => argb(accent),
+                // Inline code reads in the body's color on an accent wash (as on desktop).
+                InlineCodeText => app.text,
                 InlineCodeBackground => argb(accent.with_alpha(pick(0.10, 0.12))),
                 TextSecondary => app.secondary,
                 TextTertiary => app.tertiary,

@@ -1189,9 +1189,16 @@ pub struct FlatText {
     pub math: Vec<super::math::MathSlot>,
 }
 
+/// A link's text: the theme's accent (monochrome in Commutator's own themes,
+/// where the underline tells it apart).
+pub(crate) fn link_color(theme: &Theme) -> Hsla {
+    theme.accent
+}
+
 /// Inline-code tint: a text-safe use of the selected accent identity.
+/// Inline code reads in the body's color; its wash sets it apart.
 pub fn inline_code_text(theme: &Theme) -> Hsla {
-    theme.code_text
+    theme.text
 }
 pub fn inline_code_wash(theme: &Theme) -> Hsla {
     theme.code_wash
@@ -1322,14 +1329,13 @@ fn flatten_runs_weighted(
                 FontStyle::Normal
             };
         }
-        // Links stay monochrome — foreground with an underline (commutator's md
-        // theme underlines in the text color; indigo is reserved for primary
-        // actions).
+        // Links paint in the accent, underlined; inline code and everything
+        // else in the foreground (code keeps its wash).
         let is_link = run.style.link.is_some();
-        // Inline code uses the spectrum's code tone; everything else
-        // stays the monochrome foreground.
         let color = if code {
             inline_code_text(theme)
+        } else if is_link {
+            link_color(theme)
         } else {
             theme.text
         };
@@ -1365,7 +1371,7 @@ fn flatten_runs_weighted(
             // A formula in a link label paints over its slot; an underline
             // there would strike through it.
             underline: (is_link && slot.is_none()).then_some(UnderlineStyle {
-                color: Some(theme.text_muted),
+                color: Some(link_color(theme).opacity(0.5)),
                 thickness: px(1.0),
                 wavy: false,
             }),
@@ -4261,8 +4267,8 @@ mod tests {
         assert_eq!(flat.links, vec![(3..7, "https://x.dev".to_string())]);
         let total: usize = flat.runs.iter().map(|r| r.len).sum();
         assert_eq!(total, flat.text.len());
-        // Links stay monochrome (foreground + underline), never accent-tinted.
-        assert_eq!(flat.runs[1].color, theme.text);
+        // Links paint in the accent, underlined.
+        assert_eq!(flat.runs[1].color, link_color(&theme));
         assert!(flat.runs[1].underline.is_some());
         assert_eq!(flat.runs[2].font.weight, FontWeight::SEMIBOLD);
     }

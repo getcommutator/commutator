@@ -90,7 +90,8 @@ fn role_color(role: ColorRole, app: &AppColors, p: &Pick) -> u32 {
         Danger => app.danger,
         Success => app.success,
         Warning => app.warning,
-        InlineCodeText => p.o(0x3F3F46, 0xDCDCE0),
+        // Inline code reads in the body's color; its wash sets it apart.
+        InlineCodeText => app.text,
         InlineCodeBackground => p.o(0xE9E9ED, 0x1A1A1E),
         CodeText => p.o(0x303035, 0xE8E8EA),
         CodeBackground => app.code_background,

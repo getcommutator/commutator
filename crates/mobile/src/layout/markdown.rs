@@ -437,7 +437,7 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
         };
         paints.push(SpanPaint {
             color,
-            // The accent is monochrome, so a link is told apart by its underline.
+            // Links paint in the accent, underlined (Commutator's accent is monochrome).
             decoration: if s.strikethrough {
                 Decoration::Strikethrough
             } else if link.is_some() && !chip {
