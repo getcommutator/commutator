@@ -976,12 +976,20 @@ pub(crate) fn fixture(chat_id: &str, host: &str, last_activity: i64) -> Vec<Sess
             "The composer jumps when the keyboard animates in.",
             "Tracking `keyboardLayoutGuide` instead of the notification frame fixes it — the composer now rides the guide with the system curve.",
         ),
-        "chat-blog" => short(
-            host,
-            now,
-            "Draft the launch post outline.",
-            "## Outline\n\n1. Why a phone viewport\n2. The CRDT under the hood\n3. What's next",
-        ),
+        // `COMMUTATOR_DEMO_MARKDOWN=<file>`: the reply is that file, for
+        // comparing the markdown rendering with GitHub's.
+        "chat-blog" => match std::env::var("COMMUTATOR_DEMO_MARKDOWN")
+            .ok()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+        {
+            Some(sample) => short(host, now, "Render the markdown sample.", &sample),
+            None => short(
+                host,
+                now,
+                "Draft the launch post outline.",
+                "## Outline\n\n1. Why a phone viewport\n2. The CRDT under the hood\n3. What's next",
+            ),
+        },
         "chat-side" => side(host, now),
         "chat-side-easing" => easing(host, now),
         "chat-oklch" => short(

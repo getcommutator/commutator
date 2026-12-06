@@ -10,6 +10,10 @@
 
 fn main() {
     let dir = std::env::args().nth(1).expect("usage: site-shot <demo data dir>");
+    // Embed the engine: the background one re-runs this binary, which has no
+    // engine mode, so each "engine" opened another window that started another.
+    // SAFETY: set before any thread starts.
+    unsafe { std::env::set_var("COMMUTATOR_EMBED_ENGINE", "1") };
     commutator_ui::run_app(commutator_ui::UiConfig {
         data_dir: dir.into(),
         ipc_port: 27799,
