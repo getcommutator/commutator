@@ -8995,8 +8995,7 @@ impl Shell {
                             format!("chat-title-{content_id}").into(),
                             true,
                             div()
-                                // Semibold, not Medium: font-kit reads SF's Medium as 530, so
-                                // a 500 request on System UI resolves to Regular.
+                                // Semibold: a clear step above the other rows' Regular.
                                 .when(selected, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
                                 .text_size(crate::typography::ui_rems(14.0))
                                 .line_height(px(18.0))
