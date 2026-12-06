@@ -48,7 +48,7 @@ struct SessionRowVM: Hashable {
     /// The device it runs on (the device switcher filters and groups by it).
     var deviceId = ""
     /// That device's name when it isn't the machine this phone drives (a
-    /// project's chat there reads "project @ device").
+    /// project's chat there reads "project · device").
     var elsewhere: String? = nil
     /// The live turn's start while Working (not Waiting): the corner reads
     /// "Working · 12s".
@@ -197,7 +197,7 @@ final class SessionCell: UICollectionViewListCell {
             metaText.append(NSAttributedString(attachment: tile))
             metaText.append(NSAttributedString(string: "  " + vm.projectName, attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
             if let elsewhere = vm.elsewhere {
-                metaText.append(NSAttributedString(string: " @ " + elsewhere, attributes: [.font: metaFont, .foregroundColor: Palette.subline]))
+                metaText.append(NSAttributedString(string: " · " + elsewhere, attributes: [.font: metaFont, .foregroundColor: Palette.subline]))
             }
         }
         if let b = vm.branch, !b.isEmpty, let icon = BranchIcon.image?.withTintColor(Palette.subline, renderingMode: .alwaysOriginal) {

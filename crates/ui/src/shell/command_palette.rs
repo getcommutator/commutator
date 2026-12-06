@@ -1085,7 +1085,7 @@ impl Shell {
                 };
                 let device = state.device_name(&chat.device_id);
                 let folder = match (project, device) {
-                    (Some(project), Some(device)) => format!("{project} @ {device}"),
+                    (Some(project), Some(device)) => format!("{project} · {device}"),
                     (Some(project), None) => project.to_string(),
                     (None, device) => device.unwrap_or_default().to_string(),
                 };

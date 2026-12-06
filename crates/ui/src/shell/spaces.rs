@@ -7253,7 +7253,7 @@ impl Shell {
         chat: commutator_proto::Chat,
         state: &AppState,
     ) -> ActiveChatRow {
-        // Line 1 is "project @ device" (t3code's project row); project-less
+        // Line 1 is "project · device" (t3code's project row); project-less
         // sessions name only their device — no project, no folder.
         let space = state.space_for_chat(&chat);
         let project = match (space, chat.space_id.as_deref()) {
@@ -7268,7 +7268,7 @@ impl Shell {
         // Unknown device → no fragment, same as the archived list.
         let named = state.device_name(&chat.device_id).is_some();
         let folder = match (project, named) {
-            (Some(project), true) => format!("{project} @ {device}"),
+            (Some(project), true) => format!("{project} · {device}"),
             (Some(project), false) => project,
             (None, true) => device.clone(),
             (None, false) => String::new(),

@@ -8927,7 +8927,7 @@ impl Shell {
                 },
             )
             .children(hover_card)
-            // Line 1: "project @ device" behind the project's icon, status
+            // Line 1: "project · device" behind the project's icon, status
             // word / time-ago right.
             .when(!compact && show_label, |el| {
                 el.child(

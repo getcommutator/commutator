@@ -822,7 +822,7 @@ private fun Subline(row: SessionRow, drivenHost: String?) {
         // (a project-less one already names its device).
         if (project != null && drivenHost != null && row.deviceId != drivenHost) {
             row.deviceName?.let {
-                Text(" @ $it", style = MaterialTheme.typography.bodyMedium, color = muted.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(" · $it", style = MaterialTheme.typography.bodyMedium, color = muted.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         row.branch?.takeIf { it.isNotEmpty() }?.let { branch ->
