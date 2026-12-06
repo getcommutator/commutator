@@ -941,6 +941,7 @@ impl Tools {
                 SHOW_VISUAL | SHOW_IMAGE => in_chat,
                 name if browser::NAMES.contains(&name) => in_chat && cfg!(target_os = "macos"),
                 WAIT_ON_BACKGROUND => waits,
+                name if pull_requests::IN_CHAT.contains(&name) => in_chat,
                 _ => true,
             })
             .collect()

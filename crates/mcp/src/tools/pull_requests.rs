@@ -18,7 +18,16 @@ use super::{ToolDef, Tools};
 
 pub(super) const PULL_REQUEST_READ: &str = "pull_request_read";
 pub(super) const PULL_REQUEST_RESPOND: &str = "pull_request_respond";
-pub(super) const NAMES: [&str; 2] = [PULL_REQUEST_READ, PULL_REQUEST_RESPOND];
+pub(super) const PULL_REQUEST_WATCH: &str = "pull_request_watch";
+pub(super) const PULL_REQUEST_UNWATCH: &str = "pull_request_unwatch";
+pub(super) const NAMES: [&str; 4] = [
+    PULL_REQUEST_READ,
+    PULL_REQUEST_RESPOND,
+    PULL_REQUEST_WATCH,
+    PULL_REQUEST_UNWATCH,
+];
+/// Offered only to a chat's agent: a watch wakes that chat.
+pub(super) const IN_CHAT: [&str; 2] = [PULL_REQUEST_WATCH, PULL_REQUEST_UNWATCH];
 
 /// A comment's body, at most, in a read: the rest is on the PR's page.
 const BODY_CHARS: usize = 2000;
@@ -68,7 +77,29 @@ pub(super) fn catalog() -> Vec<ToolDef> {
                 }
             }),
         },
+        ToolDef {
+            name: PULL_REQUEST_WATCH,
+            description: concat!(
+                "Watch a pull request for this chat: Commutator reads it every 2 minutes and wakes this chat with a message when a check fails, ",
+                "every check passes, someone else comments or reviews, it gets merge conflicts, and once when it's merged or closed (that ends the watch). ",
+                "What's there now never wakes you: handle the open threads first (pull_request_read). ",
+                "After this call, end your turn. The watch stays on: don't call this again on a wake. A wake is not a decision to merge."
+            ),
+            input_schema: json!({ "type": "object", "properties": { "pr": pr_schema() } }),
+        },
+        ToolDef {
+            name: PULL_REQUEST_UNWATCH,
+            description: "Stop watching a pull request for this chat. Returns the PRs it still watches.",
+            input_schema: json!({ "type": "object", "properties": { "pr": pr_schema() } }),
+        },
     ]
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WatchArgs {
+    #[serde(default)]
+    pr: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -109,6 +140,11 @@ impl Tools {
             let result = match tool {
                 PULL_REQUEST_READ => {
                     self.pull_request_read(serde_json::from_value(args).map_err(invalid)?)
+                        .await
+                }
+                PULL_REQUEST_WATCH | PULL_REQUEST_UNWATCH => {
+                    let args: WatchArgs = serde_json::from_value(args).map_err(invalid)?;
+                    self.pull_request_watch(args, tool == PULL_REQUEST_WATCH)
                         .await
                 }
                 _ => {
@@ -173,6 +209,23 @@ impl Tools {
             out["resolved"] = now.get("resolved").cloned().unwrap_or(json!(resolved));
         }
         Ok(out)
+    }
+
+    async fn pull_request_watch(&self, args: WatchArgs, watch: bool) -> anyhow::Result<Value> {
+        let chat_id = self
+            .commutator
+            .origin()
+            .chat_id
+            .clone()
+            .context("only a chat's agent can watch a PR: the watch wakes that chat")?;
+        let url = self.pull_request_url(args.pr.as_deref()).await?;
+        let reply = self
+            .pr_rpc(
+                methods::SET_CHANGE_REQUEST_WATCH,
+                json!({ "chatId": chat_id, "url": url, "watch": watch }),
+            )
+            .await?;
+        Ok(json!({ "watching": reply["watching"] }))
     }
 
     async fn pr_rpc(&self, method: &str, params: Value) -> anyhow::Result<Value> {

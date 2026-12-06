@@ -911,6 +911,8 @@ pub struct EngineRpc {
     project_actions: ProjectActionsStore,
     /// Absent in bare test assemblies.
     automations: Option<crate::automations::AutomationsStore>,
+    /// Absent in bare test assemblies.
+    pr_watches: Option<crate::pr_watch::PrWatches>,
     previews: Option<commutator_preview::PreviewService>,
     change_requests: CheckoutChangeRequests,
     github: GitHubCli,
@@ -976,6 +978,7 @@ impl EngineRpc {
             commands: Default::default(),
             project_actions,
             automations: None,
+            pr_watches: None,
             previews: None,
             change_requests,
             github,
@@ -996,6 +999,11 @@ impl EngineRpc {
 
     pub fn with_automations(mut self, automations: crate::automations::AutomationsStore) -> Self {
         self.automations = Some(automations);
+        self
+    }
+
+    pub fn with_pr_watches(mut self, pr_watches: crate::pr_watch::PrWatches) -> Self {
+        self.pr_watches = Some(pr_watches);
         self
     }
 
@@ -4436,6 +4444,47 @@ impl RpcService for EngineRpc {
                         Err(change_request_rpc_error(error))
                     }
                 }
+            }
+            methods::SET_CHANGE_REQUEST_WATCH => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    chat_id: String,
+                    url: String,
+                    watch: bool,
+                }
+                let p: P = parse_params(params)?;
+                let watches = self
+                    .pr_watches
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("PR watches aren't available here".into()))?;
+                // Only a chat this engine hosts: it's the one that wakes it.
+                let hosted = self
+                    .workspace
+                    .chat(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .is_some_and(|chat| chat.device_id == self.doc_host.device_id());
+                if !hosted {
+                    return Err(RpcError::BadParams(
+                        "chatId is not a chat on this device".into(),
+                    ));
+                }
+                if p.watch {
+                    let detail = self
+                        .github
+                        .detail_request(&p.url, false, true, None, None)
+                        .await
+                        .map_err(change_request_rpc_error)?;
+                    let detail: commutator_proto::ChangeRequestDetail =
+                        serde_json::from_value(detail)
+                            .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    watches
+                        .watch(&p.chat_id, &p.url, &detail)
+                        .map_err(RpcError::Failed)?;
+                } else {
+                    watches.unwatch(&p.chat_id, &p.url);
+                }
+                RpcReply::value(&serde_json::json!({ "watching": watches.watching(&p.chat_id) }))
             }
             methods::POST_CHANGE_REQUEST_COMMENT => {
                 #[derive(Deserialize)]

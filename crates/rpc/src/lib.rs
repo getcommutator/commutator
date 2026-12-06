@@ -360,6 +360,9 @@ pub mod methods {
     /// "close" | "reopen", method?: "squash" | "merge" | "rebase", auto?}` →
     /// `{}`. A refusal is `Failed` with GitHub's reason.
     pub const ACT_ON_CHANGE_REQUEST: &str = "ActOnChangeRequest";
+    /// `{chatId, url, watch}` → `{watching: [url]}`: wake that chat on this
+    /// engine when the PR needs it (`watch: true`), or stop.
+    pub const SET_CHANGE_REQUEST_WATCH: &str = "SetChangeRequestWatch";
     pub const GET_CHECKOUT_DIFF: &str = "GetCheckoutDiff";
     /// Permanently restore one chat-owned checkout to its current HEAD and
     /// remove only its untracked, non-ignored paths.

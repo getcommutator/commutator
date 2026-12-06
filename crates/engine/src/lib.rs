@@ -64,6 +64,7 @@ mod model_catalogs;
 pub mod profile;
 pub mod project_actions;
 pub mod automations;
+pub mod pr_watch;
 pub mod registry;
 pub mod remote_terminals;
 pub mod repos;
@@ -174,6 +175,8 @@ pub struct EngineCore {
     pub project_actions: ProjectActionsStore,
     /// Scheduled prompts this engine runs (Settings → Automations).
     pub automations: automations::AutomationsStore,
+    /// Pull requests chats asked to be woken about (`pull_request_watch`).
+    pub pr_watches: pr_watch::PrWatches,
     pub previews: commutator_preview::PreviewService,
     pub change_requests: CheckoutChangeRequests,
     pub diff_sync: CheckoutDiffSync,
@@ -311,6 +314,7 @@ impl EngineCore {
         commands.follow_chats(workspace.watch_chats());
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
         let automations = automations::AutomationsStore::open(profile.store_root())?;
+        let pr_watches = pr_watch::PrWatches::open(profile.store_root())?;
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
         let previews = commutator_preview::PreviewService::new(
             profile.store_root().join("previews.json"),
@@ -388,6 +392,7 @@ impl EngineCore {
             remote_terminals: Default::default(),
             project_actions,
             automations,
+            pr_watches,
             previews,
             change_requests,
             diff_sync,
@@ -550,7 +555,8 @@ impl EngineCore {
         .with_viewport_focus(self.viewport_focus.clone())
         .with_checkpoints(self.checkpoints.clone())
         .with_mcp_servers(self.mcp_servers.clone())
-        .with_automations(self.automations.clone());
+        .with_automations(self.automations.clone())
+        .with_pr_watches(self.pr_watches.clone());
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
         }
@@ -577,6 +583,7 @@ impl EngineCore {
     /// snapshot.
     pub async fn shutdown(&self) {
         self.automations.shutdown();
+        self.pr_watches.shutdown();
         self.mcp_servers.shutdown();
         self.previews.shutdown().await;
         self.harness_updates.shutdown().await;
@@ -954,6 +961,8 @@ impl Engine {
             core.workspace.clone(),
             core.device_id.clone(),
         );
+        core.pr_watches
+            .spawn(core.rpc_service(), core.workspace.clone());
         Ok(EngineRuntime {
             core,
             host_relay: std::sync::Mutex::new(host_relay),
