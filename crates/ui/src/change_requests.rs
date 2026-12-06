@@ -256,8 +256,11 @@ fn render_badge_model(
     let color = model.tone.color(theme);
     let tooltip_model = model.clone();
     let composer = surface == ChangeRequestBadgeSurface::Composer;
-    // Session rows match their status word's 11 px; other surfaces keep 10.
-    let size = if composer || surface == ChangeRequestBadgeSurface::SessionRow {
+    // Session rows match their status word's 12 px; the composer 11, others 10.
+    let session_row = surface == ChangeRequestBadgeSurface::SessionRow;
+    let size = if session_row {
+        12.0
+    } else if composer {
         11.0
     } else {
         10.0
@@ -270,7 +273,13 @@ fn render_badge_model(
             move || format!("pull-request-badge-{id}")
         })
         .id(id)
-        .h(px(if composer { 20.0 } else { 16.0 }))
+        .h(px(if composer {
+            20.0
+        } else if session_row {
+            17.0
+        } else {
+            16.0
+        }))
         .flex_none()
         .flex()
         .flex_row()

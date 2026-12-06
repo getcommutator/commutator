@@ -1039,22 +1039,22 @@ fn sidebar_key_order_changed(old: &[(String, f32)], new: &[(String, f32)]) -> bo
 pub(super) fn chat_row_height(shows_branch: bool, shows_pull_request: bool) -> f32 {
     let mut metadata_height: f32 = 0.0;
     if shows_branch {
-        metadata_height = metadata_height.max(14.0);
+        metadata_height = metadata_height.max(15.0);
     }
     if shows_pull_request {
-        metadata_height = metadata_height.max(16.0);
+        metadata_height = metadata_height.max(17.0);
     }
     if metadata_height == 0.0 {
-        45.0
+        47.0
     } else {
-        47.0 + metadata_height
+        49.0 + metadata_height
     }
 }
 fn sidebar_row_height(compact: bool, show_label: bool, branch: bool, pr: bool) -> f32 {
     if compact {
-        29.0
+        30.0
     } else {
-        chat_row_height(branch, pr) - if show_label { 0.0 } else { 16.0 }
+        chat_row_height(branch, pr) - if show_label { 0.0 } else { 17.0 }
     }
 }
 
@@ -8551,7 +8551,7 @@ impl Shell {
                                 .child(glyph)
                                 .child(
                                     div()
-                                        .text_size(crate::typography::ui_rems(11.0))
+                                        .text_size(crate::typography::ui_rems(12.0))
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(status_color)
                                         .child(SharedString::from(label)),
@@ -8564,7 +8564,7 @@ impl Shell {
                     .flex_row()
                     .items_center()
                     .gap(px(6.0))
-                    .text_size(crate::typography::ui_rems(11.0))
+                    .text_size(crate::typography::ui_rems(12.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .children(subagent_pill("idle"))
                     .child(time_ago.clone())
@@ -8889,8 +8889,8 @@ impl Shell {
                             format!("chat-device-{content_id}").into(),
                             true,
                             div()
-                                .text_size(crate::typography::ui_rems(11.0))
-                                .line_height(px(14.0))
+                                .text_size(crate::typography::ui_rems(12.0))
+                                .line_height(px(15.0))
                                 .text_color(subline)
                                 .child(popover::search_highlight(space_name, search_query, theme)),
                         ))
@@ -8942,9 +8942,11 @@ impl Shell {
                             format!("chat-title-{content_id}").into(),
                             true,
                             div()
-                                .when(selected, |el| el.font_weight(gpui::FontWeight::MEDIUM))
-                                .text_size(crate::typography::ui_rems(13.0))
-                                .line_height(px(17.0))
+                                // Semibold, not Medium: font-kit reads SF's Medium as 530, so
+                                // a 500 request on System UI resolves to Regular.
+                                .when(selected, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
+                                .text_size(crate::typography::ui_rems(14.0))
+                                .line_height(px(18.0))
                                 .child(popover::search_highlight(title, search_query, theme)),
                         )
                         .into_any_element(),
@@ -9076,7 +9078,7 @@ impl Shell {
                                     div()
                                         .whitespace_nowrap()
                                         .text_right()
-                                        .text_size(crate::typography::ui_rems(11.0))
+                                        .text_size(crate::typography::ui_rems(12.0))
                                         .text_color(subline)
                                         .child(compact_jump_label.unwrap_or(time_ago))
                                         .into_any_element()
@@ -9110,7 +9112,7 @@ impl Shell {
                         .when_some(branch, |el, branch| {
                             el.child(
                                 icon(icons::GIT_BRANCH)
-                                    .size(px(11.0))
+                                    .size(px(12.0))
                                     .flex_none()
                                     .text_color(subline),
                             )
@@ -9118,8 +9120,8 @@ impl Shell {
                                 format!("chat-branch-{content_id}").into(),
                                 false,
                                 div()
-                                    .text_size(crate::typography::ui_rems(11.0))
-                                    .line_height(px(14.0))
+                                    .text_size(crate::typography::ui_rems(12.0))
+                                    .line_height(px(15.0))
                                     .text_color(subline)
                                     .child(popover::search_highlight(branch, search_query, theme)),
                             ))
@@ -14971,10 +14973,10 @@ mod tests {
 
     #[test]
     fn sidebar_chat_height_tracks_visible_metadata() {
-        assert_eq!(chat_row_height(false, false), 45.0);
-        assert_eq!(chat_row_height(true, false), 61.0);
-        assert_eq!(chat_row_height(false, true), 63.0);
-        assert_eq!(chat_row_height(true, true), 63.0);
+        assert_eq!(chat_row_height(false, false), 47.0);
+        assert_eq!(chat_row_height(true, false), 64.0);
+        assert_eq!(chat_row_height(false, true), 66.0);
+        assert_eq!(chat_row_height(true, true), 66.0);
     }
 
     #[test]
