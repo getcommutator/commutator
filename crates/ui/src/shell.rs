@@ -1713,8 +1713,51 @@ fn shell_clock_wake(state: &AppState, now: DateTime<Utc>) -> DateTime<Utc> {
     if working {
         return now + chrono::TimeDelta::seconds(1);
     }
-    DateTime::from_timestamp((now.timestamp().div_euclid(60) + 1) * 60, 0)
-        .unwrap_or(now + chrono::TimeDelta::minutes(1))
+    let minute = DateTime::from_timestamp((now.timestamp().div_euclid(60) + 1) * 60, 0)
+        .unwrap_or(now + chrono::TimeDelta::minutes(1));
+    // Session rows' "Working · 12s" ticks per second for its first minute,
+    // then at each of its own minute (or hour) boundaries.
+    state
+        .chats
+        .iter()
+        .filter(|chat| state.indicator_for(&chat.id, now) == Indicator::Working)
+        .filter_map(|chat| working_started(state, &chat.id, now))
+        .map(|started| working_label_wake(started, now))
+        .fold(minute, DateTime::min)
+}
+
+/// When `chat_id`'s current turn started: the freshest of the session's turn
+/// start and an in-flight send. During the send→ack window the session still
+/// carries the PREVIOUS turn's start, which would open the timer at the old
+/// turn's elapsed instead of zero.
+fn working_started(state: &AppState, chat_id: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    state
+        .session_for(chat_id)
+        .and_then(|s| s.started_at)
+        .into_iter()
+        .chain(state.pending_send_started(chat_id, now))
+        .max()
+}
+
+/// A session row's Working time: seconds for the first minute, then whole
+/// minutes, then whole hours.
+fn working_elapsed_label(secs: i64) -> String {
+    match secs.max(0) {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m", s / 60),
+        s => format!("{}h", s / 3600),
+    }
+}
+
+/// When [`working_elapsed_label`] next changes for a turn that began at `started`.
+fn working_label_wake(started: DateTime<Utc>, now: DateTime<Utc>) -> DateTime<Utc> {
+    let secs = now.signed_duration_since(started).num_seconds().max(0);
+    let step = match secs {
+        s if s < 60 => 1,
+        s if s < 3600 => 60,
+        _ => 3600,
+    };
+    started + chrono::TimeDelta::seconds((secs / step + 1) * step)
 }
 
 /// A one-shot redraw timer, re-armed on every render for the view's next
@@ -8395,6 +8438,13 @@ impl Shell {
         // the time stamp's spot (compact) or leads the status (regular), and
         // keeps showing after the parent's own turn has settled.
         let running_subagents = self.state.read(cx).running_subagents_for(&id, Utc::now());
+        let working_elapsed = working
+            .then(|| {
+                let now = Utc::now();
+                working_started(self.state.read(cx), &id, now)
+                    .map(|started| working_elapsed_label(now.signed_duration_since(started).num_seconds()))
+            })
+            .flatten();
         let subagent_pill = |suffix: &str| {
             (running_subagents > 0).then(|| {
                 crate::running_pill::running_pill(
@@ -8554,7 +8604,10 @@ impl Shell {
                                         .text_size(crate::typography::ui_rems(12.0))
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(status_color)
-                                        .child(SharedString::from(label)),
+                                        .child(match &working_elapsed {
+                                            Some(elapsed) => SharedString::from(format!("{label} · {elapsed}")),
+                                            None => SharedString::from(label),
+                                        }),
                                 ),
                         )
                         .into_any_element()
@@ -11855,16 +11908,7 @@ impl Shell {
             return strip.into_any_element();
         };
         let indicator = state.indicator_for(&chat_id, now);
-        // Timer base: the freshest of the session row's turn start and the
-        // in-flight send. During the send→ack window the row (if any) still
-        // carries the PREVIOUS turn's start, and using it opened the timer at
-        // the old turn's elapsed instead of 0:00.
-        let started = state
-            .session_for(&chat_id)
-            .and_then(|s| s.started_at)
-            .into_iter()
-            .chain(state.pending_send_started(&chat_id, now))
-            .max();
+        let started = working_started(state, &chat_id, now);
         let elapsed_secs = started
             .map(|t| now.signed_duration_since(t).num_seconds().max(0))
             .unwrap_or(0);
@@ -14977,6 +15021,21 @@ mod tests {
         assert_eq!(chat_row_height(true, false), 64.0);
         assert_eq!(chat_row_height(false, true), 66.0);
         assert_eq!(chat_row_height(true, true), 66.0);
+    }
+
+    #[test]
+    fn working_time_reads_seconds_then_minutes_then_hours() {
+        assert_eq!(working_elapsed_label(-3), "0s");
+        assert_eq!(working_elapsed_label(59), "59s");
+        assert_eq!(working_elapsed_label(60), "1m");
+        assert_eq!(working_elapsed_label(3599), "59m");
+        assert_eq!(working_elapsed_label(7200), "2h");
+        let started = DateTime::from_timestamp(1_000, 0).unwrap();
+        let at = |secs| started + chrono::TimeDelta::seconds(secs);
+        assert_eq!(working_label_wake(started, at(12)), at(13));
+        assert_eq!(working_label_wake(started, at(59)), at(60));
+        assert_eq!(working_label_wake(started, at(61)), at(120));
+        assert_eq!(working_label_wake(started, at(3700)), at(7200));
     }
 
     #[test]
