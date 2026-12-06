@@ -36,6 +36,12 @@ import dev.freethinkel.commutator.android.design.ProjectColors
 import uniffi.commutator_core.ChatIndicator
 import uniffi.commutator_core.SessionRow
 import uniffi.commutator_core.projectColorIndex
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 
 /**
  * Grouped-list corners (Android 16 settings style): the group's outer
@@ -122,6 +128,45 @@ fun successColor(): Color = if (LocalDarkTheme.current) Color(0xFF34D399) else C
 @Composable
 fun warningColor(): Color = if (LocalDarkTheme.current) Color(0xFFFACC15) else Color(0xFFA16207)
 
+/** A working row's turn time, as on desktop: seconds for the first minute,
+ *  then whole minutes, then hours. Wakes only when the text changes. */
+@Composable
+private fun WorkingElapsed(sinceMs: Long) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(sinceMs) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(WorkingTime.nextChangeMs(sinceMs, now) - now)
+        }
+    }
+    Text(
+        WorkingTime.label((now - sinceMs) / 1000),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+object WorkingTime {
+    fun label(secs: Long): String = secs.coerceAtLeast(0).let {
+        when {
+            it < 60 -> "${it}s"
+            it < 3600 -> "${it / 60}m"
+            else -> "${it / 3600}h"
+        }
+    }
+
+    /** When [label] next changes for a turn that began at [sinceMs]. */
+    fun nextChangeMs(sinceMs: Long, nowMs: Long): Long {
+        val secs = ((nowMs - sinceMs) / 1000).coerceAtLeast(0)
+        val step = when {
+            secs < 60 -> 1L
+            secs < 3600 -> 60L
+            else -> 3600L
+        }
+        return sinceMs + (secs / step + 1) * step * 1000
+    }
+}
+
 /** Live status at the trailing edge of a session row (desktop wording). */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -143,7 +188,11 @@ fun StatusLabel(row: SessionRow) {
     if (row.sendState == uniffi.commutator_core.SendState.FAILED) return label("Failed", MaterialTheme.colorScheme.error, dot = true)
     when (row.indicator) {
         // (Waiting on background work is drawn as Working, as on desktop and iOS.)
-        ChatIndicator.WORKING, ChatIndicator.WAITING -> LoadingIndicator(Modifier.size(26.dp))
+        ChatIndicator.WORKING -> Row(verticalAlignment = Alignment.CenterVertically) {
+            LoadingIndicator(Modifier.size(26.dp))
+            row.workingSinceMs?.let { WorkingElapsed(it) }
+        }
+        ChatIndicator.WAITING -> LoadingIndicator(Modifier.size(26.dp))
         ChatIndicator.AWAITING_INPUT -> label("Input", MaterialTheme.colorScheme.error, dot = false, icon = dev.freethinkel.commutator.android.design.ZIcons.Question)
         ChatIndicator.ERRORED -> label("Failed", MaterialTheme.colorScheme.error, dot = true)
         ChatIndicator.COMPLETED, ChatIndicator.IDLE -> if (row.wokeAtMs != null) label("Woke", MaterialTheme.colorScheme.onSurfaceVariant, dot = false, icon = dev.freethinkel.commutator.android.design.ZIcons.Alarm) else if (row.indicator == ChatIndicator.COMPLETED && row.unseen) label("Done", successColor(), dot = false) else Row(verticalAlignment = Alignment.CenterVertically) {

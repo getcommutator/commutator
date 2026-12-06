@@ -50,6 +50,25 @@ struct SessionRowVM: Hashable {
     /// That device's name when it isn't the machine this phone drives (a
     /// project's chat there reads "project @ device").
     var elsewhere: String? = nil
+    /// The live turn's start while Working (not Waiting): the corner reads
+    /// "Working · 12s".
+    var workingSince: Date? = nil
+}
+
+/// A working row's turn time, as on desktop: seconds for the first minute,
+/// then whole minutes, then hours.
+enum WorkingTime {
+    static func label(_ secs: Int) -> String {
+        let s = max(0, secs)
+        return s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m" : "\(s / 3600)h"
+    }
+
+    /// When `label` next changes for a turn that began at `since`.
+    static func nextChange(since: Date, now: Date) -> Date {
+        let secs = max(0, Int(now.timeIntervalSince(since)))
+        let step = secs < 60 ? 1 : secs < 3600 ? 60 : 3600
+        return since.addingTimeInterval(TimeInterval((secs / step + 1) * step))
+    }
 }
 
 /// Folder row ("Pinned 2 ›", "P0 3 ›").
@@ -80,6 +99,7 @@ final class SessionCell: UICollectionViewListCell {
     private let status = StatusGlyph()
     private let prBadge = PRBadgeView()
     private var vm: SessionRowVM?
+    private var ticker: Timer?
     /// The session open beside the sidebar (iPad): a quiet fill.
     var isCurrent = false { didSet { if isCurrent != oldValue { setNeedsUpdateConfiguration() } } }
     /// The desktop sidebar's Compact: the title line alone. Set before `configure`.
@@ -125,10 +145,12 @@ final class SessionCell: UICollectionViewListCell {
 
     /// Desktop precedence: a failed send beats everything; then the live
     /// state; unseen-and-finished reads "Done"; otherwise the time.
-    static func corner(_ vm: SessionRowVM) -> (word: String, color: UIColor, glyph: StatusGlyph.Kind)? {
+    static func corner(_ vm: SessionRowVM, now: Date = Date()) -> (word: String, color: UIColor, glyph: StatusGlyph.Kind)? {
         if vm.sendFailed { return ("Failed", Palette.danger, .dot(Palette.danger)) }
         switch vm.status {
-        case .working: return ("Working", StatusTone.working, .spinner)
+        case .working:
+            let word = vm.workingSince.map { "Working · " + WorkingTime.label(Int(now.timeIntervalSince($0))) } ?? "Working"
+            return (word, StatusTone.working, .spinner)
         case .awaiting: return ("Input", StatusTone.question, .symbol("questionmark", StatusTone.question))
         case .errored: return ("Failed", StatusTone.failed, .dot(StatusTone.failed))
         case .completed: return vm.unseen ? ("Done", StatusTone.done, .check(StatusTone.done)) : nil
@@ -197,7 +219,19 @@ final class SessionCell: UICollectionViewListCell {
         } else {
             prBadge.isHidden = true
         }
-        let corner = Self.corner(vm)
+        let now = Date()
+        let corner = Self.corner(vm, now: now)
+        // Re-render when the working time's text next changes.
+        ticker?.invalidate()
+        ticker = nil
+        if !vm.sendFailed, vm.status == .working, let since = vm.workingSince {
+            let t = Timer(fire: WorkingTime.nextChange(since: since, now: now), interval: 0, repeats: false) { [weak self] _ in
+                guard let self, let vm = self.vm else { return }
+                self.configure(vm)
+            }
+            RunLoop.main.add(t, forMode: .common)
+            ticker = t
+        }
         if let corner {
             time.text = corner.word
             time.textColor = corner.color

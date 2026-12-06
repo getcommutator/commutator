@@ -909,7 +909,8 @@ final class AppModel {
             projectId: r.project?.id,
             deviceId: r.deviceId,
             // A project-less chat already names its device.
-            elsewhere: r.project != nil && drivenHostId != nil && r.deviceId != drivenHostId ? r.deviceName : nil
+            elsewhere: r.project != nil && drivenHostId != nil && r.deviceId != drivenHostId ? r.deviceName : nil,
+            workingSince: r.indicator == .working ? r.workingSinceMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) } : nil
         )
     }
 
