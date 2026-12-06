@@ -14,7 +14,7 @@
 <link rel="apple-touch-icon" href="assets/icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Geist+Mono&display=swap">
 <link rel="stylesheet" href="style.css">
 <script src="site.js" defer></script>
 </head>
@@ -41,13 +41,14 @@
 </nav>
 
 <header class="hero">
+  <canvas class="hero-field" aria-hidden="true"></canvas>
   <div class="wrap head">
     <h1><span>Start it at your desk.</span> Finish it from your phone.</h1>
     <div class="head-side">
       <p>Commutator runs the Claude Code, Codex or Cursor you already have on your own machines, and lets you open any of their chats from the desktop or your phone. No VPN, no terminal, no extra tokens.</p>
       <div class="cta-row">
-        <a class="btn" id="hero-download" href="#downloads">Download</a>
-        <a class="btn ghost" href="#phone">iPhone &amp; Android</a>
+        <a class="btn accent" id="hero-download" href="#downloads">Download</a>
+        <a class="arrow-link" href="#phone">iPhone &amp; Android</a>
       </div>
       <p class="hero-note">macOS on Apple silicon, Windows, Linux servers, iPhone and Android. Open source, MIT.</p>
       <a class="supports" href="#agents"><span>Runs</span><i class="ag" style="--ag: url(assets/agents/claude.svg)" role="img" aria-label="Claude Code" title="Claude Code"></i><i class="ag" style="--ag: url(assets/agents/openai.svg)" role="img" aria-label="Codex" title="Codex"></i><i class="ag" style="--ag: url(assets/agents/cursor.svg)" role="img" aria-label="Cursor" title="Cursor"></i><i class="ag" style="--ag: url(assets/agents/opencode.svg)" role="img" aria-label="OpenCode" title="OpenCode"></i><i class="ag" style="--ag: url(assets/agents/devin.svg)" role="img" aria-label="Devin" title="Devin"></i><i class="ag" style="--ag: url(assets/agents/grok.svg)" role="img" aria-label="Grok" title="Grok"></i><i class="ag" style="--ag: url(assets/agents/pi.svg)" role="img" aria-label="Pi" title="Pi"></i><i class="ag" style="--ag: url(assets/agents/antigravity.svg)" role="img" aria-label="Antigravity" title="Antigravity"></i><span>+ more</span></a>
@@ -57,7 +58,7 @@
 
 <section class="shot">
   <div class="wrap">
-    <img src="assets/screenshot.webp" width="2400" height="1600" alt="Commutator on macOS in the Nord theme: the sidebar lists projects and every agent with its status, chats open as tabs, and a Claude Code chat shows its code, the changed file and its todo list.">
+    <div class="shot-frame"><img src="assets/screenshot.webp" width="2400" height="1600" alt="Commutator on macOS in its default dark theme: the sidebar lists projects and every agent with its status, chats open as tabs, and a Claude Code chat shows its code, the changed file and its todo list."></div>
     <ul class="facts">
       <li>No telemetry</li>
       <li>Your own relay, if you want one</li>
@@ -69,6 +70,7 @@
 
 <section class="sect" id="features">
   <div class="wrap">
+    <p class="eyebrow"><span>01</span>Why</p>
     <div class="head">
       <h2><span>Not another agent.</span> A better way to run yours.</h2>
       <div class="head-side">
@@ -76,7 +78,7 @@
       </div>
     </div>
     <div class="bento">
-      <div class="card feature w7">
+      <div class="card feature w4">
         <div class="vig" aria-hidden="true">
           <canvas class="dither"></canvas>
           <div class="mock agents">
@@ -90,7 +92,7 @@
         <h3>Real protocols, not a scraped terminal</h3>
         <p>Commutator talks to agents over ACP and Claude Code’s and Codex’s own protocols, so every turn arrives as structure: reasoning, tool calls, diffs, questions with buttons. No ANSI noise, no TUI squeezed onto a phone screen.</p>
       </div>
-      <div class="card feature w5">
+      <div class="card feature w4">
         <div class="vig" aria-hidden="true">
           <canvas class="dither"></canvas>
           <div class="mock tree">
@@ -104,7 +106,7 @@
         <h3>No Tailscale, no VPN, no open ports</h3>
         <p>Each machine and each phone connects out to the relay and finds the others through your Google account. It works from any network, with nothing to forward and no SSH keys to carry around.</p>
       </div>
-      <div class="card feature w5">
+      <div class="card feature w4">
         <div class="vig" aria-hidden="true">
           <canvas class="dither"></canvas>
           <div class="mock tree">
@@ -118,7 +120,7 @@
         <h3>Same agent, same tokens</h3>
         <p>It runs the very Claude Code or Codex you’d run in a terminal, on the plan you already pay for. No wrapper model and no extra requests: a turn costs what it costs in the TUI.</p>
       </div>
-      <div class="card feature w7">
+      <div class="card feature w4">
         <div class="vig" aria-hidden="true">
           <canvas class="dither"></canvas>
           <div class="stack">
@@ -137,7 +139,7 @@
         <h3>Native everywhere, Rust underneath</h3>
         <p>No web view anywhere. The desktop is drawn on the GPU with GPUI, Zed’s framework; the phones are UIKit and Compose over a shared Rust core that lays out the transcript. A chat hundreds of turns long scrolls as smoothly as a short one.</p>
       </div>
-      <div class="card feature w7">
+      <div class="card feature w4">
         <div class="vig" aria-hidden="true">
           <canvas class="dither"></canvas>
           <div class="mock agents">
@@ -150,7 +152,7 @@
         <h3>Close the laptop, the agent keeps going</h3>
         <p>The engine runs as a background service, on a Mac at home or a Linux server. Start a task at your desk and follow it from the train; your phone gets a push when it finishes or needs you.</p>
       </div>
-      <div class="card feature w5">
+      <div class="card feature w4">
         <div class="vig" aria-hidden="true">
           <canvas class="dither"></canvas>
           <div class="mock tree">
@@ -174,6 +176,7 @@
 
 <section class="sect" id="tools">
   <div class="wrap">
+    <p class="eyebrow"><span>02</span>Tools</p>
     <div class="head">
       <h2><span>Everything around the agent.</span> In the same window.</h2>
       <div class="head-side">
@@ -186,7 +189,7 @@
           <canvas class="dither"></canvas>
           <picture class="app-cut">
             <source media="(prefers-color-scheme: light)" srcset="assets/diff-light.webp">
-            <img src="assets/diff-dark.webp" width="1047" height="506" alt="" loading="lazy">
+            <img src="assets/diff-dark.webp" width="1212" height="568" alt="" loading="lazy">
           </picture>
         </div>
         <h3>Diffs and review</h3>
@@ -197,7 +200,7 @@
           <canvas class="dither"></canvas>
           <picture class="app-cut">
             <source media="(prefers-color-scheme: light)" srcset="assets/pr-light.webp">
-            <img src="assets/pr-dark.webp" width="1112" height="524" alt="" loading="lazy">
+            <img src="assets/pr-dark.webp" width="1278" height="525" alt="" loading="lazy">
           </picture>
         </div>
         <h3>Pull requests</h3>
@@ -232,6 +235,7 @@
 
 <section class="sect" id="agents">
   <div class="wrap">
+    <p class="eyebrow"><span>03</span>Agents</p>
     <div class="head">
       <h2><span>Bring your own agent.</span> Eleven built in, more over ACP.</h2>
       <div class="head-side">
@@ -257,6 +261,7 @@
 
 <section class="sect" id="automation">
   <div class="wrap">
+    <p class="eyebrow"><span>04</span>Automation</p>
     <div class="head">
       <h2><span>Agents run agents.</span> On any of your machines.</h2>
       <div class="head-side">
@@ -294,6 +299,7 @@
 
 <section class="sect" id="phone">
   <div class="wrap">
+    <p class="eyebrow"><span>05</span>Phone</p>
     <div class="head">
       <h2><span>Your agents,</span> in your pocket.</h2>
       <div class="head-side">
@@ -316,6 +322,7 @@
 
 <section class="sect downloads" aria-labelledby="downloads-title">
   <div class="wrap" id="downloads">
+    <p class="eyebrow"><span>06</span>Download</p>
     <div class="head">
       <h2 id="downloads-title"><span>Download Commutator.</span> Mac, Windows, Linux, phones.</h2>
       <div class="head-side">
@@ -378,7 +385,7 @@
 
 <section class="sect" id="faq">
   <div class="wrap faq">
-    <div class="head"><h2><span>Questions,</span> answered.</h2></div>
+    <div class="head"><p class="eyebrow"><span>07</span>Questions</p><h2><span>Questions,</span> answered.</h2></div>
     <div class="faq-list">
         <details><summary>Is it free?</summary><p>Yes. Commutator is open source under MIT, with nothing to buy. The agents bill as they always do: your Claude or ChatGPT plan, or your API key.</p></details>
         <details><summary>Does it use my plan or an API key?</summary><p>Whatever the agent’s CLI is signed in with. Commutator runs the official Claude Code, Codex or Cursor CLI on your machine, so a Claude Max or ChatGPT plan works as it does in a terminal.</p></details>

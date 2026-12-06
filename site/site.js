@@ -101,22 +101,32 @@ function drawMark() {
   const cols = Math.floor(mark.clientWidth / cell)
   const small = document.createElement('canvas')
   const sc = small.getContext('2d', { willReadFrequently: true })
-  sc.font = '600 100px Geist, system-ui, sans-serif'
+  sc.font = '600 100px Inter, system-ui, sans-serif'
   sc.letterSpacing = '-4px'
   const size = 100 * cols / sc.measureText('Commutator').width
   const rows = Math.ceil(size * 0.86)
   small.width = cols; small.height = rows
-  sc.font = `600 ${size}px Geist, system-ui, sans-serif`
+  sc.font = `600 ${size}px Inter, system-ui, sans-serif`
   sc.letterSpacing = -0.04 * size + 'px'
   sc.fillText('Commutator', 0, size * 0.76)
   const alpha = sc.getImageData(0, 0, cols, rows).data
   mark.style.height = rows * cell + 'px'
-  dither(mark, cell, css('--frost'), (x, y, i, j) => i < cols && j < rows && alpha[(j * cols + i) * 4 + 3] > 127 ? 0.97 - 0.6 * x : 0)
+  dither(mark, cell, css('--mark'), (x, y, i, j) => i < cols && j < rows && alpha[(j * cols + i) * 4 + 3] > 127 ? 0.97 - 0.6 * x : 0)
+}
+
+// The hero's field: scattered dots, a few at the top, thickening towards the capture below. A hash of the cell, not
+// the Bayer matrix, decides each one, so they fall loose instead of in a grid.
+const heroField = document.querySelector('.hero-field')
+function drawHero() {
+  dither(heroField, 4, css('--field'), (x, y, i, j) => {
+    const r = Math.abs(Math.sin(i * 12.9898 + j * 78.233) * 43758.5453) % 1
+    return r < 0.01 + 0.6 * y ** 9 ? 1 : 0
+  })
 }
 
 // The canvases take their colours from the theme's tokens, and are drawn again when the system theme flips.
 function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim() }
-function draw() { drawFields(); drawMark() }
+function draw() { drawHero(); drawFields(); drawMark() }
 document.fonts ? document.fonts.ready.then(draw) : draw()
 addEventListener('resize', draw)
 matchMedia('(prefers-color-scheme: light)').addEventListener('change', draw)

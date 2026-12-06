@@ -277,7 +277,9 @@ pub fn run_app(config: UiConfig) {
             state: state.clone(),
             boot: config.boot(),
         });
-        open_main_window(state, config.boot(), cx);
+        let _main_window = open_main_window(state, config.boot(), cx);
+        #[cfg(feature = "appshots-fixture")]
+        capture_main_window_from_env(_main_window, cx);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         start_appshot_service(config.boot().data_dir, cx);
         // Native menu bar — macOS gets the standard app menu (About/Services/
@@ -290,6 +292,51 @@ pub fn run_app(config: UiConfig) {
         cx.set_menus(app_menus::app_menus());
         cx.activate(true);
     });
+}
+
+/// The site's screenshots (examples/site-shot.rs): `COMMUTATOR_CAPTURE_WINDOW=<png>` renders
+/// the main window to that file once the workspace has had `COMMUTATOR_CAPTURE_DELAY_MS`
+/// (8000 by default) to load, then quits. Fixture builds only: no screen-recording grant.
+#[cfg(feature = "appshots-fixture")]
+fn capture_main_window_from_env(window: gpui::WindowHandle<shell::Shell>, cx: &mut App) {
+    let Some(path) = std::env::var_os("COMMUTATOR_CAPTURE_WINDOW") else {
+        return;
+    };
+    let delay = std::env::var("COMMUTATOR_CAPTURE_DELAY_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .unwrap_or(8000);
+    // `COMMUTATOR_CAPTURE_SIZE=1200x800`: set just before the capture, since a tiling
+    // window manager may have resized the window by then.
+    let capture_size = std::env::var("COMMUTATOR_CAPTURE_SIZE").ok().and_then(|s| {
+        let (w, h) = s.split_once('x')?;
+        Some(size(px(w.parse().ok()?), px(h.parse().ok()?)))
+    });
+    // Untyped, so the update doesn't lease the Shell that `draw` renders.
+    let window: gpui::AnyWindowHandle = window.into();
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(delay))
+            .await;
+        if let Some(capture_size) = capture_size {
+            let _ = window.update(cx, |_, window, _| window.resize(capture_size));
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(800))
+                .await;
+        }
+        let saved = window.update(cx, |_, window, cx| -> anyhow::Result<()> {
+            window.draw(cx).clear();
+            window.render_to_image()?.save(&path)?;
+            Ok(())
+        });
+        match saved {
+            Ok(Ok(())) => eprintln!("captured {}", path.to_string_lossy()),
+            Ok(Err(error)) => eprintln!("capture failed: {error:#}"),
+            Err(error) => eprintln!("capture failed: {error:#}"),
+        }
+        let _ = cx.update(|cx| cx.quit());
+    })
+    .detach();
 }
 
 /// Bring Commutator forward, reopening the main window first if ⌘W closed it.
