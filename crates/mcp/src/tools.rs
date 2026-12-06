@@ -29,6 +29,7 @@ mod browser;
 mod commands;
 mod mcp_servers;
 mod pull_requests;
+mod schedules;
 
 /// Default and ceiling for the blocking waits.
 const MAX_BATCH: usize = 32;
@@ -343,6 +344,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(browser::catalog());
     tools.extend(mcp_servers::catalog());
     tools.extend(pull_requests::catalog());
+    tools.extend(schedules::catalog());
     tools
 }
 
@@ -942,6 +944,7 @@ impl Tools {
                 name if browser::NAMES.contains(&name) => in_chat && cfg!(target_os = "macos"),
                 WAIT_ON_BACKGROUND => waits,
                 name if pull_requests::IN_CHAT.contains(&name) => in_chat,
+                name if schedules::NAMES.contains(&name) => in_chat,
                 _ => true,
             })
             .collect()
@@ -989,6 +992,9 @@ impl Tools {
             }
             tool if pull_requests::NAMES.contains(&tool) => {
                 return self.pull_requests_boxed(tool, args).await;
+            }
+            tool if schedules::NAMES.contains(&tool) => {
+                return self.schedules_boxed(tool, args).await;
             }
             other => return Err(format!("unknown tool: {other}")),
         };
