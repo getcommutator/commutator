@@ -1915,6 +1915,8 @@ pub struct ComposerInput {
     /// than `key_context`, which the question wizard swaps while it borrows
     /// the message input.
     copies_transcript_selection: bool,
+    /// Right-click menu, open at this window point.
+    context_menu: crate::popover::Popup<Point<Pixels>>,
     accessibility_role: Role,
     focus_handle: FocusHandle,
     content: String,
@@ -2046,6 +2048,7 @@ impl ComposerInput {
         Self {
             key_context,
             copies_transcript_selection: false,
+            context_menu: Default::default(),
             accessibility_role: Role::MultilineTextInput,
             focus_handle: cx.focus_handle(),
             content: String::new(),
@@ -3474,6 +3477,14 @@ impl ComposerInput {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // Typing (or Escape) dismisses the right-click menu.
+        if self.context_menu.is_open() {
+            self.close_context_menu(cx);
+            if event.keystroke.key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
         if escape_dismisses_completion(&event.keystroke.key, self.mention_open) {
             cx.emit(ComposerInputEvent::MentionDismiss);
             cx.stop_propagation();
@@ -4995,6 +5006,118 @@ impl gpui::Element for ComposerTextElement {
     }
 }
 
+/// The input's right-click commands.
+#[derive(Clone, Copy)]
+enum EditCommand {
+    LookUp,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+impl ComposerInput {
+    fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.begin_close() {
+            crate::popover::reap_popup(cx, |this: &mut Self| &mut this.context_menu);
+            cx.notify();
+        }
+    }
+
+    fn run_edit_command(&mut self, command: EditCommand, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&at) = self.context_menu.as_open() else {
+            return;
+        };
+        self.close_context_menu(cx);
+        window.focus(&self.focus_handle, cx);
+        match command {
+            EditCommand::LookUp => look_up(&self.content[self.selected_range.clone()], at, window),
+            EditCommand::Cut => self.cut(&Cut, window, cx),
+            EditCommand::Copy => self.copy(&Copy, window, cx),
+            EditCommand::Paste => self.paste(&Paste, window, cx),
+            EditCommand::SelectAll => self.select_all_text(cx),
+        }
+    }
+
+    /// Look Up, Cut, Copy, Paste, Select All, as the system's text fields
+    /// have them; what doesn't apply right now stays, dimmed.
+    fn render_context_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let position = *self.context_menu.get()?;
+        let theme = Theme::of(cx).for_popup();
+        let selected = &self.content[self.selected_range.clone()];
+        let key = |letter: &str| {
+            if cfg!(target_os = "macos") { format!("⌘{letter}") } else { format!("Ctrl+{letter}") }
+        };
+        let row = |command: EditCommand, label: String, icon: &'static str, shortcut: Option<String>, enabled: bool| {
+            let id = SharedString::from(format!("composer-edit-{}-{}", cx.entity_id(), command as u8));
+            let mut row = crate::popover::menu_row(&theme, false, id.clone())
+                .id(id)
+                .role(gpui::Role::MenuItem)
+                .aria_label(label.clone())
+                .child(crate::icons::icon(icon).size(px(16.0)).flex_none().text_color(theme.text_muted))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .children(shortcut.map(|s| crate::popover::kbd_hint(&theme, &s)));
+            if enabled {
+                row = row.on_click(cx.listener(move |this, _, window, cx| this.run_edit_command(command, window, cx)));
+            } else {
+                row = row.text_color(theme.text_faint).cursor_default();
+            }
+            row
+        };
+        let mut card = crate::popover::popover_card(&theme)
+            .id(("composer-edit-menu", cx.entity_id()))
+            .role(gpui::Role::Menu)
+            .w(px(240.0))
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_context_menu(cx)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if cfg!(target_os = "macos") && !selected.trim().is_empty() {
+            let mut shown: String = selected.split_whitespace().collect::<Vec<_>>().join(" ");
+            if shown.chars().count() > 24 {
+                shown = shown.chars().take(23).collect::<String>() + "…";
+            }
+            card = card
+                .child(row(EditCommand::LookUp, format!("Look Up “{shown}”"), crate::icons::PALETTE_SEARCH, None, true))
+                .child(crate::popover::menu_separator());
+        }
+        let has_selection = !selected.is_empty();
+        card = card
+            .child(row(EditCommand::Cut, "Cut".into(), crate::icons::SCISSORS, Some(key("X")), has_selection && !self.read_only))
+            .child(row(EditCommand::Copy, "Copy".into(), crate::icons::COPY, Some(key("C")), has_selection))
+            .child(row(EditCommand::Paste, "Paste".into(), crate::icons::CLIPBOARD, Some(key("V")), !self.read_only))
+            .child(row(EditCommand::SelectAll, "Select All".into(), crate::icons::WRAP_TEXT, Some(key("A")), !self.content.is_empty()));
+        Some(crate::popover::menu_at(
+            SharedString::from(format!("composer-edit-menu-{}", cx.entity_id())),
+            position,
+            card.into_any_element(),
+            self.context_menu.closing_since(),
+        ))
+    }
+}
+
+/// The system dictionary panel for `text`, beside `at` (macOS Look Up).
+#[cfg(target_os = "macos")]
+fn look_up(text: &str, at: Point<Pixels>, window: &Window) {
+    use objc2_foundation::{NSAttributedString, NSPoint, NSString};
+    use objc2::AnyThread;
+    use raw_window_handle::HasWindowHandle;
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let raw_window_handle::RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    let view: &objc2_app_kit::NSView = unsafe { handle.ns_view.cast().as_ref() };
+    let string = NSAttributedString::initWithString(NSAttributedString::alloc(), &NSString::from_str(text));
+    // AppKit's view counts up from the bottom; gpui's points down from the top.
+    let point = NSPoint::new(f64::from(at.x), view.frame().size.height - f64::from(at.y));
+    let _: () = unsafe { objc2::msg_send![view, showDefinitionForAttributedString: &*string, atPoint: point] };
+}
+
+#[cfg(not(target_os = "macos"))]
+fn look_up(_: &str, _: Point<Pixels>, _: &Window) {}
+
 impl Render for ComposerInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.mentions_enabled && self.syntax_source != self.content {
@@ -5022,6 +5145,7 @@ impl Render for ComposerInput {
                     .ok();
             }));
         }
+        let context_menu = self.render_context_menu(cx);
         let theme = Theme::of(cx);
         let popup_theme = theme.for_popup();
         let theme = if self.key_context == "PaletteSearch"
@@ -5084,6 +5208,16 @@ impl Render for ComposerInput {
             .on_action(cx.listener(Self::redo))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.focus_handle, cx);
+                    this.context_menu.open(event.position);
+                    cx.notify();
+                }),
+            )
+            .children(context_menu)
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, _| {
                 // Capture runs before the clicked control handles the press, so
                 // another input can take focus normally during bubbling.

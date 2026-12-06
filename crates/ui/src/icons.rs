@@ -211,6 +211,8 @@ icon_assets![
     // permission prompt) in the sidebar and tab chips.
     (STATUS_QUESTION, "status-question"),
     (COPY, "copy"),
+    (SCISSORS, "scissors"),
+    (CLIPBOARD, "clipboard"),
     // Project Action icon family (Solar Linear-compatible strokes).
     (ACTION_PLAY, "action-play"),
     (ACTION_TEST, "action-test"),
