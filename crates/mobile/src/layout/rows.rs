@@ -762,6 +762,13 @@ fn user_chips(body: &str, previews: &[(u32, String)]) -> Vec<UserChip> {
             label: mention.label,
         }
     }));
+    // A chat dropped from the sidebar opens that chat, as a sender caption does.
+    chips.extend(commutator_proto::chat_mentions::chat_mention_links(body).into_iter().map(|link| UserChip {
+        range: link.range,
+        label: link.title,
+        icon: "bubble.left".to_owned(),
+        open: Some(format!("{OPEN_CHAT_SCHEME}://open?id={}", link.chat_id)),
+    }));
     chips.sort_by_key(|chip| chip.range.start);
     // Links never nest; drop any overlap rather than paint two chips at once.
     let mut end = 0;

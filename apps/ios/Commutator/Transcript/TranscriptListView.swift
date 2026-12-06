@@ -748,10 +748,13 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             }
             return
         }
-        // A sender caption opens the chat that sent the message.
+        // A sender caption or chat chip (`commutator-chat://open?id=<id>`), or an
+        // agent's `[title](commutator-chat:<id>)`, opens that chat.
         if url.scheme == "commutator-chat" {
-            guard let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "id" })?.value
+            let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            guard let id = parts?.queryItems?.first(where: { $0.name == "id" })?.value
+                ?? parts.flatMap({ $0.host == nil ? $0.path : nil }),
+                !id.isEmpty
             else { return }
             onOpenChat?(id)
             return

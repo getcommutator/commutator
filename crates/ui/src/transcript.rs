@@ -48,6 +48,7 @@ use crate::markdown::parser::{
     Block, BlockTree, IncrementalParser, InlineRun, InlineStyle, parse_full,
 };
 use crate::markdown::render::{self, RenderCache, RenderOptions};
+use commutator_proto::chat_mentions::CHAT_MENTION_SCHEME;
 use crate::markdown::veil::RowVeil;
 use crate::motion::{self, AnimationExt as _};
 use crate::notice::{NoticeChipIcon::Tile, notice_chip_with_action};
@@ -6754,12 +6755,23 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) -> Vec<ChipOverlay> {
         use crate::attachments::AttachmentSnapshot;
-        if mentions.iter().all(|span| span.upload.is_none()) {
+        if mentions
+            .iter()
+            .all(|span| span.upload.is_none() && span.kind != crate::composer::ChipKind::Chat)
+        {
             return Vec::new();
         }
         let device_ids = self.attachment_device_ids(cx);
         let mut overlays = Vec::new();
         for (ix, span) in mentions.iter().enumerate() {
+            if span.kind == crate::composer::ChipKind::Chat {
+                overlays.push(ChipOverlay {
+                    range: span.range.clone(),
+                    open: Some(format!("{CHAT_MENTION_SCHEME}{}", span.path).into()),
+                    status: None,
+                });
+                continue;
+            }
             let Some(upload) = &span.upload else {
                 continue;
             };
@@ -7278,7 +7290,13 @@ impl Transcript {
                     cx.entity_id(),
                     chip_overlays,
                     Rc::new(cx.listener(|this, path: &SharedString, window, cx| {
-                        this.open_chip_image(path, window, cx);
+                        if path.starts_with(CHAT_MENTION_SCHEME) {
+                            let link = this.link_ui(cx);
+                            let target = render::LinkTarget::new("", path);
+                            render::activate_link(target, render::LinkAction::Primary, link.as_ref(), window, cx);
+                        } else {
+                            this.open_chip_image(path, window, cx);
+                        }
                     })),
                 ),
             });
@@ -10019,12 +10037,16 @@ impl gpui::Element for ChipOverlays {
                     .h(rect.size.height)
                     .cursor_pointer()
                     .role(gpui::Role::Button)
-                    .aria_label(format!(
-                        "Preview {}",
-                        crate::attachments::attachment_display_name(
-                            path.rsplit(['/', '\\']).next().unwrap_or(&path),
+                    .aria_label(if path.starts_with(CHAT_MENTION_SCHEME) {
+                        "Open chat".to_owned()
+                    } else {
+                        format!(
+                            "Preview {}",
+                            crate::attachments::attachment_display_name(
+                                path.rsplit(['/', '\\']).next().unwrap_or(&path),
+                            )
                         )
-                    ))
+                    })
                     .on_click(move |event, window, cx| {
                         // A drag that selects text across the chip is not a click.
                         if event.click_count() == 1

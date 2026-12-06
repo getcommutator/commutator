@@ -189,8 +189,10 @@ fun SessionScreen(
                     "http", "https" -> CustomTabsIntent.Builder().build().launchUrl(context, uri)
                     // An image chip opens its upload full size, as its thumbnail did.
                     "commutator-preview" -> uri.getQueryParameter("ref")?.let(open)
-                    // A sender caption opens the chat that sent the message.
-                    "commutator-chat" -> uri.getQueryParameter("id")?.takeIf { it != chatId }?.let(onOpenChat)
+                    // A sender caption or chat chip (`commutator-chat://open?id=<id>`), or an
+                    // agent's `[title](commutator-chat:<id>)` (opaque: no query to read), opens that chat.
+                    "commutator-chat" -> (if (uri.isHierarchical) uri.getQueryParameter("id") else uri.schemeSpecificPart)
+                        ?.takeIf { it.isNotEmpty() && it != chatId }?.let(onOpenChat)
                     else -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                 }
             },

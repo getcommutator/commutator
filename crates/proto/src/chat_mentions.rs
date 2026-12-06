@@ -43,6 +43,17 @@ pub fn chat_mention_link(chat_id: &str, title: &str) -> Option<String> {
     })
 }
 
+/// The chat a clicked `commutator-chat:` link opens: a chip's
+/// `commutator-chat:<id>` or a sender caption's `commutator-chat:?id=<id>`.
+pub fn chat_link_id(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix(CHAT_MENTION_SCHEME)?;
+    let id = match rest.strip_prefix('?') {
+        Some(query) => query.split('&').find_map(|pair| pair.strip_prefix("id="))?,
+        None => rest,
+    };
+    valid_chat_id(id).then_some(id)
+}
+
 /// Only decode canonical chip links, never escaped text or code examples.
 pub fn chat_mention_links(text: &str) -> Vec<ChatMentionLink> {
     if !text.contains(CHAT_MENTION_SCHEME) {
@@ -149,5 +160,15 @@ mod tests {
             assert_eq!(chat_mention_prompt(&literal), literal);
         }
         assert_eq!(chat_mention_links("[](commutator-chat:a1)").len(), 0);
+    }
+
+    #[test]
+    fn clicked_links_name_their_chat() {
+        assert_eq!(chat_link_id("commutator-chat:a1-b_2"), Some("a1-b_2"));
+        assert_eq!(chat_link_id("commutator-chat:?id=a1"), Some("a1"));
+        assert_eq!(chat_link_id("commutator-chat:?x=1&id=a1"), Some("a1"));
+        for bad in ["commutator-chat:", "commutator-chat:../x", "commutator-chat:?x=a1", "https://a1"] {
+            assert_eq!(chat_link_id(bad), None, "{bad}");
+        }
     }
 }

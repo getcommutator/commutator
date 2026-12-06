@@ -3851,6 +3851,16 @@ impl Shell {
         if !from_main && !self.side_chat_open_here(&source, cx) {
             return LinkOutcome::Rejected;
         }
+        // A chat chip, or an agent's `[title](commutator-chat:<id>)`: open that chat.
+        if let Some(id) = commutator_proto::chat_mentions::chat_link_id(&activation.target.original) {
+            let known = self.state.read(cx).chats.iter().any(|chat| chat.id == id);
+            return if known && matches!(activation.action, LinkAction::Primary | LinkAction::Internal) {
+                self.open_chat(id.to_owned(), cx);
+                LinkOutcome::Internal
+            } else {
+                LinkOutcome::Rejected
+            };
+        }
         if activation.target.navigation.is_err() {
             return if matches!(
                 activation.action,
