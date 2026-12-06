@@ -22860,6 +22860,19 @@ public func layoutFixtureMarkdown() -> String  {
 })
 }
 /**
+ * A row's selected text (as painted) as the Markdown it came from in the
+ * row's `copy_text`; Copy hands this out instead of the painted text.
+ */
+public func selectionMarkdown(source: String, selected: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_commutator_mobile_fn_func_selection_markdown(
+        FfiConverterString.lower(source),
+        FfiConverterString.lower(selected),uniffiCallStatus
+    )
+})
+}
+/**
  * The bytes of math font `index` — one per [`MathFace`], in its declaration
  * order (0 = Fira Math, 1 = STIX Two Math, …), the same table whichever face
  * lays formulas out; empty past the end. Glyph ids in [`GlyphPrim`] index
@@ -23040,6 +23053,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_func_layout_fixture_markdown() != 62014) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_func_selection_markdown() != 35370) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_func_math_font_data() != 51784) {

@@ -309,6 +309,65 @@ pub fn selected_text() -> Option<String> {
     Some(join_spans(&sel.spans))
 }
 
+/// Markdown source of each transcript row, by row key, so a copy can hand
+/// back the markup instead of the painted text.
+fn sources() -> &'static Mutex<std::collections::HashMap<String, std::sync::Arc<str>>> {
+    static SOURCES: OnceLock<Mutex<std::collections::HashMap<String, std::sync::Arc<str>>>> =
+        OnceLock::new();
+    SOURCES.get_or_init(Default::default)
+}
+
+/// Record `row_key`'s Markdown source (rows rebuild on commits, not frames).
+pub fn set_source(row_key: &str, source: &str) {
+    let mut map = sources().lock().unwrap();
+    if map.get(row_key).is_some_and(|s| **s == *source) {
+        return;
+    }
+    // ponytail: dropped wholesale past a cap; rows built before then copy as
+    // painted text until rebuilt. An LRU if that shows.
+    if map.len() >= 4096 {
+        map.clear();
+    }
+    map.insert(row_key.to_owned(), source.into());
+}
+
+/// The selection as Markdown (Cmd+C, Copy): each row's part mapped back onto
+/// its source; rows without one copy as painted.
+pub fn selected_markdown() -> Option<String> {
+    let guard = state().lock().unwrap();
+    let sel = guard.as_ref()?;
+    if sel.spans.iter().all(|s| s.range.is_empty()) {
+        return None;
+    }
+    let map = sources().lock().unwrap();
+    // Element keys extend their row's key (`{row}:{ix}`, `{row}-code…`).
+    let row_of = |key: &str| {
+        key.char_indices()
+            .rev()
+            .filter(|(_, c)| matches!(c, ':' | '-'))
+            .find_map(|(i, _)| map.get_key_value(&key[..i]))
+    };
+    let mut out = String::new();
+    let mut spans = &sel.spans[..];
+    while let Some(first) = spans.first() {
+        let row = row_of(&first.key);
+        let n = spans
+            .iter()
+            .position(|s| row_of(&s.key).map(|r| r.0) != row.map(|r| r.0))
+            .unwrap_or(spans.len());
+        let plain = join_spans(&spans[..n]);
+        if !out.is_empty() {
+            out.push_str(if row.is_some() { "\n\n" } else { "\n" });
+        }
+        match row {
+            Some((_, source)) => out.push_str(&commutator_markdown::selection_markdown(source, &plain)),
+            None => out.push_str(&plain),
+        }
+        spans = &spans[n..];
+    }
+    Some(out)
+}
+
 fn join_spans(spans: &[Span]) -> String {
     spans
         .iter()
@@ -487,6 +546,19 @@ mod tests {
         begin_with_span("p1", "hello world", 6..11);
         assert_eq!(wash_range(0, "p1"), Some(6..11));
         assert_eq!(end_drag("p1").as_deref(), Some("world"));
+    }
+
+    #[test]
+    fn copies_rows_with_a_source_as_markdown() {
+        let _state = test_state_lock();
+        set_source("entry#p.0", "Some **bold** text");
+        begin_with_span("entry#p.0:0", "Some bold text", 5..14);
+        assert_eq!(selected_text().as_deref(), Some("bold text"));
+        assert_eq!(selected_markdown().as_deref(), Some("**bold** text"));
+        // No source: as painted.
+        begin_with_span("elsewhere:0", "Some bold text", 5..14);
+        assert_eq!(selected_markdown().as_deref(), Some("bold text"));
+        clear_if_owner("elsewhere:0");
     }
 
     #[test]

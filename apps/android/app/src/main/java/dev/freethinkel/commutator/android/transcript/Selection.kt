@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import dev.freethinkel.commutator.android.transcript.TranscriptState.TextPoint
 import uniffi.commutator_core.RowDisplay
+import uniffi.commutator_core.selectionMarkdown
 import java.text.BreakIterator
 import kotlin.math.hypot
 import kotlin.math.max
@@ -99,13 +100,15 @@ internal fun TranscriptState.caret(pt: TextPoint, end: Boolean, d: Float): RectF
     return RectF(x, p.y + sy + box.top, x, p.y + sy + box.bottom)
 }
 
+/** The selection for Copy: each row's part mapped back onto its Markdown source. */
 internal fun TranscriptState.selectedText(): String {
     val o = ordered() ?: return ""
     val f = frame ?: return ""
     val parts = ArrayList<String>()
     for (i in o.loIndex..o.hiIndex) {
         val display = f.placement(i)?.let { model(f, i, it.key, it.version)?.display } ?: continue
-        val text = display.selectedText(if (i == o.loIndex) o.lo.offset else 0, if (i == o.hiIndex) o.hi.offset else Int.MAX_VALUE)
+        val painted = display.selectedText(if (i == o.loIndex) o.lo.offset else 0, if (i == o.hiIndex) o.hi.offset else Int.MAX_VALUE)
+        val text = if (painted.isEmpty() || display.copyText.isEmpty()) painted else selectionMarkdown(display.copyText, painted)
         if (text.isNotEmpty()) parts.add(text)
     }
     return parts.joinToString("\n\n")

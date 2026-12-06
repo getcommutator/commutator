@@ -1532,6 +1532,11 @@ RustBuffer uniffi_commutator_mobile_fn_func_layout_fixture_markdown(RustCallStat
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_SELECTION_MARKDOWN
+#define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_SELECTION_MARKDOWN
+RustBuffer uniffi_commutator_mobile_fn_func_selection_markdown(RustBuffer source, RustBuffer selected, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_MATH_FONT_DATA
 #define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_FN_FUNC_MATH_FONT_DATA
 RustBuffer uniffi_commutator_mobile_fn_func_math_font_data(uint8_t index, RustCallStatus *_Nonnull out_status
@@ -1988,6 +1993,12 @@ uint16_t uniffi_commutator_mobile_checksum_func_debug_line_starts(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_LAYOUT_FIXTURE_MARKDOWN
 #define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_LAYOUT_FIXTURE_MARKDOWN
 uint16_t uniffi_commutator_mobile_checksum_func_layout_fixture_markdown(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_SELECTION_MARKDOWN
+#define UNIFFI_FFIDEF_UNIFFI_COMMUTATOR_MOBILE_CHECKSUM_FUNC_SELECTION_MARKDOWN
+uint16_t uniffi_commutator_mobile_checksum_func_selection_markdown(void
     
 );
 #endif

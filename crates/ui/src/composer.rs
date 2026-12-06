@@ -3196,7 +3196,7 @@ impl ComposerInput {
                 }),
             ));
         } else if self.copies_transcript_selection
-            && let Some(text) = crate::markdown::selection::selected_text()
+            && let Some(text) = crate::markdown::selection::selected_markdown()
         {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }

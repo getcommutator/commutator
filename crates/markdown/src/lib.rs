@@ -6,8 +6,11 @@
 //! - [`mend`] auto-closes hanging inline markers in the streaming *display*
 //!   parse only; the canonical tree settles honestly on completion.
 
+pub mod copy;
 pub mod mend;
 pub mod parser;
+
+pub use copy::selection_markdown;
 
 pub use parser::{
     Block, BlockTree, IncrementalParser, InlineRun, InlineStyle, TopBlock, parse_full,

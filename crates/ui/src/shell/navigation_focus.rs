@@ -62,7 +62,7 @@ pub(super) fn copy_transcript_selection(event: &gpui::KeyDownEvent, cx: &mut App
     {
         return;
     }
-    if let Some(text) = crate::markdown::selection::selected_text() {
+    if let Some(text) = crate::markdown::selection::selected_markdown() {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         cx.stop_propagation();
     }

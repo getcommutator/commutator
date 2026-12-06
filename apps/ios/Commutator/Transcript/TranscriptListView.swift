@@ -852,12 +852,17 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         return best.flatMap { $0.distance <= limit ? $0.point : nil }
     }
 
-    private func text(from lo: TranscriptPosition, to hi: TranscriptPosition) -> String {
+    /// The painted text between `lo` and `hi`; `markdown` (Copy) maps each
+    /// row's part back onto its Markdown source.
+    private func text(from lo: TranscriptPosition, to hi: TranscriptPosition, markdown: Bool = false) -> String {
         guard let li = index(lo), let hiIndex = index(hi), li <= hiIndex else { return "" }
         var parts: [String] = []
         for i in li...hiIndex {
             guard let display = display(i) else { continue }
-            let text = display.selectedText(from: i == li ? lo.offset : 0, to: i == hiIndex ? hi.offset : Int.max)
+            var text = display.selectedText(from: i == li ? lo.offset : 0, to: i == hiIndex ? hi.offset : Int.max)
+            if markdown, !text.isEmpty, !display.copyText.isEmpty {
+                text = selectionMarkdown(source: display.copyText, selected: text)
+            }
             if !text.isEmpty { parts.append(text) }
         }
         return parts.joined(separator: "\n\n")
@@ -1055,7 +1060,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
 
     override func copy(_ sender: Any?) {
         guard let s = selection else { return }
-        UIPasteboard.general.string = text(from: s.lo, to: s.hi)
+        UIPasteboard.general.string = text(from: s.lo, to: s.hi, markdown: true)
         clearSelection()
     }
 }

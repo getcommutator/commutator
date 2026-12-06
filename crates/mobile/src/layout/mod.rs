@@ -337,6 +337,13 @@ pub fn layout_fixture_markdown() -> String {
     FIXTURE.to_owned()
 }
 
+/// A row's selected text (as painted) as the Markdown it came from in the
+/// row's `copy_text`; Copy hands this out instead of the painted text.
+#[uniffi::export]
+pub fn selection_markdown(source: String, selected: String) -> String {
+    commutator_markdown::selection_markdown(&source, &selected)
+}
+
 /// Width-cache size past which the layout worker starts a fresh one.
 const WIDTH_CACHE_BUDGET: usize = 4 << 20;
 
