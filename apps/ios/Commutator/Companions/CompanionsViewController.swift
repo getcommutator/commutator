@@ -1,17 +1,17 @@
 import UIKit
 
-/// Everything working alongside one session: where it runs (device, project,
-/// branch with its uncommitted size; the branch opens Changes), the subagents its agent
+/// Everything working alongside one session: its branch and uncommitted size
+/// (opens Changes), the subagents its agent
 /// spawned (live first), its side chats, and its terminals — each opens in
 /// place, and each section can start another. On iPhone it's a sheet over the
 /// session; beside it on iPad and the unfolded iPhone Duo, the inspector.
 final class CompanionsViewController: UIViewController, UICollectionViewDelegate {
     enum Section: Int, CaseIterable {
-        case details, agents, background, sideChats, terminals
+        case review, agents, background, sideChats, terminals
 
         var title: String {
             switch self {
-            case .details: ""
+            case .review: "Review"
             case .agents: "Agents"
             case .background: "Running in the background"
             case .sideChats: "Side chats"
@@ -24,11 +24,6 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         case newSideChat, fork, newTerminal
     }
 
-    /// The desktop session card's rows.
-    enum Detail: Hashable {
-        case device, project, branch
-    }
-
     private enum Item: Hashable {
         case header(Section)
         case agent(String)
@@ -36,7 +31,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         case sideChat(String)
         case terminal(ObjectIdentifier)
         case action(Action)
-        case detail(Detail)
+        case review
         case empty(Section)
     }
 
@@ -66,7 +61,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     private let inSheet: Bool
     /// The checkout's uncommitted size (added, removed, files); nil until loaded.
     private var stats: (UInt64, UInt64, UInt64)?
-    private var detailKey = ""
+    private var reviewKey = ""
 
     init(app: AppModel, chatId: String, inSheet: Bool) {
         self.app = app
@@ -124,13 +119,14 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         let action = UICollectionView.CellRegistration<CompanionCell, Action> { [weak self] cell, _, action in
             cell.configure(action: action, busy: action == .fork && self?.forking == true)
         }
-        let detail = UICollectionView.CellRegistration<UICollectionViewListCell, Detail> { [weak self] cell, _, d in
-            self?.configure(cell, d)
+        let review = UICollectionView.CellRegistration<CompanionCell, Item> { [weak self] cell, _, _ in
+            guard let self else { return }
+            cell.configure(branch: self.app.row(self.chatId)?.branch, stats: self.stats)
         }
         let empty = UICollectionView.CellRegistration<UICollectionViewListCell, Section> { cell, _, section in
             var c = UIListContentConfiguration.cell()
             c.text = switch section {
-            case .details: nil
+            case .review: nil
             case .agents: "No subagents yet"
             case .background: "Nothing running"
             case .sideChats: "Ask something on the side without derailing the main thread."
@@ -152,7 +148,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             case let .sideChat(id): cv.dequeueConfiguredReusableCell(using: side, for: path, item: id)
             case let .terminal(id): cv.dequeueConfiguredReusableCell(using: terminal, for: path, item: id)
             case let .action(a): cv.dequeueConfiguredReusableCell(using: action, for: path, item: a)
-            case let .detail(d): cv.dequeueConfiguredReusableCell(using: detail, for: path, item: d)
+            case .review: cv.dequeueConfiguredReusableCell(using: review, for: path, item: item)
             case let .empty(s): cv.dequeueConfiguredReusableCell(using: empty, for: path, item: s)
             }
         }
@@ -189,49 +185,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         Task { @MainActor [weak self] in
             guard let c = try? await client.chatChanges(chatId: id, scope: .uncommitted), let self else { return }
             self.stats = (UInt64(c.additions), UInt64(c.deletions), UInt64(c.files.count))
-            self.reconfigure(.detail(.branch))
-        }
-    }
-
-    private func configure(_ cell: UICollectionViewListCell, _ d: Detail) {
-        let row = app.row(chatId)
-        var c = UIListContentConfiguration.cell()
-        c.textProperties.font = Fonts.ui(.sans, TypeScale.size(16))
-        c.textProperties.color = Palette.text
-        c.textProperties.numberOfLines = 1
-        c.imageProperties.tintColor = Palette.secondary
-        c.imageProperties.reservedLayoutSize = CGSize(width: 22, height: 22)
-        c.imageToTextPadding = 12
-        c.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 11, leading: 20, bottom: 11, trailing: 20)
-        cell.accessories = []
-        switch d {
-        case .device:
-            c.image = UIImage(systemName: "laptopcomputer")
-            c.text = row.map { $0.deviceName ?? app.deviceName($0.deviceId) }
-        case .project:
-            let p = row?.project
-            c.image = p.map { ProjectArt.tile(spaceId: $0.id, side: 20) ?? ProjectTile.image(name: $0.name, colorIndex: Int($0.colorIndex), side: 20) }
-            c.imageProperties.tintColor = nil
-            c.text = p?.name
-        case .branch:
-            c.image = UIImage(systemName: "arrow.triangle.branch")
-            c.text = row?.branch ?? "Changes"
-            if case let (add, del, files)? = stats, add + del > 0 {
-                let pill = SizePill()
-                pill.set(additions: add, deletions: del, files: files)
-                pill.frame.size = pill.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-                cell.accessories.append(.customView(configuration: .init(customView: pill, placement: .trailing(), reservedLayoutWidth: .actual, maintainsFixedSize: true)))
-            }
-            cell.accessories.append(.disclosureIndicator(options: .init(tintColor: Palette.tertiary)))
-            cell.accessibilityIdentifier = "companion-changes"
-        }
-        cell.contentConfiguration = c
-        cell.configurationUpdateHandler = { cell, state in
-            var bg = UIBackgroundConfiguration.listCell().updated(for: state)
-            bg.backgroundColor = state.isHighlighted || state.isSelected ? Palette.controlFill : .clear
-            bg.cornerRadius = 16
-            bg.backgroundInsets = NSDirectionalEdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8)
-            cell.backgroundConfiguration = bg
+            self.reconfigure(.review)
         }
     }
 
@@ -263,7 +217,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     }
 
     private func headerButton(_ section: Section) -> UIButton? {
-        guard section != .agents, section != .background else { return nil }
+        guard section != .agents, section != .background, section != .review else { return nil }
         let button = UIButton(configuration: {
             var c = UIButton.Configuration.glass()
             c.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))
@@ -329,13 +283,13 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
 
         var s = NSDiffableDataSourceSnapshot<Section, Item>()
         let row = app.row(chatId)
-        let details: [Detail] = row?.project == nil ? [.device] : [.device, .project, .branch]
-        s.appendSections([.details])
-        s.appendItems(details.map { .detail($0) }, toSection: .details)
-        let key = [row?.deviceName, row?.project?.name, row?.branch].map { $0 ?? "" }.joined(separator: "|")
-        if key != detailKey {
-            detailKey = key
-            changed += details.map { .detail($0) }
+        if row?.project != nil {
+            s.appendSections([.review])
+            s.appendItems([.header(.review), .review], toSection: .review)
+            if let branch = row?.branch, branch != reviewKey {
+                reviewKey = branch
+                changed.append(.review)
+            }
         }
         if !ordered.isEmpty {
             s.appendSections([.agents])
@@ -369,7 +323,6 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         switch dataSource.itemIdentifier(for: indexPath) {
         case .header, .empty, nil: false
         case let .agent(id): agents[id]?.docId != nil
-        case let .detail(d): d == .branch
         default: true
         }
     }
@@ -392,9 +345,9 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             open?(TerminalViewController(app: app, chatId: chatId, tab: tab))
         case let .action(a):
             perform(a)
-        case .detail(.branch):
+        case .review:
             open?(ChatChangesViewController(app: app, chatId: chatId))
-        case .header, .empty, .detail:
+        case .header, .empty:
             break
         }
     }
@@ -624,6 +577,33 @@ final class CompanionCell: UICollectionViewListCell {
         chevron.isHidden = false
         accessibilityIdentifier = "companion-terminal"
         accessibilityLabel = "\(tab.name), \(trailing.text ?? "")"
+        setNeedsLayout()
+    }
+
+    /// The checkout's branch and its uncommitted size, `+868 −56 ~22`.
+    func configure(branch: String?, stats: (UInt64, UInt64, UInt64)?) {
+        accent = false
+        styleText()
+        tile.backgroundColor = Palette.chip
+        icon.image = UIImage(systemName: "arrow.triangle.branch", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        icon.tintColor = Palette.secondary
+        icon.isHidden = false
+        glyph.isHidden = true
+        title.text = branch ?? "Changes"
+        trailing.text = nil
+        if case let (add, del, files)? = stats, add + del > 0 {
+            detail.text = "Uncommitted changes"
+            let text = NSMutableAttributedString(string: "+\(SizePill.short(add))", attributes: [.foregroundColor: Palette.success])
+            text.append(NSAttributedString(string: " −\(SizePill.short(del))", attributes: [.foregroundColor: Palette.danger]))
+            if files > 0 { text.append(NSAttributedString(string: " ~\(SizePill.short(files))", attributes: [.foregroundColor: Palette.warning])) }
+            text.addAttribute(.font, value: Fonts.ui(.mono, TypeScale.size(13)), range: NSRange(location: 0, length: text.length))
+            trailing.attributedText = text
+        } else {
+            detail.text = stats == nil ? "Review changes" : "No uncommitted changes"
+        }
+        chevron.isHidden = false
+        accessibilityIdentifier = "companion-review"
+        accessibilityLabel = "\(title.text ?? ""), \(detail.text ?? "")"
         setNeedsLayout()
     }
 
