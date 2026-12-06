@@ -1408,6 +1408,9 @@ pub fn rows_for_entry(
                     .any(|chip| crate::attachments::chip_names_attachment(chip, &att.path))
         });
         let copy_text = (!text.trim().is_empty()).then(|| SharedString::from(text.clone()));
+        if mentions.is_empty() {
+            crate::markdown::selection::set_source(&entry.id, &text);
+        }
         let tree = mentions
             .is_empty()
             .then(|| Arc::new(crate::markdown::parser::parse_message(&user_markdown_source(&text))));
@@ -1624,8 +1627,13 @@ pub fn rows_for_entry(
                                 .get(range.start.min(end)..end)
                                 .unwrap_or_default();
                             let version = (fnv1a(bytes) << 1) | streaming as u64;
+                            let id = format!("{key}.{block_ix}");
+                            crate::markdown::selection::set_source(
+                                &id,
+                                std::str::from_utf8(bytes).unwrap_or_default(),
+                            );
                             rows.push(Row {
-                                id: format!("{key}.{block_ix}").into(),
+                                id: id.into(),
                                 version,
                                 turn_start: false,
                                 entry_id: entry_id.clone(),
@@ -2440,12 +2448,18 @@ const TOOL_IMAGE_PAD: f32 = 8.0;
 /// Analytic height an open chip's image strip adds (separator + frames).
 const TOOL_IMAGE_STRIP_HEIGHT: f32 = DETAIL_SEPARATOR + TOOL_IMAGE_HEIGHT + 2.0 * TOOL_IMAGE_PAD;
 
-/// The open image context menu: what to copy and where it lives.
-struct ImageMenu {
-    path: String,
-    devices: Vec<String>,
+/// The open right-click menu (an image's, a message's): label, icon, action.
+struct ContextMenu {
+    items: Vec<(&'static str, &'static str, MenuAction)>,
     position: Point<Pixels>,
     active: Option<usize>,
+}
+
+#[derive(Clone)]
+enum MenuAction {
+    Copy(String),
+    /// The original file (not the preview), tried on `devices` in order.
+    CopyImage { path: String, devices: Vec<String> },
 }
 
 /// Spawn chips never expand, so they never preview images either.
@@ -3620,8 +3634,8 @@ pub struct Transcript {
     /// Expanded tool chips' image previews; freed shortly after collapse.
     tool_images: crate::tool_images::ToolImages,
     /// Right-click menu over any transcript image (Copy path / Copy image).
-    image_menu: crate::popover::Popup<ImageMenu>,
-    image_menu_focus: gpui::FocusHandle,
+    context_menu: crate::popover::Popup<ContextMenu>,
+    context_menu_focus: gpui::FocusHandle,
     image_copy: Option<Task<()>>,
     /// In-flight ReadAttachmentChunk loads, keyed by device, path and validation
     /// policy; results land in the global attachment cache.
@@ -3939,8 +3953,8 @@ impl Transcript {
             diagram_worker: None,
             diagram_zoom: None,
             tool_images: Default::default(),
-            image_menu: Default::default(),
-            image_menu_focus: cx.focus_handle(),
+            context_menu: Default::default(),
+            context_menu_focus: cx.focus_handle(),
             image_copy: None,
             attachment_loads: HashMap::new(),
             visuals: HashMap::new(),
@@ -6011,7 +6025,7 @@ impl Transcript {
                                 crate::file_icons::FileIconIdentity::directory(&row.path, expanded),
                                 theme.appearance,
                             )
-                            .size(px(14.0))
+                            .size(px(16.0))
                             .flex_none(),
                         )
                         .child(
@@ -6034,14 +6048,14 @@ impl Transcript {
                         };
                         line.on_click(move |_, window, cx| open(source_path.clone(), window, cx))
                             .when(has_dirs || row.depth > 0, |el| {
-                                el.child(div().size(px(14.0)).flex_none())
+                                el.child(div().size(px(16.0)).flex_none())
                             })
                             .child(
                                 crate::file_icons::icon(
                                     crate::file_icons::FileIconIdentity::file(&row.path),
                                     theme.appearance,
                                 )
-                                .size(px(14.0))
+                                .size(px(16.0))
                                 .flex_none(),
                             )
                             .child(
@@ -6990,39 +7004,79 @@ impl Transcript {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.image_menu.open(ImageMenu {
-            path,
-            devices,
+        let items = vec![
+            ("Copy path", crate::icons::COPY, MenuAction::Copy(path.clone())),
+            ("Copy image", crate::icons::FILE_IMAGE, MenuAction::CopyImage { path, devices }),
+        ];
+        self.open_context_menu(items, position, window, cx);
+    }
+
+    /// A message's menu: the selection and the whole message, as Markdown.
+    fn open_message_menu(
+        &mut self,
+        entry_id: &SharedString,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut items = Vec::new();
+        if let Some(text) = crate::markdown::selection::selected_markdown() {
+            items.push(("Copy", crate::icons::COPY, MenuAction::Copy(text)));
+        }
+        if let Some(text) = self
+            .rows
+            .iter()
+            .rev()
+            .find(|row| &row.entry_id == entry_id && row.copy_text.is_some())
+            .and_then(|row| row.copy_text.clone())
+        {
+            items.push(("Copy message", crate::icons::LUCIDE_FILE_TEXT, MenuAction::Copy(text.into())));
+        }
+        if !items.is_empty() {
+            self.open_context_menu(items, position, window, cx);
+        }
+    }
+
+    fn open_context_menu(
+        &mut self,
+        items: Vec<(&'static str, &'static str, MenuAction)>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu.open(ContextMenu {
+            items,
             position,
             active: None,
         });
-        window.focus(&self.image_menu_focus, cx);
+        window.focus(&self.context_menu_focus, cx);
         cx.notify();
     }
 
-    fn close_image_menu(&mut self, cx: &mut Context<Self>) {
-        if self.image_menu.begin_close() {
-            crate::popover::reap_popup(cx, |this: &mut Self| &mut this.image_menu);
+    fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.begin_close() {
+            crate::popover::reap_popup(cx, |this: &mut Self| &mut this.context_menu);
             cx.notify();
         }
     }
 
-    fn image_menu_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+    fn context_menu_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
         use crate::popover::MenuKey;
-        let Some(menu) = self.image_menu.open_mut() else {
+        let Some(menu) = self.context_menu.open_mut() else {
             return;
         };
+        let len = menu.items.len();
         match crate::popover::classify_key(
             &event.keystroke.key,
             event.keystroke.modifiers.platform,
             event.keystroke.modifiers.control,
         ) {
-            MenuKey::Escape => self.close_image_menu(cx),
-            MenuKey::Up => menu.active = crate::popover::menu_step(menu.active, 2, -1),
-            MenuKey::Down => menu.active = crate::popover::menu_step(menu.active, 2, 1),
+            MenuKey::Escape => self.close_context_menu(cx),
+            MenuKey::Up => menu.active = crate::popover::menu_step(menu.active, len, -1),
+            MenuKey::Down => menu.active = crate::popover::menu_step(menu.active, len, 1),
             MenuKey::Enter => {
                 if let Some(action) = menu.active {
-                    self.dispatch_image_menu(action, cx);
+                    self.dispatch_context_menu(action, cx);
                 }
             }
             _ => return,
@@ -7031,16 +7085,19 @@ impl Transcript {
         cx.notify();
     }
 
-    fn dispatch_image_menu(&mut self, action: usize, cx: &mut Context<Self>) {
-        let Some(menu) = self.image_menu.as_open() else {
+    fn dispatch_context_menu(&mut self, action: usize, cx: &mut Context<Self>) {
+        let Some(action) = self
+            .context_menu
+            .as_open()
+            .and_then(|menu| menu.items.get(action))
+            .map(|item| item.2.clone())
+        else {
             return;
         };
-        let (path, devices) = (menu.path.clone(), menu.devices.clone());
-        self.close_image_menu(cx);
+        self.close_context_menu(cx);
         match action {
-            0 => cx.write_to_clipboard(gpui::ClipboardItem::new_string(path)),
-            1 => self.copy_image(path, devices, cx),
-            _ => {}
+            MenuAction::Copy(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
+            MenuAction::CopyImage { path, devices } => self.copy_image(path, devices, cx),
         }
     }
 
@@ -7088,26 +7145,20 @@ impl Transcript {
         }));
     }
 
-    fn render_image_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let menu = self.image_menu.get()?;
+    fn render_context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.context_menu.get()?;
         let theme = Theme::of(cx).for_popup();
         let mut card = crate::popover::popover_card(&theme)
             .id("transcript-image-menu-card")
-            .track_focus(&self.image_menu_focus)
+            .track_focus(&self.context_menu_focus)
             .role(gpui::Role::Menu)
             .w(px(190.0))
             .flex()
             .flex_col()
-            .on_key_down(cx.listener(|this, event, _, cx| this.image_menu_key(event, cx)))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_image_menu(cx)))
+            .on_key_down(cx.listener(|this, event, _, cx| this.context_menu_key(event, cx)))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_context_menu(cx)))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        for (index, (label, icon)) in [
-            ("Copy path", crate::icons::COPY),
-            ("Copy image", crate::icons::FILE_IMAGE),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (index, &(label, icon, _)) in menu.items.iter().enumerate() {
             let id = SharedString::from(format!("transcript-image-menu-{index}"));
             card = card.child(
                 crate::popover::menu_row(&theme, menu.active == Some(index), id.clone())
@@ -7115,7 +7166,7 @@ impl Transcript {
                     .role(gpui::Role::MenuItem)
                     .aria_label(label)
                     .on_click(
-                        cx.listener(move |this, _, _, cx| this.dispatch_image_menu(index, cx)),
+                        cx.listener(move |this, _, _, cx| this.dispatch_context_menu(index, cx)),
                     )
                     .child(
                         crate::icons::icon(icon)
@@ -7129,7 +7180,7 @@ impl Transcript {
             "transcript-image-menu",
             menu.position,
             card.into_any_element(),
-            self.image_menu.closing_since(),
+            self.context_menu.closing_since(),
         ))
     }
 
@@ -8650,8 +8701,23 @@ impl Transcript {
         });
         let entry_id = row.entry_id.clone();
         let row_id = row.id.clone();
+        let menu_entry = matches!(
+            row.kind,
+            RowKind::User { .. } | RowKind::Markdown { .. } | RowKind::LiveMarkdown { .. }
+        )
+        .then(|| row.entry_id.clone());
         let outer = div()
             .id(row.id.clone())
+            // Links and images open their own menus and stop the event first.
+            .when_some(menu_entry, |el, entry| {
+                el.on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_message_menu(&entry, event.position, window, cx);
+                    }),
+                )
+            })
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered {
                     let next = Some((row_id.clone(), entry_id.clone()));
@@ -10442,7 +10508,7 @@ fn detail_body(
                             crate::file_icons::FileIconIdentity::file(&stat.path),
                             theme.appearance,
                         )
-                        .size(px(14.0))
+                        .size(px(16.0))
                         .flex_none(),
                     )
                     .child(
@@ -10772,7 +10838,7 @@ fn chip_header_row(
                         })
                         .child(
                             div()
-                                .size(px(20.0))
+                                .size(px(22.0))
                                 .flex_none()
                                 .flex()
                                 .items_center()
@@ -10784,7 +10850,7 @@ fn chip_header_row(
                                         crate::file_icons::FileIconIdentity::file(path),
                                         theme.appearance,
                                     )
-                                    .size(px(14.0)),
+                                    .size(px(16.0)),
                                 ),
                         )
                         .child(
@@ -11919,7 +11985,7 @@ impl Render for Transcript {
             .child(content)
             .child(rail);
         let root = root
-            .children(self.render_image_menu(cx))
+            .children(self.render_context_menu(cx))
             // The main and side chats' bars are the shell's, over the fade it
             // lays across their tops; a subagent tab fades only its list.
             .children(
@@ -18022,7 +18088,7 @@ impl Transcript {
         let devices = self.image_host(cx).0.into_iter().collect();
         self.open_image_menu(path, devices, gpui::point(px(420.), px(260.)), window, cx);
         if let Some(action) = action {
-            self.dispatch_image_menu(action, cx);
+            self.dispatch_context_menu(action, cx);
         }
     }
 }

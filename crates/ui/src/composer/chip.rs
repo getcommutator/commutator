@@ -20,7 +20,7 @@ pub(super) const CHIP_TRAILING_PAD: &str = "\u{00A0}\u{00A0}";
 /// same whatever the interface font. The label keeps the surrounding font.
 pub(crate) const CHIP_PAD_FAMILY: &str = "Geist";
 /// The icon sits at this size in its well.
-const CHIP_ICON_SIZE: f32 = 14.0;
+const CHIP_ICON_SIZE: f32 = 16.0;
 
 /// What a chip refers to; it picks the chip's icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,7 +218,7 @@ pub(crate) fn paint_chip(
         BorderStyle::default(),
     ));
     // The icon follows the chip's size, so chips on a small line stay tidy.
-    let side = px(CHIP_ICON_SIZE).min(well - px(4.0));
+    let side = px(CHIP_ICON_SIZE).min(well - px(2.0));
     let bounds = Bounds::new(
         well_bounds.origin + point((well - side) / 2.0, (well - side) / 2.0),
         size(side, side),
