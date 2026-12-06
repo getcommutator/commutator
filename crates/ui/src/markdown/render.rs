@@ -52,6 +52,8 @@ const CODE_SCROLLBAR_HIT_HEIGHT: f32 = 10.0;
 // the header row is weight-700 per `table.headerWeight`.
 /// Uniform cell padding in px (commutator `table.cellPadding`).
 pub const TABLE_CELL_PADDING: f32 = 12.0;
+/// A cell's top and bottom padding (GitHub's 6px: rows stay compact).
+pub const TABLE_CELL_PADDING_Y: f32 = 6.0;
 /// Hairline between rows in px (commutator `table.gap`).
 pub const TABLE_DIVIDER: f32 = 1.0;
 /// Header row font weight (commutator `table.headerWeight` = 700).
@@ -522,10 +524,10 @@ pub fn render_tree(
     div()
         .flex()
         .flex_col()
-        .gap(px(MD_BLOCK_GAP))
         .children(tree.blocks.iter().enumerate().map(|(ix, top)| {
             let document = highlight(ix);
-            render_block(
+            let gap = if ix == 0 { 0.0 } else { block_top_gap(&top.block) };
+            div().pt(px(gap)).child(render_block(
                 &top.block,
                 ix,
                 ix,
@@ -535,7 +537,7 @@ pub fn render_tree(
                 document
                     .as_deref()
                     .map(|document| document.lines.as_slice()),
-            )
+            ))
         }))
         .into_any_element()
 }
@@ -621,7 +623,18 @@ fn render_block_in_list(
         ),
         Block::Heading { level, runs } => {
             let (size, line) = heading_metrics(*level);
-            text_element(runs, size, line, true, top_ix, ix, opts, theme, window)
+            let text = text_element(runs, size, line, true, top_ix, ix, opts, theme, window);
+            // H1 and H2 close with a hairline, as GitHub's do.
+            if *level <= 2 {
+                div()
+                    .pb(px(6.0))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(text)
+                    .into_any_element()
+            } else {
+                text
+            }
         }
         Block::CodeBlock { language, code } => render_code_block(
             language.as_deref(),
@@ -633,33 +646,33 @@ fn render_block_in_list(
             highlight,
         ),
         Block::Math { tex } => render_math_block(tex, top_ix, ix, opts, theme, highlight),
-        Block::BlockQuote { children } => div()
-            // Accent-tinted quote: indigo rail + a whisper of the same hue
-            // behind it (the inline-code treatment, dialed down).
-            .border_l_2()
-            .border_color(theme.accent.opacity(0.6))
-            .bg(theme.accent.opacity(0.05))
-            .rounded_tr(px(6.0))
-            .rounded_br(px(6.0))
-            .pl(px(12.0))
-            .pr(px(10.0))
-            .py(px(6.0))
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .text_color(theme.text_muted)
-            .children(children.iter().enumerate().map(|(ci, child)| {
-                render_block(
-                    child,
-                    top_ix,
-                    quote_child_ix(ix, ci),
-                    opts,
-                    theme,
-                    window,
-                    None,
-                )
-            }))
-            .into_any_element(),
+        // GitHub's quote: a neutral 4px rail, no fill, the text muted.
+        Block::BlockQuote { children } => {
+            let quoted = Theme {
+                text: theme.text_muted,
+                ..theme.clone()
+            };
+            div()
+                .border_l_4()
+                .border_color(theme.text.opacity(0.18))
+                .pl(px(14.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .text_color(theme.text_muted)
+                .children(children.iter().enumerate().map(|(ci, child)| {
+                    render_block(
+                        child,
+                        top_ix,
+                        quote_child_ix(ix, ci),
+                        opts,
+                        &quoted,
+                        window,
+                        None,
+                    )
+                }))
+                .into_any_element()
+        }
         Block::List {
             ordered_start,
             items,
@@ -740,12 +753,15 @@ fn render_block_in_list(
                         .into_any_element()
                 } else {
                     match ordered_start {
+                        // Markers in the text's color, numbers right-aligned
+                        // against the text (GitHub's).
                         Some(start) => div()
                             .flex_none()
                             .min_w(px(18.0))
+                            .text_right()
                             .text_size(crate::typography::ui_rems(MD_TEXT_SIZE * opts.scale))
                             .line_height(crate::typography::ui_rems(MD_LINE_HEIGHT * opts.scale))
-                            .text_color(theme.accent)
+                            .text_color(theme.text)
                             .child(SharedString::from(format!("{}.", start + item_ix as u64)))
                             .into_any_element(),
                         None => div()
@@ -760,15 +776,15 @@ fn render_block_in_list(
                             .child({
                                 let bullet = div().ml(px(1.0)).w(px(5.0)).h(px(5.0));
                                 match depth {
-                                    0 => bullet.rounded_full().bg(theme.accent),
+                                    0 => bullet.rounded_full().bg(theme.text),
                                     // A ring reads smaller than a disc: one px wider.
                                     1 => bullet
                                         .w(px(6.0))
                                         .h(px(6.0))
                                         .rounded_full()
                                         .border_1()
-                                        .border_color(theme.accent),
-                                    _ => bullet.bg(theme.accent),
+                                        .border_color(theme.text),
+                                    _ => bullet.bg(theme.text),
                                 }
                             })
                             .into_any_element(),
@@ -813,10 +829,18 @@ fn render_block_in_list(
             rows,
             align,
         } => render_table(header, rows, align, top_ix, ix, opts, theme, window),
+        // A section break, as GitHub's: a 3px bar with room on both sides
+        // (12 here plus the block gap reads as GitHub's 24).
         Block::Rule => div()
-            .h(px(1.0))
+            .py(px(12.0))
             .w_full()
-            .bg(theme.border)
+            .child(
+                div()
+                    .h(px(3.0))
+                    .w_full()
+                    .rounded(px(1.5))
+                    .bg(theme.text.opacity(0.14)),
+            )
             .into_any_element(),
     }
 }
@@ -891,11 +915,34 @@ fn render_math_block(
 }
 
 /// Heading scale in three real steps over the 15/24 body.
+/// Heading size and line height by level: GitHub's steps (2, 1.5, 1.25, 1,
+/// .875, .85 em), the top two eased for a chat column.
 fn heading_metrics(level: u8) -> (f32, f32) {
     match level {
-        1 => (22.0, 30.0),
-        2 => (18.0, 26.0),
-        _ => (MD_TEXT_SIZE, MD_LINE_HEIGHT),
+        1 => (26.0, 34.0),
+        2 => (21.0, 28.0),
+        3 => (18.0, 26.0),
+        4 => (MD_TEXT_SIZE, MD_LINE_HEIGHT),
+        5 => (14.0, 22.0),
+        _ => (13.0, 20.0),
+    }
+}
+
+/// The room above a heading that follows other blocks (in place of
+/// [`MD_BLOCK_GAP`]): a new section breathes, as on GitHub (24px).
+pub fn heading_top_gap(level: u8) -> f32 {
+    match level {
+        1 | 2 => 24.0,
+        3 => 20.0,
+        _ => 16.0,
+    }
+}
+
+/// [`MD_BLOCK_GAP`], or a heading's [`heading_top_gap`].
+pub fn block_top_gap(block: &Block) -> f32 {
+    match block {
+        Block::Heading { level, .. } => heading_top_gap(*level),
+        _ => MD_BLOCK_GAP,
     }
 }
 
@@ -1105,17 +1152,29 @@ fn render_table(
     // rows are the only paint (`table.gap` = 1, borderColor white@10%); the
     // theme's headerBackground is transparent and its radius 0, so there is no
     // header fill, outer box, or rounding.
+    // GitHub's grid: as wide as its content (up to the column), boxed, with
+    // a rule between cells, a faint header and striped rows.
     let hairline = table_hairline();
+    let natural_width: f32 = geo.naturals.iter().sum::<f32>() + 2.0;
     let mut inner = div()
         .flex()
         .flex_col()
         .w_full()
-        .min_w(px(geo.min_table_width));
+        .max_w(px(natural_width.max(geo.min_table_width)))
+        .min_w(px(geo.min_table_width))
+        .border_1()
+        .border_color(hairline);
     for (r, row) in flats.iter().enumerate() {
         if r > 0 {
             inner = inner.child(div().flex_none().h(px(TABLE_DIVIDER)).w_full().bg(hairline));
         }
-        let mut row_el = div().flex().flex_row();
+        let data_row = if has_header { r.checked_sub(1) } else { Some(r) };
+        let fill = match data_row {
+            None => Some(theme.text.opacity(0.04)),
+            Some(i) if i % 2 == 1 => Some(theme.text.opacity(0.025)),
+            Some(_) => None,
+        };
+        let mut row_el = div().flex().flex_row().when_some(fill, |el, fill| el.bg(fill));
         for (c, cell_flat) in row.iter().enumerate() {
             let mut cell = div()
                 // A cell's content never paints into its neighbors: a formula
@@ -1126,7 +1185,9 @@ fn render_table(
                 .flex_shrink(geo.naturals[c])
                 .flex_basis(px(0.0))
                 .min_w(px(geo.minimums[c]))
-                .p(px(TABLE_CELL_PADDING))
+                .px(px(TABLE_CELL_PADDING))
+                .py(px(TABLE_CELL_PADDING_Y))
+                .when(c > 0, |cell| cell.border_l_1().border_color(hairline))
                 .text_size(crate::typography::ui_rems(MD_TEXT_SIZE * opts.scale))
                 .line_height(crate::typography::ui_rems(MD_LINE_HEIGHT * opts.scale));
             // A centered or right-aligned line shifts its glyphs but not the

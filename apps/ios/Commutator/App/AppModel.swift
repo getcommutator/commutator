@@ -228,10 +228,12 @@ final class AppModel {
     /// own New Chat): `draftInProject` leaves it.
     var projectPicked = false
 
-    /// A new chat asked for from an open chat: in that chat's project.
+    /// A new chat asked for from an open chat: in that chat's project, else
+    /// in the project Chats is filtered to.
     func draftInProject(of chatId: String?) {
         if projectPicked { projectPicked = false; return }
-        guard let chatId, let projectId = session(chatId)?.projectId else { return }
+        let filtered = sessionsView == .chats ? activityProject.flatMap { id in frontPage.projects.first { $0.id == id } } : nil
+        guard let projectId = chatId.flatMap({ session($0)?.projectId }) ?? filtered.flatMap({ $0.projectIds[$0.main.id] }) else { return }
         if lastDraft.projectId != projectId { lastDraft.branch = nil }
         lastDraft.projectId = projectId
         lastDraft.hostId = nil

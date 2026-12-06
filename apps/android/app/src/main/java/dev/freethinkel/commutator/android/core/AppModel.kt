@@ -588,10 +588,12 @@ class AppModel(private val app: Application) {
     /** The next new chat's project was just picked on purpose: [draftInProject] leaves it. */
     private var projectPicked = false
 
-    /** A new chat asked for while `chatId` is open: in that chat's project. */
+    /** A new chat asked for while `chatId` is open: in that chat's project, else in Chats' filtered project. */
     fun draftInProject(chatId: String?) {
         if (projectPicked) return run { projectPicked = false }
-        val projectId = chatId?.let { row(it) }?.project?.id ?: return
+        val projectId = chatId?.let { row(it) }?.project?.id
+            ?: _projects.value.takeUnless { _projectsView.value }?.firstOrNull { it.id == _activityProject.value }?.mainSpace
+            ?: return
         lastDraft = lastDraft.copy(projectId = projectId, hostId = null, branch = if (lastDraft.projectId == projectId) lastDraft.branch else null)
         newChatIn = null
     }

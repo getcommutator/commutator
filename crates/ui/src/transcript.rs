@@ -2220,7 +2220,13 @@ pub fn top_gap_for(prev: Option<&Row>, row: &Row) -> f32 {
         is_md(&p.kind) && is_md(&row.kind) && part_prefix(&p.id) == part_prefix(&row.id)
     });
     if same_part_markdown {
-        render::MD_BLOCK_GAP
+        match &row.kind {
+            RowKind::Markdown { tree, block_ix } | RowKind::LiveMarkdown { tree, block_ix } => tree
+                .blocks
+                .get(*block_ix)
+                .map_or(render::MD_BLOCK_GAP, |top| render::block_top_gap(&top.block)),
+            _ => render::MD_BLOCK_GAP,
+        }
     } else if matches!(row.kind, RowKind::ToolGroup { .. })
         || prev.is_some_and(|row| matches!(row.kind, RowKind::ToolGroup { .. }))
     {
