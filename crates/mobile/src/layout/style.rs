@@ -103,7 +103,8 @@ pub(crate) struct TypeScale {
 
 pub(crate) const TYPE: TypeScale = TypeScale {
     body: (16.5, 25.0),
-    h: [(22.0, 29.0), (19.5, 27.0), (17.5, 25.0), (16.5, 25.0)],
+    // The desktop's steps (GitHub's): 1.75, 1.4, 1.2, 1 × body.
+    h: [(28.5, 36.0), (23.0, 30.0), (20.0, 28.0), (16.5, 25.0)],
     code: (13.5, 20.0),
     inline_code: 15.0,
     small: (13.5, 19.0),

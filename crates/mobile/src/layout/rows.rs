@@ -577,6 +577,8 @@ impl RowBuilder {
         state.source_hash = hash;
         state.streaming = streaming;
         let tree = if streaming { state.parser.display_tree() } else { state.parser.tree().clone() };
+        // ponytail: only `owner/repo#123`; `#123` and SHAs need the chat's repo, which this input lacks.
+        let tree = commutator_markdown::refs::link_github_refs(&tree, None).unwrap_or(tree);
         let mut next = Vec::with_capacity(tree.blocks.len());
         for (bi, block) in tree.blocks.iter().enumerate() {
             let copy = text.get(block.range.clone()).unwrap_or("").trim_end();
@@ -1383,7 +1385,7 @@ pub(crate) fn content_heap_bytes(content: &Content) -> usize {
             PBlock::Text(t) | PBlock::Heading(t) => t.p.heap_bytes() + math_bytes(t),
             PBlock::Code(c) => c.body.p.heap_bytes() + c.source.len() + c.label.as_ref().map_or(0, |l| l.p.heap_bytes()),
             PBlock::Math(m) => formula_bytes(&m.formula),
-            PBlock::Quote(children) => children.iter().map(block).sum(),
+            PBlock::Quote { children, .. } => children.iter().map(block).sum(),
             PBlock::List { items, .. } => items
                 .iter()
                 .map(|i| i.children.iter().map(block).sum::<usize>() + i.marker.as_ref().map_or(0, |m| m.p.heap_bytes()))

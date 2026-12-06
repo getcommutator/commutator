@@ -534,7 +534,7 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
                 }
             }
         }
-        Block::BlockQuote { children } => {
+        Block::BlockQuote { children, .. } => {
             let mark = out.len();
             for (ix, child) in children.iter().enumerate() {
                 if ix > 0 {

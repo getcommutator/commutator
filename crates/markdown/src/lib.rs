@@ -9,10 +9,11 @@
 pub mod copy;
 pub mod mend;
 pub mod parser;
+pub mod refs;
 
 pub use copy::selection_markdown;
 
 pub use parser::{
-    Block, BlockTree, IncrementalParser, InlineRun, InlineStyle, TopBlock, parse_full,
+    Alert, Block, BlockTree, IncrementalParser, InlineRun, InlineStyle, TopBlock, parse_full,
     parse_message,
 };

@@ -7,7 +7,7 @@
 //! height and its painted content can never disagree.
 
 use std::sync::Arc;
-use commutator_markdown::parser::{Block, InlineRun, InlineStyle, TableAlign};
+use commutator_markdown::parser::{Alert, Block, InlineRun, InlineStyle, TableAlign};
 use commutator_text::{InlineBox, OverflowWrap, PrepareOptions, Prepared, Span, WhiteSpace, WidthCache, line_growth};
 
 use super::display::{ColorRole, Decoration, DisplayBuilder, TextRun, WidgetKind};
@@ -327,7 +327,8 @@ pub(crate) enum PBlock {
     Heading(PText),
     Code(Box<PCode>),
     Math(Box<PMath>),
-    Quote(Vec<PBlock>),
+    /// A quote, or a GFM alert (its bar in the kind's color, its title first).
+    Quote { bar: ColorRole, children: Vec<PBlock> },
     List { items: Vec<PItem>, marker_w: f32 },
     Table(Box<PTable>),
     Rule,
@@ -582,9 +583,32 @@ pub(crate) fn prepare_block(ctx: &mut Ctx, block: &Block, depth: usize, muted: b
                 }
             }
         }
-        Block::BlockQuote { children } => PBlock::Quote(
-            children.iter().map(|b| prepare_block(ctx, b, depth, true)).collect(),
-        ),
+        // GitHub's: a plain quote's body muted, an alert's titled in its color.
+        Block::BlockQuote { alert, children } => {
+            let title = alert.map(|alert| {
+                let (role, label) = match alert {
+                    Alert::Note => (ColorRole::Accent, "Note"),
+                    Alert::Tip => (ColorRole::Success, "Tip"),
+                    Alert::Important => (ColorRole::Accent, "Important"),
+                    Alert::Warning => (ColorRole::Warning, "Warning"),
+                    Alert::Caution => (ColorRole::Danger, "Caution"),
+                };
+                let (size, lh) = TYPE.body;
+                let style = ctx.typo.style(Family::Sans, Weight::Semibold, false, size);
+                let lh = ctx.typo.px(lh);
+                (role, prepare_plain(ctx, label, style, lh, role, WhiteSpace::Pre))
+            });
+            let mut blocks: Vec<PBlock> =
+                children.iter().map(|b| prepare_block(ctx, b, depth, muted || alert.is_none())).collect();
+            let bar = match title {
+                Some((role, title)) => {
+                    blocks.insert(0, PBlock::Text(title));
+                    role
+                }
+                None => ColorRole::QuoteBar,
+            };
+            PBlock::Quote { bar, children: blocks }
+        }
         Block::List { ordered_start, items } => {
             let (size, lh) = TYPE.body;
             let style = ctx.typo.style(Family::Sans, Weight::Regular, false, size);
@@ -606,7 +630,9 @@ pub(crate) fn prepare_block(ctx: &mut Ctx, block: &Block, depth: usize, muted: b
                             Some(start) => format!("{}.", start + i as u64),
                             None => ["•", "◦", "▪"][depth.min(2)].to_owned(),
                         };
-                        let m = prepare_plain(ctx, &label, style, lh, ColorRole::TextSecondary, WhiteSpace::Pre);
+                        // In the text's color, as GitHub's.
+                        let role = if muted { ColorRole::TextSecondary } else { ColorRole::Text };
+                        let m = prepare_plain(ctx, &label, style, lh, role, WhiteSpace::Pre);
                         marker_w = marker_w.max(m.p.max_content_width() + ctx.typo.px(8.0));
                         Some(m)
                     };
@@ -819,11 +845,7 @@ pub(crate) mod geom {
     pub const PARA_GAP: f32 = 10.0;
     pub const ITEM_GAP: f32 = 5.0;
     pub const QUOTE_INDENT: f32 = 15.0;
-    pub const QUOTE_BAR: f32 = 3.0;
-    /// The desktop quote's padding inside its fill: 6 above and below, 10 right.
-    pub const QUOTE_PAD_Y: f32 = 6.0;
-    pub const QUOTE_PAD_RIGHT: f32 = 10.0;
-    pub const QUOTE_RADIUS: f32 = 6.0;
+    pub const QUOTE_BAR: f32 = 4.0;
     pub const CODE_HEADER: f32 = 32.0;
     pub const CODE_PAD_X: f32 = 14.0;
     pub const CODE_PAD_BOTTOM: f32 = 12.0;
@@ -1000,18 +1022,14 @@ pub(crate) fn place(block: &PBlock, px: Px, x: f32, y: f32, width: f32, out: Opt
         PBlock::Text(t) | PBlock::Heading(t) => place_text(t, x, y, width, out),
         PBlock::Code(c) => place_code(c, px, x, y, width, out),
         PBlock::Math(m) => place_math(m, px, x, y, width, out),
-        PBlock::Quote(children) => {
-            // The desktop quote: a whisper fill behind the bar and the padded children.
+        PBlock::Quote { bar, children } => {
+            // GitHub's: a bar beside the children, no fill.
             let indent = px.v(QUOTE_INDENT);
-            let pad = px.v(QUOTE_PAD_Y);
-            let inner_w = (width - indent - px.v(QUOTE_PAD_RIGHT)).max(1.0);
-            let inner = place_stack(children, px, x + indent, y + pad, inner_w, PARA_GAP, None);
-            let h = inner + pad * 2.0;
+            let inner_w = (width - indent).max(1.0);
+            let mut out = out;
+            let h = place_stack(children, px, x + indent, y, inner_w, PARA_GAP, out.as_deref_mut());
             if let Some(out) = out {
-                // Filled first: the children's own boxes (code blocks) paint over it.
-                out.fill(x, y, width, h, px.v(QUOTE_RADIUS), ColorRole::QuoteBackground);
-                place_stack(children, px, x + indent, y + pad, inner_w, PARA_GAP, Some(&mut *out));
-                out.fill(x, y, px.v(QUOTE_BAR), h, px.v(QUOTE_BAR) / 2.0, ColorRole::QuoteBar);
+                out.fill(x, y, px.v(QUOTE_BAR), h, 0.0, *bar);
             }
             h
         }
@@ -1055,7 +1073,9 @@ pub(crate) fn place(block: &PBlock, px: Px, x: f32, y: f32, width: f32, out: Opt
         PBlock::Rule => {
             let h = px.v(RULE_HEIGHT);
             if let Some(out) = out {
-                out.fill(x, y + (h / 2.0).floor(), width, 1.0, 0.0, ColorRole::Rule);
+                // GitHub's: a 3pt bar, not a hairline.
+                let t = px.v(3.0);
+                out.fill(x, y + ((h - t) / 2.0).floor(), width, t, t / 2.0, ColorRole::QuoteBar);
             }
             h
         }

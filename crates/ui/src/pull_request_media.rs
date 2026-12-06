@@ -171,7 +171,8 @@ fn link_references(tree: BlockTree, refs: &[commutator_proto::ChangeRequestRefer
         match b {
             Block::Paragraph { runs: r } => Block::Paragraph { runs: runs(r, refs) },
             Block::Heading { level, runs: r } => Block::Heading { level: *level, runs: runs(r, refs) },
-            Block::BlockQuote { children } => Block::BlockQuote {
+            Block::BlockQuote { alert, children } => Block::BlockQuote {
+                alert: *alert,
                 children: children.iter().map(|c| block(c, refs)).collect(),
             },
             Block::List { ordered_start, items } => Block::List {

@@ -15,6 +15,8 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
+/// A GFM alert's kind (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`).
+pub use pulldown_cmark::BlockQuoteKind as Alert;
 use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
 };
@@ -81,6 +83,8 @@ pub enum Block {
         code: String,
     },
     BlockQuote {
+        /// A GFM alert (`> [!NOTE]` and the rest); `None` is a plain quote.
+        alert: Option<Alert>,
         children: Vec<Block>,
     },
     List {
@@ -144,6 +148,8 @@ pub(crate) fn options() -> Options {
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_MATH
+        | Options::ENABLE_GFM
+        | Options::ENABLE_FOOTNOTES
 }
 
 /// Parse a whole source into a [`BlockTree`].
@@ -1437,7 +1443,8 @@ fn parse_started_block(cur: &mut Cursor) -> Vec<Block> {
             }
             vec![Block::CodeBlock { language, code }]
         }
-        Tag::BlockQuote(_) => vec![Block::BlockQuote {
+        Tag::BlockQuote(alert) => vec![Block::BlockQuote {
+            alert,
             children: parse_block_sequence(cur),
         }],
         Tag::List(ordered_start) => {
@@ -1481,6 +1488,23 @@ fn parse_started_block(cur: &mut Cursor) -> Vec<Block> {
                     Some(_) => {}
                 }
             }
+            // `<details>`/`<summary>` markup: the summary as a bold line, the
+            // tags dropped, the body shown open.
+            // ponytail: no collapsing; needs per-block open state in every renderer.
+            if let Some(summary) = details_summary(&text) {
+                return summary
+                    .map(|text| Block::Paragraph {
+                        runs: vec![InlineRun {
+                            text: format!("▾ {text}"),
+                            style: InlineStyle {
+                                bold: true,
+                                ..InlineStyle::default()
+                            },
+                        }],
+                    })
+                    .into_iter()
+                    .collect();
+            }
             let text = text.trim_end_matches('\n').to_string();
             if text.is_empty() {
                 Vec::new()
@@ -1493,8 +1517,57 @@ fn parse_started_block(cur: &mut Cursor) -> Vec<Block> {
                 }]
             }
         }
-        // Transparent containers (footnote definitions when enabled, etc.).
+        // A footnote stays where it's written, its first line led by its mark.
+        Tag::FootnoteDefinition(label) => {
+            let mut blocks = parse_block_sequence(cur);
+            if let Some(Block::Paragraph { runs }) = blocks.first_mut() {
+                runs.insert(
+                    0,
+                    InlineRun {
+                        text: format!("{} ", footnote_mark(&label)),
+                        style: InlineStyle::default(),
+                    },
+                );
+            }
+            blocks
+        }
+        // Transparent containers.
         _ => parse_block_sequence(cur),
+    }
+}
+
+/// An HTML block that is only `<details>`/`<summary>` markup: `Some` with
+/// the summary's text, if it has one; `None` for any other HTML.
+fn details_summary(html: &str) -> Option<Option<String>> {
+    let mut rest = html.trim();
+    let mut summary = None;
+    while !rest.is_empty() {
+        let lower = rest.to_ascii_lowercase();
+        if lower.starts_with("<summary") {
+            let open = rest.find('>')? + 1;
+            let close = lower.find("</summary>")?;
+            let text = rest.get(open..close)?.trim();
+            if !text.is_empty() {
+                summary = Some(text.to_string());
+            }
+            rest = rest[close + "</summary>".len()..].trim_start();
+        } else if lower.starts_with("<details") || lower.starts_with("</details") {
+            rest = rest[rest.find('>')? + 1..].trim_start();
+        } else {
+            return None;
+        }
+    }
+    Some(summary)
+}
+
+/// A footnote's mark: a numeric label in superscript digits (`[^12]` → `¹²`,
+/// GitHub's look), any other label bracketed.
+fn footnote_mark(label: &str) -> String {
+    const SUP: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+    if !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()) {
+        label.bytes().map(|b| SUP[(b - b'0') as usize]).collect()
+    } else {
+        format!("[{label}]")
     }
 }
 
@@ -1742,7 +1815,7 @@ fn parse_inline_event(cur: &mut Cursor, runs: &mut Vec<InlineRun>, style: &Inlin
                 style,
             );
         }
-        Event::FootnoteReference(t) => push(runs, format!("[{t}]"), style.clone()),
+        Event::FootnoteReference(t) => push(runs, footnote_mark(&t), style.clone()),
         Event::Start(tag) => {
             let mut inner = style.clone();
             match tag {
@@ -2265,7 +2338,7 @@ fn formulas(blocks: &[Arc<TopBlock>]) -> usize {
     fn in_block(block: &Block) -> usize {
         match block {
             Block::Paragraph { runs: r } | Block::Heading { runs: r, .. } => runs(r),
-            Block::BlockQuote { children } => children.iter().map(in_block).sum(),
+            Block::BlockQuote { children, .. } => children.iter().map(in_block).sum(),
             Block::List { items, .. } => items.iter().flatten().map(in_block).sum(),
             Block::Table { header, rows, .. } => {
                 header.iter().map(|cell| runs(cell)).sum::<usize>()
@@ -2319,6 +2392,35 @@ fn strip_container_markers(mut line: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn alerts_and_footnotes() {
+        let tree = parse_full("> [!WARNING]\n> Hot.\n\nSee[^1] and[^n].\n\n[^1]: First.\n");
+        assert!(matches!(
+            &tree.blocks[0].block,
+            Block::BlockQuote { alert: Some(Alert::Warning), .. }
+        ));
+        let text = |ix: usize| match &tree.blocks[ix].block {
+            Block::Paragraph { runs } => runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(text(1), "See¹ and[^n].");
+        assert_eq!(text(2), "¹ First.");
+    }
+
+    #[test]
+    fn details_drop_their_tags() {
+        let tree = parse_full("<details>\n<summary>More</summary>\n\nBody.\n\n</details>\n\n<b>x</b>\n");
+        let texts: Vec<String> = tree
+            .blocks
+            .iter()
+            .map(|b| match &b.block {
+                Block::Paragraph { runs } => runs.iter().map(|r| r.text.as_str()).collect(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(texts, ["▾ More", "Body.", "<b>x</b>"]);
+    }
+
     use super::*;
 
     #[test]
@@ -2333,7 +2435,7 @@ mod tests {
                     .iter()
                     .flatten()
                     .for_each(|block| collect(block, tasks)),
-                Block::BlockQuote { children } => {
+                Block::BlockQuote { children, .. } => {
                     children.iter().for_each(|block| collect(block, tasks))
                 }
                 _ => {}
@@ -2732,7 +2834,7 @@ mod tests {
                         out.push_str(&r.text);
                     }
                 }
-                Block::BlockQuote { children } => children.iter().for_each(|c| walk(c, out)),
+                Block::BlockQuote { children, .. } => children.iter().for_each(|c| walk(c, out)),
                 Block::List { items, .. } => items.iter().flatten().for_each(|c| walk(c, out)),
                 _ => {}
             }
@@ -3225,7 +3327,7 @@ mod math_tests {
             ]
         );
         assert_eq!(items[1], [display("y")]);
-        let Block::BlockQuote { children } = &blocks("> q\n> $$z$$\n")[0] else {
+        let Block::BlockQuote { children, .. } = &blocks("> q\n> $$z$$\n")[0] else {
             panic!("quote");
         };
         assert_eq!(children, &[paragraph(vec![plain("q")]), display("z")]);
@@ -3384,7 +3486,7 @@ mod math_tests {
         assert_eq!(blocks("# h \\(\nx \\)")[1], paragraph(vec![plain("x )")]));
         assert_eq!(blocks("a \\(\n- x \\)").len(), 2);
         // Quoted paragraphs continue over their `>` lines.
-        let Block::BlockQuote { children } = &blocks("> \\[\n> x\n> \\]\n")[0] else {
+        let Block::BlockQuote { children, .. } = &blocks("> \\[\n> x\n> \\]\n")[0] else {
             panic!("quote");
         };
         assert_eq!(children, &[display("x")]);
@@ -3453,7 +3555,7 @@ mod math_tests {
             }
         );
         // Fences in a quote or a list item keep their spelling too.
-        let Block::BlockQuote { children } = &blocks("> ```\n> \\(x\\)\n> ```\n")[0] else {
+        let Block::BlockQuote { children, .. } = &blocks("> ```\n> \\(x\\)\n> ```\n")[0] else {
             panic!("quote");
         };
         assert_eq!(
@@ -3615,7 +3717,7 @@ mod math_tests {
     /// and no formula spans a heading or HTML block nested in one.
     #[test]
     fn latex_delimiters_follow_container_structure() {
-        let Block::BlockQuote { children } = &blocks(">     \\(x\\) code\n")[0] else {
+        let Block::BlockQuote { children, .. } = &blocks(">     \\(x\\) code\n")[0] else {
             panic!("quote");
         };
         assert_eq!(
@@ -3647,7 +3749,7 @@ mod math_tests {
         ] {
             assert_no_math(source);
         }
-        let Block::BlockQuote { children } =
+        let Block::BlockQuote { children, .. } =
             &blocks("> [r]: https://x.y/a,\\(b\\)\n>\n> see [w][r]\n")[0]
         else {
             panic!("quote");
@@ -3660,7 +3762,7 @@ mod math_tests {
             Some("https://x.y/a,(b)")
         );
         // Math still renders inside containers.
-        let Block::BlockQuote { children } = &blocks("> q \\(x\n> y\\) z\n")[0] else {
+        let Block::BlockQuote { children, .. } = &blocks("> q \\(x\n> y\\) z\n")[0] else {
             panic!("quote");
         };
         assert_eq!(
@@ -3836,7 +3938,7 @@ mod math_tests {
                             .filter(|run| run.style.code)
                             .map(|run| run.text.clone()),
                     ),
-                    Block::BlockQuote { children } => walk(children, out),
+                    Block::BlockQuote { children, .. } => walk(children, out),
                     Block::List { items, .. } => items.iter().for_each(|item| walk(item, out)),
                     _ => {}
                 }
@@ -3929,7 +4031,7 @@ mod math_tests {
             blocks
                 .iter()
                 .map(|block| match block {
-                    Block::BlockQuote { children } => 1 + depth(children),
+                    Block::BlockQuote { children, .. } => 1 + depth(children),
                     Block::List { items, .. } => {
                         1 + items.iter().map(|item| depth(item)).max().unwrap_or(0)
                     }

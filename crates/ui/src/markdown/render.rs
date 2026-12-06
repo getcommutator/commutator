@@ -24,7 +24,7 @@ use gpui::{
 
 use crate::theme::Theme;
 
-use super::parser::{Block, BlockTree, InlineRun, TableAlign};
+use super::parser::{Alert, Block, BlockTree, InlineRun, TableAlign};
 use super::veil::{RowVeil, apply_veil, slice_spans};
 
 /// Gap between markdown blocks inside one message (commutator mdBlockGap).
@@ -559,7 +559,7 @@ pub(crate) fn code_block_indices(block: &Block, ix: usize) -> Vec<usize> {
             // Display math falls back to a code block when zatex can't
             // render it, and scrolls like one when it's too wide.
             Block::CodeBlock { .. } | Block::Math { .. } => out.push(ix),
-            Block::BlockQuote { children } => {
+            Block::BlockQuote { children, .. } => {
                 for (child_ix, child) in children.iter().enumerate() {
                     collect(child, quote_child_ix(ix, child_ix), out);
                 }
@@ -579,6 +579,19 @@ pub(crate) fn code_block_indices(block: &Block, ix: usize) -> Vec<usize> {
     let mut indices = Vec::new();
     collect(block, ix, &mut indices);
     indices
+}
+
+/// A GFM alert's color, icon and label (GitHub's: blue, green, purple,
+/// yellow, red).
+fn alert_style(alert: Alert, theme: &Theme) -> (Hsla, &'static str, &'static str) {
+    use crate::icons::*;
+    match alert {
+        Alert::Note => (theme.terminal.ansi[4], INFO_CIRCLE, "Note"),
+        Alert::Tip => (theme.success, MAGIC_STICK_3, "Tip"),
+        Alert::Important => (theme.terminal.ansi[5], CHAT_ROUND_LINE, "Important"),
+        Alert::Warning => (theme.warning, DANGER_TRIANGLE, "Warning"),
+        Alert::Caution => (theme.danger, CLOSE_CIRCLE, "Caution"),
+    }
 }
 
 /// Render one block (top-level or nested). `top_ix` is the enclosing top-level
@@ -646,8 +659,39 @@ fn render_block_in_list(
             highlight,
         ),
         Block::Math { tex } => render_math_block(tex, top_ix, ix, opts, theme, highlight),
+        // A GFM alert: the rail in the kind's color under an icon + label,
+        // the body in the text color (GitHub's).
+        Block::BlockQuote {
+            alert: Some(alert),
+            children,
+        } => {
+            let (color, glyph, label) = alert_style(*alert, theme);
+            div()
+                .border_l_4()
+                .border_color(color)
+                .pl(px(14.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .text_size(crate::typography::ui_rems(MD_TEXT_SIZE * opts.scale))
+                        .line_height(crate::typography::ui_rems(MD_LINE_HEIGHT * opts.scale))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(color)
+                        .child(crate::icons::icon(glyph).size(px(16.0 * opts.scale)).text_color(color))
+                        .child(label),
+                )
+                .children(children.iter().enumerate().map(|(ci, child)| {
+                    render_block(child, top_ix, quote_child_ix(ix, ci), opts, theme, window, None)
+                }))
+                .into_any_element()
+        }
         // GitHub's quote: a neutral 4px rail, no fill, the text muted.
-        Block::BlockQuote { children } => {
+        Block::BlockQuote { children, .. } => {
             let quoted = Theme {
                 text: theme.text_muted,
                 ..theme.clone()
@@ -1036,6 +1080,9 @@ fn render_table(
 
     // Flatten every cell (cache-aware) and take per-column max-content widths.
     let text_system = window.text_system();
+    // Cells paint at `ui_rems`, which follows the interface's text size:
+    // measure at that size, or the table comes out too narrow and wraps.
+    let cell_font = crate::typography::ui_rems(MD_TEXT_SIZE * opts.scale).to_pixels(window.rem_size());
     let mut flats: Vec<Vec<Option<Rc<FlatText>>>> = Vec::with_capacity(all.len());
     let mut content = vec![0.0f32; cols];
     // Per column, the widest inline formula: a formula is atomic, so its
@@ -1114,7 +1161,7 @@ fn render_table(
                         super::link_presentation::present(
                             &flat,
                             px(560.),
-                            px(MD_TEXT_SIZE * opts.scale),
+                            cell_font,
                             window,
                             opts,
                         )
@@ -1129,7 +1176,7 @@ fn render_table(
                 };
                 let width = f32::from(
                     text_system
-                        .shape_line(line, px(MD_TEXT_SIZE * opts.scale), &flat.runs, None)
+                        .shape_line(line, cell_font, &flat.runs, None)
                         .width(),
                 );
                 if width > *natural {
@@ -1155,7 +1202,9 @@ fn render_table(
     // GitHub's grid: as wide as its content (up to the column), boxed, with
     // a rule between cells, a faint header and striped rows.
     let hairline = table_hairline();
-    let natural_width: f32 = geo.naturals.iter().sum::<f32>() + 2.0;
+    // The outer border and each cell's divider ride on top of the naturals,
+    // with a pixel of slack per column so a measured line never wraps.
+    let natural_width: f32 = geo.naturals.iter().map(|n| n + 2.0).sum::<f32>() + 2.0;
     let mut inner = div()
         .flex()
         .flex_col()
@@ -1181,9 +1230,11 @@ fn render_table(
                 // whose slot still wraps (a narrow viewport) is cut at the
                 // cell, not drawn over the next column.
                 .overflow_hidden()
+                // Each column starts at its content's width (so it never
+                // wraps while the table fits) and gives back in proportion.
                 .flex_grow(geo.naturals[c])
                 .flex_shrink(geo.naturals[c])
-                .flex_basis(px(0.0))
+                .flex_basis(px(geo.naturals[c] + 1.0))
                 .min_w(px(geo.minimums[c]))
                 .px(px(TABLE_CELL_PADDING))
                 .py(px(TABLE_CELL_PADDING_Y))

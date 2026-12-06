@@ -153,7 +153,7 @@ fn flatten(block: &Block, depth: u32, quote: u32, marker: Option<String>, out: &
         }
         Block::Math { tex } => push(out, MarkdownBlockKind::Code, vec![plain(tex, true)], marker),
         Block::Rule => push(out, MarkdownBlockKind::Rule, Vec::new(), marker),
-        Block::BlockQuote { children } => {
+        Block::BlockQuote { children, .. } => {
             let mut marker = marker;
             for child in children {
                 flatten(child, depth, quote + 1, marker.take(), out);

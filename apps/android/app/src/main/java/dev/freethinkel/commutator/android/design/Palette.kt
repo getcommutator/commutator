@@ -34,8 +34,6 @@ class TranscriptPalette(dark: Boolean, scheme: ColorScheme, theme: PhonePalette,
                 ColorRole.TEXT -> scheme.onSurface.toArgb()
                 ColorRole.USER_BUBBLE -> scheme.surfaceContainerHigh.toArgb()
                 ColorRole.LINK, ColorRole.ACCENT -> if (dynamic) accent.toArgb() else theme.roles[role.ordinal].toInt()
-                ColorRole.QUOTE_BAR -> if (dynamic) accent.copy(alpha = 0.45f).toArgb() else theme.roles[role.ordinal].toInt()
-                ColorRole.QUOTE_BACKGROUND -> if (dynamic) accent.copy(alpha = 0.05f).toArgb() else theme.roles[role.ordinal].toInt()
                 ColorRole.DIFF_HUNK -> if (dynamic) accent.copy(alpha = if (dark) 0.08f else 0.07f).toArgb() else theme.roles[role.ordinal].toInt()
                 else -> theme.roles[role.ordinal].toInt()
             }

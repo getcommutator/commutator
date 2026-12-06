@@ -35,6 +35,8 @@ const CACHED_PARTS: usize = 32;
 #[derive(Default)]
 pub(crate) struct InlineCodeLinkCache {
     revision: u64,
+    /// The chat's GitHub repository `#123` and SHAs link into.
+    repo: Option<String>,
     probes: PathProbes,
     parts: Vec<LinkedPart>,
 }
@@ -62,17 +64,20 @@ impl InlineCodeLinkCache {
     }
 
     /// `tree` with every inline code span that names an existing file
-    /// rewritten into the link it stands for. `source_local` gates the whole
-    /// walk: a remote chat's text names files on its own device, which must
-    /// not be probed here.
+    /// rewritten into the link it stands for, and its GitHub references
+    /// linked (see [`commutator_markdown::refs`]). `source_local` gates the
+    /// file walk: a remote chat's text names files on its own device, which
+    /// must not be probed here.
     pub(crate) fn linked_tree(
         &mut self,
         tree: &Arc<BlockTree>,
         roots: &[FileLinkRoot],
         source_local: bool,
+        repo: Option<&str>,
     ) -> Arc<BlockTree> {
-        if !source_local {
-            return tree.clone();
+        if self.repo.as_deref() != repo {
+            self.repo = repo.map(str::to_owned);
+            self.parts.clear();
         }
         if let Some(ix) = self
             .parts
@@ -85,7 +90,15 @@ impl InlineCodeLinkCache {
             self.parts.push(part);
             return linked;
         }
-        let linked = Arc::new(link_tree(tree, roots, &mut self.probes));
+        let files = if source_local {
+            Arc::new(link_tree(tree, roots, &mut self.probes))
+        } else {
+            tree.clone()
+        };
+        let linked = match commutator_markdown::refs::link_github_refs(&files, repo) {
+            Some(refs) => Arc::new(refs),
+            None => files,
+        };
         if self.parts.len() >= CACHED_PARTS {
             self.parts.remove(0);
         }
@@ -142,8 +155,8 @@ fn link_block(
                 runs,
             })
         }
-        Block::BlockQuote { children } => link_blocks(children, roots, probes, dirs, labels)
-            .map(|children| Block::BlockQuote { children }),
+        Block::BlockQuote { alert, children } => link_blocks(children, roots, probes, dirs, labels)
+            .map(|children| Block::BlockQuote { alert: *alert, children }),
         Block::List {
             ordered_start,
             items,
@@ -291,7 +304,7 @@ fn code_spans<'a>(block: &'a Block, out: &mut Vec<&'a str>) {
             header.iter().for_each(|cell| push(cell));
             rows.iter().flatten().for_each(|cell| push(cell));
         }
-        Block::BlockQuote { children } => children.iter().for_each(|child| code_spans(child, out)),
+        Block::BlockQuote { children, .. } => children.iter().for_each(|child| code_spans(child, out)),
         Block::List { items, .. } => items
             .iter()
             .flatten()
@@ -401,7 +414,7 @@ mod tests {
             let tree = Arc::new(tree.clone());
             let mut cache = InlineCodeLinkCache::default();
             cache.set_revision(1);
-            let linked = cache.linked_tree(&tree, roots, local);
+            let linked = cache.linked_tree(&tree, roots, local, None);
             BlockTree {
                 blocks: linked.blocks.clone(),
             }
@@ -430,7 +443,7 @@ mod tests {
         fn walk(block: &Block, out: &mut Vec<InlineRun>) {
             match block {
                 Block::Paragraph { runs } | Block::Heading { runs, .. } => out.extend(runs.clone()),
-                Block::BlockQuote { children } => children.iter().for_each(|c| walk(c, out)),
+                Block::BlockQuote { children, .. } => children.iter().for_each(|c| walk(c, out)),
                 Block::List { items, .. } => {
                     items.iter().flatten().for_each(|child| walk(child, out))
                 }
@@ -680,12 +693,12 @@ mod tests {
         let roots = fixture.roots(true);
         let mut cache = InlineCodeLinkCache::default();
         assert!(cache.set_revision(7));
-        let first = cache.linked_tree(&tree, &roots, true);
-        let second = cache.linked_tree(&tree, &roots, true);
+        let first = cache.linked_tree(&tree, &roots, true, None);
+        let second = cache.linked_tree(&tree, &roots, true, None);
         assert!(Arc::ptr_eq(&first, &second));
         // The roots changed: the memo drops, presentation must rebuild.
         assert!(cache.set_revision(8));
-        let third = cache.linked_tree(&tree, &roots, true);
+        let third = cache.linked_tree(&tree, &roots, true, None);
         assert!(!Arc::ptr_eq(&first, &third));
         assert!(!cache.set_revision(8));
     }
@@ -697,14 +710,14 @@ mod tests {
         let mut cache = InlineCodeLinkCache::default();
         cache.set_revision(1);
         let kept = Arc::new(fixture.tree("`top.md`"));
-        let first = cache.linked_tree(&kept, &roots, true);
+        let first = cache.linked_tree(&kept, &roots, true, None);
         let mut others = Vec::new();
         for ix in 0..CACHED_PARTS * 2 {
             let other = Arc::new(fixture.tree(&format!("part {ix}")));
-            cache.linked_tree(&other, &roots, true);
+            cache.linked_tree(&other, &roots, true, None);
             others.push(other);
             // A part rendered every frame stays the most recent.
-            assert!(Arc::ptr_eq(&first, &cache.linked_tree(&kept, &roots, true)));
+            assert!(Arc::ptr_eq(&first, &cache.linked_tree(&kept, &roots, true, None)));
         }
         assert!(cache.parts.len() <= CACHED_PARTS);
     }
@@ -768,7 +781,7 @@ mod tests {
             let source = Arc::new(fixture.tree("`top.md`"));
             let mut cache = InlineCodeLinkCache::default();
             cache.set_revision(1);
-            let tree = cache.linked_tree(&source, &roots, true);
+            let tree = cache.linked_tree(&source, &roots, true, None);
             let activated = Rc::<std::cell::RefCell<Vec<LinkActivation>>>::default();
             let (_view, cx) = cx.add_window_view(|_, _| Scene {
                 tree,

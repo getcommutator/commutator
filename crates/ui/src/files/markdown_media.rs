@@ -14,7 +14,7 @@ pub(super) fn image_sources(tree: &BlockTree) -> Vec<String> {
     fn block(b: &Block, out: &mut Vec<String>) {
         match b {
             Block::Paragraph { runs: r } | Block::Heading { runs: r, .. } => runs(r, out),
-            Block::BlockQuote { children } => children.iter().for_each(|b| block(b, out)),
+            Block::BlockQuote { children, .. } => children.iter().for_each(|b| block(b, out)),
             Block::List { items, .. } => items.iter().flatten().for_each(|b| block(b, out)),
             Block::Table { header, rows, .. } => header
                 .iter()
@@ -42,7 +42,7 @@ pub(super) fn diagram_sources(tree: &BlockTree) -> Vec<String> {
                     out.push(code.clone());
                 }
             }
-            Block::BlockQuote { children } => children.iter().for_each(|b| visit(b, out)),
+            Block::BlockQuote { children, .. } => children.iter().for_each(|b| visit(b, out)),
             Block::List { items, .. } => items.iter().flatten().for_each(|b| visit(b, out)),
             _ => {}
         }

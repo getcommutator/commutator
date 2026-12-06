@@ -652,7 +652,7 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
                 }
             }
         }
-        Block::BlockQuote { children } => {
+        Block::BlockQuote { children, .. } => {
             let mark = out.len();
             for (ix, child) in children.iter().enumerate() {
                 if ix > 0 {
@@ -3781,12 +3781,18 @@ impl Transcript {
         let Some(roots) = ui.file_roots.as_deref() else {
             return tree.clone();
         };
-        let revision = self.state.read(cx).link_roots_revision;
+        let state = self.state.read(cx);
+        let revision = state.link_roots_revision;
+        // The linking chat's project's GitHub repository: `#123` and SHAs link there.
+        let repo = ui.source_session.as_deref().and_then(|id| {
+            let space = state.chats.iter().find(|chat| chat.id == id)?.space_id.as_deref()?;
+            state.spaces.iter().find(|s| s.id == space)?.github_repo.clone()
+        });
         if self.inline_code_links.set_revision(revision) {
             self.render_cache.borrow_mut().clear();
         }
         self.inline_code_links
-            .linked_tree(tree, roots, ui.source_local)
+            .linked_tree(tree, roots, ui.source_local, repo.as_deref())
     }
 
     /// File badges on tool chips open through the same workspace-link route
@@ -11521,7 +11527,7 @@ fn block_find_text(block: &Block, out: &mut String) {
             out.push_str(code);
             out.push('\n');
         }
-        Block::BlockQuote { children } => children.iter().for_each(|b| block_find_text(b, out)),
+        Block::BlockQuote { children, .. } => children.iter().for_each(|b| block_find_text(b, out)),
         Block::List { items, .. } => items.iter().flatten().for_each(|b| block_find_text(b, out)),
         Block::Table { header, rows, .. } => header
             .iter()
