@@ -233,9 +233,9 @@ fn derive(v: &ThemeVariant) -> PhonePalette {
             use ColorRole::*;
             match role {
                 Text | CodeText => app.text,
-                // Inline code reads in the body's color on an accent wash (as on desktop).
+                // Inline code: the body's color on a faint wash of it (as on desktop).
                 InlineCodeText => app.text,
-                InlineCodeBackground => argb(accent.with_alpha(pick(0.10, 0.12))),
+                InlineCodeBackground => argb(text.with_alpha(pick(0.10, 0.12))),
                 TextSecondary => app.secondary,
                 TextTertiary => app.tertiary,
                 // Whole blocks (tool output, diff context) paint in it: keep them readable.

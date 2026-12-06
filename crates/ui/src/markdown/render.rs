@@ -1200,8 +1200,11 @@ pub(crate) fn link_color(theme: &Theme) -> Hsla {
 pub fn inline_code_text(theme: &Theme) -> Hsla {
     theme.text
 }
+/// Inline code's wash: the body's color, faint (neutral in every theme).
 pub fn inline_code_wash(theme: &Theme) -> Hsla {
-    theme.code_wash
+    theme
+        .text
+        .opacity(if theme.appearance.is_dark() { 0.12 } else { 0.10 })
 }
 /// Rounded-wash geometry: small radius on a slightly inset box. Its room at
 /// each end is real text (`link_presentation::with_code_pads`), so the wash

@@ -92,7 +92,8 @@ fn role_color(role: ColorRole, app: &AppColors, p: &Pick) -> u32 {
         Warning => app.warning,
         // Inline code reads in the body's color; its wash sets it apart.
         InlineCodeText => app.text,
-        InlineCodeBackground => p.o(0xE9E9ED, 0x1A1A1E),
+        // The body's color, faint (as on desktop).
+        InlineCodeBackground => p.a2((0x27272C, 0.10), (0xE8E8EA, 0.12)),
         CodeText => p.o(0x303035, 0xE8E8EA),
         CodeBackground => app.code_background,
         CodeBorder => app.code_border,
