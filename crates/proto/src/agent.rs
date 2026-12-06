@@ -845,6 +845,14 @@ impl McpServer {
     /// ends is the agent done, and the call would only be refused).
     pub const WAITS_ON_BACKGROUND_ENV: &'static str = "COMMUTATOR_WAITS_ON_BACKGROUND";
 
+    /// Whether this is Commutator's server for a chat's run, the only one that
+    /// offers `show_visual` and `show_image`.
+    pub fn offers_visuals(&self) -> bool {
+        self.env
+            .get(Self::CHAT_ID_ENV)
+            .is_some_and(|id| !id.is_empty())
+    }
+
     /// Whether this is Commutator's server for a chat's run whose agent may say
     /// it waits on background work.
     pub fn waits_on_background(&self) -> bool {

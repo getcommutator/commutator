@@ -589,6 +589,15 @@ fn approvals_reviewer(access: AccessMode, title_only: bool) -> Option<&'static s
     }
 }
 
+/// A chat's `developerInstructions`: the configured ones (which the
+/// parameter replaces), then when to draw.
+fn developer_instructions(configured: Option<&str>) -> String {
+    match configured.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(own) => format!("{own}\n\n{}", crate::VISUALS_NOTE),
+        None => crate::VISUALS_NOTE.to_owned(),
+    }
+}
+
 /// `turn/start`'s `collaborationMode` (`plan` or `default`). Its settings
 /// take precedence over the turn's model and effort, so they repeat them;
 /// a null `developer_instructions` keeps the mode's built-in ones (0.164.0
@@ -1825,18 +1834,41 @@ async fn run_session(session: Session) {
     // ---- thread + first turn (interruptible) ------------------------------
     let setup = async {
         let mut start_params = start_params.clone();
-        if title_only || request.commutator_mcp_only {
+        let visuals = !title_only
+            && request
+                .mcp
+                .as_ref()
+                .is_some_and(commutator_proto::McpServer::offers_visuals);
+        let config = if title_only || request.commutator_mcp_only || visuals {
+            Some(
+                client
+                    .request(
+                        "config/read",
+                        json!({"includeLayers": false, "cwd": request.cwd}),
+                    )
+                    .await?,
+            )
+        } else {
+            None
+        };
+        if visuals {
+            // When to draw (see `crate::VISUALS_NOTE`). `developerInstructions`
+            // replaces the configured `developer_instructions`, so those
+            // stay, first.
+            let configured = config
+                .as_ref()
+                .and_then(|c| c["config"]["developer_instructions"].as_str());
+            start_params.insert(
+                "developerInstructions".into(),
+                developer_instructions(configured).into(),
+            );
+        }
+        if let Some(config) = config.filter(|_| title_only || request.commutator_mcp_only) {
             // Disable each configured MCP server explicitly: an empty table
             // would merge with user configuration and leave servers enabled.
             // As the run's folder sees it, so a project's own
             // `.codex/config.toml` servers count too. Never one Commutator put
             // there itself (its own server, the managed ones).
-            let config = client
-                .request(
-                    "config/read",
-                    json!({"includeLayers": false, "cwd": request.cwd}),
-                )
-                .await?;
             let commutators: HashSet<&str> = request
                 .mcp
                 .iter()
@@ -3497,6 +3529,17 @@ mod tests {
         assert!(!harness.reconfigures_in_place(&live, &commutator_only));
         assert_eq!(harness.access_modes(), &AccessMode::WITH_AUTO);
         assert!(harness.supports_plan());
+    }
+
+    #[test]
+    fn a_chats_developer_instructions_keep_the_configured_ones_first() {
+        let note = crate::VISUALS_NOTE;
+        assert_eq!(developer_instructions(None), note);
+        assert_eq!(developer_instructions(Some("  ")), note);
+        assert_eq!(
+            developer_instructions(Some("Be terse.\n")),
+            format!("Be terse.\n\n{note}")
+        );
     }
 
     #[test]

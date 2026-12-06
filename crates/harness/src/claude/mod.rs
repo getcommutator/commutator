@@ -99,6 +99,10 @@ with its task id first, so the person sees this chat waiting rather than finishe
 you leave running on purpose (a dev server, a watcher). Commutator tools may be deferred: load it \
 with tool search first.";
 
+/// Claude Code defers MCP tools: the model sees only `show_visual`'s name.
+const VISUALS_DEFERRED: &str = " Commutator tools may be deferred: load show_visual with tool \
+search first.";
+
 /// Locate the device's installed Claude Code CLI: our own PATH, then the
 /// login-shell PATH snapshot (the user's shell init shapes PATH in ways a
 /// GUI/service launch never sees — see [`crate::shell_env`]), then known
@@ -731,14 +735,19 @@ impl ClaudeHarness {
             // description and the server's instructions say so too, but
             // neither reaches the model before it decides to end a turn:
             // live-probed on 2.1.319, Sonnet never called it with those
-            // alone, and Sonnet and Opus both did with this note.
-            if !config.commutator_left_out
-                && request
-                    .mcp
-                    .as_ref()
-                    .is_some_and(McpServer::waits_on_background)
-            {
-                cmd.args(["--append-system-prompt", WAIT_ON_BACKGROUND_NOTE]);
+            // alone, and Sonnet and Opus both did with this note. Likewise
+            // when to draw (`show_visual`): see `crate::VISUALS_NOTE`.
+            if let Some(mcp) = request.mcp.as_ref().filter(|_| !config.commutator_left_out) {
+                let mut notes = Vec::new();
+                if mcp.offers_visuals() {
+                    notes.push(format!("{}{VISUALS_DEFERRED}", crate::VISUALS_NOTE));
+                }
+                if mcp.waits_on_background() {
+                    notes.push(WAIT_ON_BACKGROUND_NOTE.to_owned());
+                }
+                if !notes.is_empty() {
+                    cmd.args(["--append-system-prompt", &notes.join("\n\n")]);
+                }
             }
             // Delegation goes through that server's side chats only. A bare
             // tool name "removes the matching tools from Claude's context"
@@ -2828,7 +2837,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chats_run_is_told_when_to_say_it_waits_and_nothing_else_is() {
+    fn a_chats_run_is_told_when_to_draw_and_when_to_say_it_waits() {
         let appended = |mcp: Option<McpServer>| {
             let request = RunRequest {
                 mcp,
@@ -2868,13 +2877,17 @@ mod tests {
             http: None,
         };
         let waits = (McpServer::WAITS_ON_BACKGROUND_ENV, "1");
+        let visuals = format!("{}{VISUALS_DEFERRED}", crate::VISUALS_NOTE);
         assert_eq!(
-            appended(Some(server(&[(McpServer::CHAT_ID_ENV, "c1"), waits]))).as_deref(),
-            Some(WAIT_ON_BACKGROUND_NOTE)
+            appended(Some(server(&[(McpServer::CHAT_ID_ENV, "c1"), waits]))),
+            Some(format!("{visuals}\n\n{WAIT_ON_BACKGROUND_NOTE}"))
         );
-        // The tool not offered (no chat's server, or not one that waits):
-        // nothing is said of it.
-        assert_eq!(appended(Some(server(&[(McpServer::CHAT_ID_ENV, "c1")]))), None);
+        // A chat's server that doesn't wait: only when to draw.
+        assert_eq!(
+            appended(Some(server(&[(McpServer::CHAT_ID_ENV, "c1")]))),
+            Some(visuals)
+        );
+        // Not a chat's server: neither tool is offered, nothing is said.
         assert_eq!(appended(Some(server(&[waits]))), None);
         assert_eq!(appended(Some(server(&[]))), None);
         assert_eq!(appended(None), None);
