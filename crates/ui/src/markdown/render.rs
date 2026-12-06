@@ -591,6 +591,22 @@ pub fn render_block(
     window: &Window,
     highlight: CodeHighlight,
 ) -> AnyElement {
+    render_block_in_list(block, 0, top_ix, ix, opts, theme, window, highlight)
+}
+
+/// [`render_block`] inside `depth` enclosing list items: a nested list's
+/// bullets go disc, circle, square (GitHub's order).
+#[allow(clippy::too_many_arguments)]
+fn render_block_in_list(
+    block: &Block,
+    depth: usize,
+    top_ix: usize,
+    ix: usize,
+    opts: &RenderOptions,
+    theme: &Theme,
+    window: &Window,
+    highlight: CodeHighlight,
+) -> AnyElement {
     match block {
         Block::Paragraph { runs } => text_element(
             runs,
@@ -741,14 +757,20 @@ pub fn render_block(
                             .h(px(MD_LINE_HEIGHT * opts.scale))
                             .flex()
                             .items_center()
-                            .child(
-                                div()
-                                    .ml(px(1.0))
-                                    .w(px(5.0))
-                                    .h(px(5.0))
-                                    .rounded_full()
-                                    .bg(theme.accent),
-                            )
+                            .child({
+                                let bullet = div().ml(px(1.0)).w(px(5.0)).h(px(5.0));
+                                match depth {
+                                    0 => bullet.rounded_full().bg(theme.accent),
+                                    // A ring reads smaller than a disc: one px wider.
+                                    1 => bullet
+                                        .w(px(6.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(theme.accent),
+                                    _ => bullet.bg(theme.accent),
+                                }
+                            })
                             .into_any_element(),
                     }
                 };
@@ -772,8 +794,9 @@ pub fn render_block(
                             } else {
                                 child
                             };
-                            render_block(
+                            render_block_in_list(
                                 child,
+                                depth + 1,
                                 top_ix,
                                 list_child_ix(ix, item_ix, ci),
                                 opts,
