@@ -107,6 +107,8 @@ fun SessionScreen(
     onOpenTerminal: (chatId: String, terminalId: String?) -> Unit = { _, _ -> },
     /** The chat's changes (the desktop's Changes panel). */
     onOpenChanges: (chatId: String) -> Unit = {},
+    /** The chat's files: a folder (`""` the root, or ending in `/`) or one file, at a line. */
+    onOpenFile: (chatId: String, path: String, line: Int?) -> Unit = { _, _, _ -> },
     onOpenSubagent: (parentId: String, docId: String, title: String, running: Boolean) -> Unit = { _, _, _, _ -> },
     /** Debug launch extra: open a companion once the session is up (`companions`, `terminal`, `side-chat:<id>`, `subagent:<tool id>`). */
     openCompanion: String? = null,
@@ -187,6 +189,10 @@ fun SessionScreen(
                 val uri = Uri.parse(url)
                 when (uri.scheme) {
                     "http", "https" -> CustomTabsIntent.Builder().build().launchUrl(context, uri)
+                    // A file chip or an agent's link to a file in the chat's folder.
+                    "commutator-file" -> uri.schemeSpecificPart?.takeIf { it.isNotEmpty() }?.let { path ->
+                        onOpenFile(chatId, path, uri.fragment?.removePrefix("L")?.toIntOrNull())
+                    }
                     // An image chip opens its upload full size, as its thumbnail did.
                     "commutator-preview" -> uri.getQueryParameter("ref")?.let(open)
                     // A sender caption or chat chip (`commutator-chat://open?id=<id>`), or an
@@ -313,6 +319,7 @@ fun SessionScreen(
                                 MenuAction("Fork into side chat", ZIcons.Fork) { fork() },
                                 MenuAction("Terminal", ZIcons.Terminal) { openTerminal() },
                                 MenuAction("Changes", ZIcons.Branch) { onOpenChanges(chatId) },
+                                MenuAction("Files", ZIcons.Folder) { onOpenFile(chatId, "", null) },
                             ),
                             listOfNotNull(
                                 row?.let { r -> MenuAction(if (r.pinned) "Unpin" else "Pin", ZIcons.Pin) { model.setPinned(chatId, !r.pinned) } },

@@ -113,10 +113,14 @@ object Routes {
     const val NOTIFICATIONS = "notifications"
     const val TERMINAL = "terminal/{chat}?id={id}"
     const val CHANGES = "changes/{chat}"
+    const val FILES = "files/{chat}?dir={dir}"
+    const val FILE = "file/{chat}?path={path}&line={line}"
     const val SUBAGENT = "subagent/{parent}/{doc}?title={title}&running={running}"
     fun chat(id: String) = "chat/$id"
     fun pullRequest(device: String, url: String) = "pull-request/${Uri.encode(device)}?url=${Uri.encode(url)}"
     fun changes(chat: String) = "changes/${Uri.encode(chat)}"
+    fun files(chat: String, dir: String = "") = "files/${Uri.encode(chat)}?dir=${Uri.encode(dir)}"
+    fun file(chat: String, path: String, line: Int? = null) = "file/${Uri.encode(chat)}?path=${Uri.encode(path)}&line=${line ?: 0}"
     fun terminal(chat: String, id: String?) = "terminal/${Uri.encode(chat)}" + (id?.let { "?id=${Uri.encode(it)}" } ?: "")
     fun subagent(parent: String, doc: String, title: String, running: Boolean) =
         "subagent/${Uri.encode(parent)}/${Uri.encode(doc)}?title=${Uri.encode(title)}&running=$running"
@@ -197,6 +201,9 @@ private fun MainNav(model: AppModel) {
             onOpenChat = { chat -> if (beside) shell.select(chat) else nav.navigate(Routes.chat(chat)) },
             onOpenTerminal = { chat, terminal -> if (beside) shell.push(chat, InspectorPage.Terminal(terminal)) else nav.navigate(Routes.terminal(chat, terminal)) },
             onOpenChanges = { chat -> nav.navigate(Routes.changes(chat)) },
+            onOpenFile = { chat, path, line ->
+                nav.navigate(if (path.isEmpty() || path.endsWith("/")) Routes.files(chat, path.trimEnd('/')) else Routes.file(chat, path, line))
+            },
             onOpenSubagent = { parent, doc, title, running ->
                 if (beside) shell.push(id, InspectorPage.Subagent(parent, doc, title, running)) else nav.navigate(Routes.subagent(parent, doc, title, running))
             },
@@ -322,6 +329,26 @@ private fun MainNav(model: AppModel) {
         composable(Routes.CHANGES, arguments = listOf(navArgument("chat") { type = NavType.StringType })) { entry ->
             val chat = entry.arguments?.getString("chat") ?: return@composable
             ChatChangesScreen(model, chat, onBack = { nav.popBackStack() })
+        }
+        composable(
+            Routes.FILES,
+            arguments = listOf(navArgument("chat") { type = NavType.StringType }, navArgument("dir") { type = NavType.StringType; defaultValue = "" }),
+        ) { entry ->
+            val chat = entry.arguments?.getString("chat") ?: return@composable
+            ProjectFilesScreen(model, chat, entry.arguments?.getString("dir").orEmpty(), onBack = { nav.popBackStack() }) { item ->
+                nav.navigate(if (item.isDir) Routes.files(chat, item.path) else Routes.file(chat, item.path))
+            }
+        }
+        composable(
+            Routes.FILE,
+            arguments = listOf(
+                navArgument("chat") { type = NavType.StringType },
+                navArgument("path") { type = NavType.StringType; defaultValue = "" },
+                navArgument("line") { type = NavType.IntType; defaultValue = 0 },
+            ),
+        ) { entry ->
+            val args = entry.arguments ?: return@composable
+            FileScreen(model, args.getString("chat") ?: return@composable, args.getString("path").orEmpty(), args.getInt("line").takeIf { it > 0 }, onBack = { nav.popBackStack() })
         }
         composable(Routes.NEW) {
             NewSessionScreen(

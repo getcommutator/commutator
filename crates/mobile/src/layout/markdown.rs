@@ -24,6 +24,19 @@ pub(crate) struct Ctx<'a> {
     /// Canvas area the current row's formulas take, in points² (reset per
     /// row): a row is one backing store, so its formulas share a budget.
     pub math_area: f32,
+    /// The chat's working directory: links to files under it carry a file
+    /// icon and open in the file viewer (as the desktop's do).
+    pub root: Option<&'a str>,
+}
+
+/// The link a file in the chat's checkout opens with on a phone:
+/// `commutator-file:<path from the root>`, `#L<line>` when one was named.
+pub(crate) fn file_url(path: &str, line: Option<u32>) -> String {
+    let path = commutator_proto::workspace_links::percent_encode_path(path);
+    match line {
+        Some(line) => format!("{}{path}#L{line}", commutator_proto::file_mentions::FILE_MENTION_SCHEME),
+        None => format!("{}{path}", commutator_proto::file_mentions::FILE_MENTION_SCHEME),
+    }
 }
 
 /// Formulas zatex rejected, so preparing their rows again (a rebuild, a
@@ -356,6 +369,9 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
     let mut paints = Vec::with_capacity(runs.len());
     let mut links: Vec<String> = Vec::new();
     let mut math = Vec::new();
+    let mut marks = Vec::new();
+    let glyph = ctx.typo.px(14.0);
+    let mut last_link: Option<String> = None;
     for run in runs {
         let s = &run.style;
         if s.task.is_some() {
@@ -371,6 +387,19 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
         if content.is_empty() {
             continue;
         }
+        // A file under the chat's folder: the file viewer's link, and its
+        // icon before the link's first run.
+        let file = match (&link, ctx.root, &s.image) {
+            (Some(url), Some(root), None) => commutator_proto::workspace_links::resolve_workspace_file_link(url, root).filter(|f| !f.outside),
+            _ => None,
+        };
+        let starts_link = link.is_some() && link != last_link;
+        last_link = link.clone();
+        let mark = file.as_ref().filter(|_| starts_link).map(|f| super::file_icons::file_icon_asset(&f.path));
+        let link = match file {
+            Some(f) => Some(file_url(&f.path, f.line)),
+            None => link,
+        };
         let link = link.map(|url| {
             let ix = links.iter().position(|l| *l == url).unwrap_or_else(|| {
                 links.push(url);
@@ -390,6 +419,7 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
             let weight = if s.bold { Weight::Semibold.max(base_weight) } else if link.is_some() { Weight::Medium.max(base_weight) } else { base_weight };
             ctx.typo.style(Family::Sans, weight, s.italic, size)
         };
+        let boxed = formula.is_some();
         let start = text.len();
         let span = match formula {
             Some(f) => {
@@ -418,13 +448,19 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
                 } else {
                     text.push_str(&content);
                 }
+                // A file icon rides the span's start padding (inside a code
+                // chip's wash): 2 before it, 2 after.
+                let lead = if mark.is_some() { glyph + 4.0 } else if chip { pad } else { 0.0 };
                 Span {
-                    pad_start: if chip { pad } else { 0.0 },
+                    pad_start: lead,
                     pad_end: if chip { pad } else { 0.0 },
                     ..Span::new(start..text.len(), style.id)
                 }
             }
         };
+        if let Some(icon) = mark.filter(|_| !boxed) {
+            marks.push((spans.len(), icon));
+        }
         spans.push(span);
         let color = if link.is_some() {
             ColorRole::Link
@@ -469,7 +505,7 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
         links,
         chip: ((base - code.ascent - chip_pad).max(0.0), chip_h),
         badges: Vec::new(),
-        marks: Vec::new(),
+        marks,
         math,
     }
 }

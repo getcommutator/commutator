@@ -87,7 +87,7 @@ pub mod transcript;
 pub mod turn_changes;
 pub mod typography;
 pub mod visuals;
-mod workspace_links;
+pub(crate) use commutator_proto::workspace_links;
 
 use std::path::PathBuf;
 

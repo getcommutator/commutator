@@ -17,6 +17,7 @@ mod providers;
 mod markdown_blocks;
 mod pull_request_detail;
 mod pull_requests;
+mod workspace_files;
 mod session;
 pub(crate) mod themes;
 mod types;

@@ -411,7 +411,8 @@ impl CoreClient {
             .clone();
         drop(workspace);
         let client = self.client.clone();
-        on_runtime(async move { client.checkout_image(&device_id, &chat_id, &checkout_id, &path).await }).await
+        let target = commutator_proto::WorkspaceTarget { chat_id: Some(chat_id), space_id: None, checkout_path: None };
+        on_runtime(async move { client.checkout_image(&device_id, &target, &checkout_id, &path).await }).await
     }
 
     /// A review comment on one line of `path` in the patch read at
@@ -805,7 +806,7 @@ fn parse_patch(patch: &str) -> Vec<PullRequestDiffFile> {
     files
 }
 
-fn is_previewable_image_path(path: &str) -> bool {
+pub(super) fn is_previewable_image_path(path: &str) -> bool {
     let ext = path
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase())
@@ -852,7 +853,7 @@ fn merge_checkout_file_summaries(
     }
 }
 
-fn push(
+pub(super) fn push(
     file: &mut PullRequestDiffFile,
     kind: PullRequestDiffLineKind,
     old_line: Option<u32>,
@@ -877,7 +878,7 @@ fn push(
 /// so each reads as code tree-sitter can parse.
 // ponytail: hunks are glued together, so a gap between them can confuse a
 // multi-line construct; reading the whole file is the upgrade.
-fn highlight(file: &mut PullRequestDiffFile) {
+pub(super) fn highlight(file: &mut PullRequestDiffFile) {
     use PullRequestDiffLineKind as K;
     if commutator_syntax::language_for_path(&file.path).is_none() {
         return;

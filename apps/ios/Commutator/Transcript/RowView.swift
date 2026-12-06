@@ -77,7 +77,12 @@ final class RowView: UIView {
             let e = UIAccessibilityElement(accessibilityContainer: self)
             let url = URL(string: l.url)
             // A caption over a message between chats opens the other chat.
-            e.accessibilityLabel = url?.scheme == "commutator-chat" ? "Open chat" : url?.host() ?? l.url
+            e.accessibilityLabel = switch url?.scheme {
+            case "commutator-chat": "Open chat"
+            // A file in the chat's folder opens in the file viewer.
+            case "commutator-file": "Open \(URLComponents(string: l.url)?.path ?? "file")"
+            default: url?.host() ?? l.url
+            }
             e.accessibilityValue = l.url
             e.accessibilityTraits = .link
             e.accessibilityIdentifier = "transcript-link"

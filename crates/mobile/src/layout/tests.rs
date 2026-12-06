@@ -723,7 +723,7 @@ fn bench_layout_passes() {
             continuation_of: None,
             duration_ms: None,
         }));
-        w.input = TranscriptInput { entries: e, pending: vec![], working: true, working_since_ms: None, streaming: true, workspace: None };
+        w.input = TranscriptInput { entries: e, pending: vec![], working: true, working_since_ms: None, streaming: true, workspace: None, root: None };
         let t = Instant::now();
         w.pass();
         total += t.elapsed();
@@ -766,6 +766,31 @@ fn user_mentions_render_as_chips() {
         .collect();
     assert_eq!(icons, ["fileicon-files-rust", "fileicon-folders-folder", "wand.and.stars"]);
     assert_eq!(d.boxes.iter().filter(|b| b.color == display::ColorRole::ToolBadge).count(), 3);
+}
+
+#[test]
+fn agent_file_links_carry_icons_and_open_the_file_viewer() {
+    // As the desktop: a link to a file under the chat's folder gets the file
+    // theme's icon and opens in the viewer; web links and paths outside keep
+    // their shape.
+    let mut w = worker(390.0);
+    let text = "See [lib](src/lib.rs), [`main`](/repo/src/main.rs#L12), [docs](https://example.com) and [far](/etc/hosts).".to_owned();
+    w.input = debug_input(vec![DebugEntry { id: "a".into(), user: false, text, streaming: false }], false);
+    w.input.root = Some("/repo".into());
+    let frame = w.pass();
+    let d = frame.display(0).unwrap();
+    let icons: Vec<&str> = d
+        .widgets
+        .iter()
+        .filter_map(|w| match &w.kind {
+            display::WidgetKind::Icon { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(icons, ["fileicon-files-rust", "fileicon-files-rust"]);
+    let mut urls: Vec<&str> = d.links.iter().map(|l| l.url.as_str()).collect();
+    urls.dedup();
+    assert_eq!(urls, ["commutator-file:src/lib.rs", "commutator-file:src/main.rs#L12", "https://example.com", "/etc/hosts"]);
 }
 
 #[test]

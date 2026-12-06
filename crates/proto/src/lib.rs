@@ -29,6 +29,7 @@ pub mod run_errors;
 pub mod sidebar_pins;
 pub mod view;
 pub mod workspace;
+pub mod workspace_links;
 
 pub use agent::*;
 pub use automations::*;

@@ -11,7 +11,7 @@
 pub mod display;
 mod markdown;
 pub(crate) use markdown::{geom, syntax_color};
-mod file_icons;
+pub(crate) mod file_icons;
 mod rows;
 pub(crate) mod style;
 mod tools;
@@ -425,6 +425,7 @@ impl commutator_client::SubagentSink for SubagentInput {
             working_since_ms: None,
             streaming: live,
             workspace: None,
+            root: None,
         };
         let _ = self.0.lock().unwrap().send(Msg::Input(input));
     }
@@ -489,6 +490,7 @@ impl TranscriptView {
         let tx = Mutex::new(self.tx.lock().unwrap().clone());
         // Agent messages' senders, by their live titles (read per snapshot).
         let workspace = client.clone();
+        let root = client.client().workspace().session(&chat_id).and_then(|row| row.cwd.clone()).filter(|cwd| !cwd.is_empty());
         let guard = handle.watch(move |snap| {
             let input = TranscriptInput {
                 entries: snap.transcript_messages(),
@@ -504,6 +506,7 @@ impl TranscriptView {
                 working_since_ms: snap.working_since_ms,
                 streaming: snap.streaming,
                 workspace: Some(workspace.client().workspace()),
+                root: root.clone(),
             };
             let _ = tx.lock().unwrap().send(Msg::Input(input));
         });
@@ -612,6 +615,7 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
         working_since_ms: None,
         streaming: working,
         workspace: None,
+        root: None,
     }
 }
 
@@ -767,6 +771,7 @@ impl Worker {
                 math_failures: &mut self.math_failures,
                 in_table: false,
                 math_area: 0.0,
+                root: self.input.root.as_deref(),
             };
             self.builder.build(&mut ctx, &self.input)
         };

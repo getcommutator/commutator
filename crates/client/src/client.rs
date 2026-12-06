@@ -1289,9 +1289,35 @@ impl Client {
         serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))
     }
 
-    /// An image of a chat's checkout (`ReadWorkspaceImage`, chunk by chunk):
-    /// `path` from the checkout's root, `checkout_id` the one its diff named.
-    pub async fn checkout_image(&self, device_id: &str, chat_id: &str, checkout_id: &str, path: &str) -> Result<Vec<u8>> {
+    /// A Files-panel request (`ListWorkspaceDirectory`, `ReadWorkspaceFile`)
+    /// on `device_id`, against `target`'s checkout.
+    pub async fn workspace_request<T: serde::de::DeserializeOwned>(
+        &self,
+        device_id: &str,
+        method: &str,
+        target: &commutator_proto::WorkspaceTarget,
+        mut params: serde_json::Value,
+    ) -> Result<T> {
+        if self.inner.is_demo() {
+            return Err(ClientError::Unsupported("files in Demo mode".into()));
+        }
+        if let (Some(params), Ok(serde_json::Value::Object(target))) = (params.as_object_mut(), serde_json::to_value(target)) {
+            params.extend(target);
+            params.insert("targetDeviceId".into(), device_id.into());
+        }
+        let value = self.inner.host_rpc(device_id, method, params).await?;
+        serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))
+    }
+
+    /// An image of a checkout (`ReadWorkspaceImage`, chunk by chunk): `path`
+    /// from the checkout's root, `checkout_id` the one its diff or read named.
+    pub async fn checkout_image(
+        &self,
+        device_id: &str,
+        target: &commutator_proto::WorkspaceTarget,
+        checkout_id: &str,
+        path: &str,
+    ) -> Result<Vec<u8>> {
         if self.inner.is_demo() {
             return Err(ClientError::Unsupported("images in Demo mode".into()));
         }
@@ -1300,19 +1326,17 @@ impl Client {
         let mut offset = 0usize;
         let mut hash: Option<String> = None;
         loop {
-            let value = self
-                .inner
-                .host_rpc(
+            let chunk: commutator_proto::WorkspaceImageChunk = self
+                .workspace_request(
                     device_id,
                     commutator_rpc::methods::READ_WORKSPACE_IMAGE,
+                    target,
                     serde_json::json!({
-                        "chatId": chat_id, "path": path, "expectedCheckoutId": checkout_id,
-                        "offset": offset, "expectedContentHash": hash, "targetDeviceId": device_id,
+                        "path": path, "expectedCheckoutId": checkout_id,
+                        "offset": offset, "expectedContentHash": hash,
                     }),
                 )
                 .await?;
-            let chunk: commutator_proto::WorkspaceImageChunk =
-                serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))?;
             bytes.extend(
                 base64::engine::general_purpose::STANDARD
                     .decode(&chunk.data)

@@ -126,6 +126,9 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     var onSubagent: ((String, String, Bool) -> Void)?
     /// An agent message's sender caption was tapped (the sending chat's id).
     var onOpenChat: ((String) -> Void)?
+    /// A file chip or an agent's link to a file in the chat's folder (its
+    /// path from there, the line a `#L<n>` named).
+    var onOpenFile: ((String, Int?) -> Void)?
     var onDistanceFromBottom: ((CGFloat) -> Void)?
     var imageLoader: ((String, UIImageView) -> Void)?
     /// An attachment's picture, for an image chip opened full size.
@@ -737,6 +740,12 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
 
     func rowView(_ view: RowView, open url: URL) {
         guard let vc = findViewController() else { return }
+        if url.scheme == "commutator-file" {
+            let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            guard let path = parts?.path, !path.isEmpty else { return }
+            onOpenFile?(path, parts?.fragment.flatMap { Int($0.dropFirst()) })
+            return
+        }
         // An image chip opens its upload full size, as its thumbnail did.
         if url.scheme == "commutator-preview" {
             guard let reference = URLComponents(url: url, resolvingAgainstBaseURL: false)?

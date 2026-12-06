@@ -1212,6 +1212,27 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func listPullRequests(filter: PullRequestFilter, state: PullRequestStateFilter, refresh: Bool) async  -> PullRequestList
     
     /**
+     * One file as it is on disk now.
+     */
+    func workspaceFile(scope: FilesScope, path: String) async throws  -> WorkspaceFile
+    
+    /**
+     * One folder (`""` is the root), every page of it.
+     */
+    func workspaceFolder(scope: FilesScope, directory: String) async throws  -> WorkspaceFolder
+    
+    /**
+     * A picture in the checkout, by the `checkout_id` its [`WorkspaceFile`] named.
+     */
+    func workspaceImage(scope: FilesScope, checkoutId: String, path: String) async throws  -> Data
+    
+    /**
+     * Files and folders matching `query` anywhere in the checkout (the
+     * composer's `@` search, gitignore-aware).
+     */
+    func workspaceSearch(scope: FilesScope, query: String) async throws  -> [WorkspaceItem]
+    
+    /**
      * Follow a terminal opened earlier (its output replays from the host's
      * window; a terminal the host no longer has reports `Gone`).
      */
@@ -2349,6 +2370,83 @@ open func listPullRequests(filter: PullRequestFilter, state: PullRequestStateFil
             liftFunc: FfiConverterTypePullRequestList_lift,
             errorHandler: nil
             
+        )
+}
+    
+    /**
+     * One file as it is on disk now.
+     */
+open func workspaceFile(scope: FilesScope, path: String)async throws  -> WorkspaceFile  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_workspace_file(
+                        self.uniffiCloneHandle(),FfiConverterTypeFilesScope_lower(scope),FfiConverterString.lower(path)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWorkspaceFile_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * One folder (`""` is the root), every page of it.
+     */
+open func workspaceFolder(scope: FilesScope, directory: String)async throws  -> WorkspaceFolder  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_workspace_folder(
+                        self.uniffiCloneHandle(),FfiConverterTypeFilesScope_lower(scope),FfiConverterString.lower(directory)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWorkspaceFolder_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * A picture in the checkout, by the `checkout_id` its [`WorkspaceFile`] named.
+     */
+open func workspaceImage(scope: FilesScope, checkoutId: String, path: String)async throws  -> Data  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_workspace_image(
+                        self.uniffiCloneHandle(),FfiConverterTypeFilesScope_lower(scope),FfiConverterString.lower(checkoutId),FfiConverterString.lower(path)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterData.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * Files and folders matching `query` anywhere in the checkout (the
+     * composer's `@` search, gitignore-aware).
+     */
+open func workspaceSearch(scope: FilesScope, query: String)async throws  -> [WorkspaceItem]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_workspace_search(
+                        self.uniffiCloneHandle(),FfiConverterTypeFilesScope_lower(scope),FfiConverterString.lower(query)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeWorkspaceItem.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
         )
 }
     
@@ -14488,6 +14586,230 @@ public func FfiConverterTypeWidget_lower(_ value: Widget) -> RustBuffer {
 }
 
 
+public struct WorkspaceFile: Equatable, Hashable {
+    /**
+     * Lines as diff context (new-side numbers), coloured by the path's
+     * language; `image` set for a picture the phone draws, `binary` for
+     * anything else without text.
+     */
+    public var file: PullRequestDiffFile
+    /**
+     * For [`CoreClient::workspace_image`].
+     */
+    public var checkoutId: String
+    public var size: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Lines as diff context (new-side numbers), coloured by the path's
+         * language; `image` set for a picture the phone draws, `binary` for
+         * anything else without text.
+         */file: PullRequestDiffFile, 
+        /**
+         * For [`CoreClient::workspace_image`].
+         */checkoutId: String, size: UInt64) {
+        self.file = file
+        self.checkoutId = checkoutId
+        self.size = size
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorkspaceFile: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorkspaceFile: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorkspaceFile {
+        return
+            try WorkspaceFile(
+                file: FfiConverterTypePullRequestDiffFile.read(from: &buf), 
+                checkoutId: FfiConverterString.read(from: &buf), 
+                size: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorkspaceFile, into buf: inout [UInt8]) {
+        FfiConverterTypePullRequestDiffFile.write(value.file, into: &buf)
+        FfiConverterString.write(value.checkoutId, into: &buf)
+        FfiConverterUInt64.write(value.size, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorkspaceFile_lift(_ buf: RustBuffer) throws -> WorkspaceFile {
+    return try FfiConverterTypeWorkspaceFile.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorkspaceFile_lower(_ value: WorkspaceFile) -> RustBuffer {
+    return FfiConverterTypeWorkspaceFile.lower(value)
+}
+
+
+public struct WorkspaceFolder: Equatable, Hashable {
+    /**
+     * Folders first, then files, each by name.
+     */
+    public var entries: [WorkspaceItem]
+    /**
+     * The host stopped listing at its cap.
+     */
+    public var truncated: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Folders first, then files, each by name.
+         */entries: [WorkspaceItem], 
+        /**
+         * The host stopped listing at its cap.
+         */truncated: Bool) {
+        self.entries = entries
+        self.truncated = truncated
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorkspaceFolder: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorkspaceFolder: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorkspaceFolder {
+        return
+            try WorkspaceFolder(
+                entries: FfiConverterSequenceTypeWorkspaceItem.read(from: &buf), 
+                truncated: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorkspaceFolder, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeWorkspaceItem.write(value.entries, into: &buf)
+        FfiConverterBool.write(value.truncated, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorkspaceFolder_lift(_ buf: RustBuffer) throws -> WorkspaceFolder {
+    return try FfiConverterTypeWorkspaceFolder.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorkspaceFolder_lower(_ value: WorkspaceFolder) -> RustBuffer {
+    return FfiConverterTypeWorkspaceFolder.lower(value)
+}
+
+
+public struct WorkspaceItem: Equatable, Hashable {
+    /**
+     * From the checkout's root, `/`-separated.
+     */
+    public var path: String
+    public var name: String
+    public var isDir: Bool
+    /**
+     * Bytes, for files the host measured.
+     */
+    public var size: UInt64?
+    /**
+     * Gitignored: listed dimmed, as on the desktop.
+     */
+    public var ignored: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * From the checkout's root, `/`-separated.
+         */path: String, name: String, isDir: Bool, 
+        /**
+         * Bytes, for files the host measured.
+         */size: UInt64?, 
+        /**
+         * Gitignored: listed dimmed, as on the desktop.
+         */ignored: Bool) {
+        self.path = path
+        self.name = name
+        self.isDir = isDir
+        self.size = size
+        self.ignored = ignored
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorkspaceItem: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorkspaceItem: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorkspaceItem {
+        return
+            try WorkspaceItem(
+                path: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                isDir: FfiConverterBool.read(from: &buf), 
+                size: FfiConverterOptionUInt64.read(from: &buf), 
+                ignored: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorkspaceItem, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.isDir, into: &buf)
+        FfiConverterOptionUInt64.write(value.size, into: &buf)
+        FfiConverterBool.write(value.ignored, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorkspaceItem_lift(_ buf: RustBuffer) throws -> WorkspaceItem {
+    return try FfiConverterTypeWorkspaceItem.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorkspaceItem_lower(_ value: WorkspaceItem) -> RustBuffer {
+    return FfiConverterTypeWorkspaceItem.lower(value)
+}
+
+
 /**
  * Everything the workspace screens render.
  */
@@ -16375,6 +16697,87 @@ public func FfiConverterTypeFadeEdge_lift(_ buf: RustBuffer) throws -> FadeEdge 
 #endif
 public func FfiConverterTypeFadeEdge_lower(_ value: FadeEdge) -> RustBuffer {
     return FfiConverterTypeFadeEdge.lower(value)
+}
+
+
+
+/**
+ * Whose checkout the files come from.
+ */
+
+public enum FilesScope: Equatable, Hashable {
+    
+    /**
+     * The chat's working directory (its worktree, if it has one).
+     */
+    case chat(chatId: String
+    )
+    /**
+     * A project's own folder.
+     */
+    case project(spaceId: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FilesScope: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFilesScope: FfiConverterRustBuffer {
+    typealias SwiftType = FilesScope
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FilesScope {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .chat(chatId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .project(spaceId: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FilesScope, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .chat(chatId):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(chatId, into: &buf)
+            
+        
+        case let .project(spaceId):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(spaceId, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFilesScope_lift(_ buf: RustBuffer) throws -> FilesScope {
+    return try FfiConverterTypeFilesScope.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFilesScope_lower(_ value: FilesScope) -> RustBuffer {
+    return FfiConverterTypeFilesScope.lower(value)
 }
 
 
@@ -22329,6 +22732,31 @@ fileprivate struct FfiConverterSequenceTypeWidget: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeWorkspaceItem: FfiConverterRustBuffer {
+    typealias SwiftType = [WorkspaceItem]
+
+    public static func write(_ value: [WorkspaceItem], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWorkspaceItem.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WorkspaceItem] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WorkspaceItem]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWorkspaceItem.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeColorRole: FfiConverterRustBuffer {
     typealias SwiftType = [ColorRole]
 
@@ -22833,6 +23261,18 @@ public func fileMentionLink(path: String, isDir: Bool) -> String  {
 })
 }
 /**
+ * The icon asset a file or folder shows (as the transcript's file chips).
+ */
+public func fileIconName(path: String, isDir: Bool) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_commutator_mobile_fn_func_file_icon_name(
+        FfiConverterString.lower(path),
+        FfiConverterBool.lower(isDir),uniffiCallStatus
+    )
+})
+}
+/**
  * Rust's line breaks for `text` in one face/size at `width`, as UTF-16
  * offsets of each line start — the accuracy harness compares these with
  * CoreText's own framesetter (platform engine as ground truth).
@@ -23047,6 +23487,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_func_file_mention_link() != 30287) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_func_file_icon_name() != 53770) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_func_debug_line_starts() != 26673) {
@@ -23296,6 +23739,18 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_list_pull_requests() != 55201) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_workspace_file() != 37812) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_workspace_folder() != 31479) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_workspace_image() != 27746) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_workspace_search() != 3932) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_attach_terminal() != 3892) {

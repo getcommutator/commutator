@@ -422,7 +422,7 @@ fun PullRequestScreen(model: AppModel, deviceId: String, url: String, onBack: ()
 
 /** The text of a core error: GitHub's reason for a refused action. */
 // UniFFI renames the Rust `message` fields to `reason`, and `message` reads "reason=…".
-private fun CoreException.reason(): String = message?.removePrefix("reason=")?.takeIf { it.isNotBlank() } ?: javaClass.simpleName
+internal fun CoreException.reason(): String = message?.removePrefix("reason=")?.takeIf { it.isNotBlank() } ?: javaClass.simpleName
 
 private fun openUrl(context: Context, url: String) {
     CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
@@ -705,7 +705,7 @@ private fun Notice(text: String, color: Color) {
 }
 
 @Composable
-private fun EmptyTab(text: String) {
+internal fun EmptyTab(text: String) {
     Text(
         text,
         style = MaterialTheme.typography.bodyLarge,
@@ -1064,16 +1064,16 @@ private val CODE_GUTTER_PADDING = 4.dp
 private val CODE_MARKER = 14.dp
 
 /** What the patch's lines need laid out: the widest line and the line numbers' digits. */
-private class DiffLayout(files: List<PullRequestDiffFile>) {
+internal class DiffLayout(files: List<PullRequestDiffFile>) {
     val widest: Int = files.maxOfOrNull { f -> f.lines.maxOfOrNull { it.text.length } ?: 0 } ?: 0
     val digits: Int = maxOf(3, (files.maxOfOrNull { f -> f.lines.maxOfOrNull { maxOf(it.oldLine ?: 0u, it.newLine ?: 0u) } ?: 0u } ?: 0u).toString().length)
 }
 
 /** The code's sideways scroll, shared by every line: its offset and the drag that moves it. */
-private class Sideways(val state: ScrollableState, val shift: () -> Float, val onViewport: (Int) -> Unit)
+internal class Sideways(val state: ScrollableState, val shift: () -> Float, val onViewport: (Int) -> Unit)
 
 @Composable
-private fun rememberSideways(layout: DiffLayout?, charWidth: Float): Sideways {
+internal fun rememberSideways(layout: DiffLayout?, charWidth: Float): Sideways {
     var viewport by remember { mutableIntStateOf(0) }
     var shift by remember { mutableFloatStateOf(0f) }
     val density = LocalDensity.current
@@ -1092,7 +1092,7 @@ private fun rememberSideways(layout: DiffLayout?, charWidth: Float): Sideways {
     return remember(state) { Sideways(state, { shift }, { viewport = it }) }
 }
 
-private fun Modifier.sideways(s: Sideways, enabled: Boolean): Modifier =
+internal fun Modifier.sideways(s: Sideways, enabled: Boolean): Modifier =
     onSizeChanged { s.onViewport(it.width) }.then(if (enabled) Modifier.scrollable(s.state, Orientation.Horizontal) else Modifier)
 
 /** The line in the core's syntax colours (UTF-16 offsets, as a Kotlin String's). */
@@ -1142,7 +1142,7 @@ private val diffImages = LruCache<String, ImageBitmap>(16)
 
 /** An image file's preview, fitted to the width and never wider than its pixels. */
 @Composable
-private fun DiffImage(source: DiffImageSource) {
+internal fun DiffImage(source: DiffImageSource) {
     val image by produceState<Result<ImageBitmap>?>(diffImages.get(source.key)?.let { Result.success(it) }, source.key) {
         if (value != null) return@produceState
         value = runCatching {
@@ -1252,7 +1252,7 @@ private fun LazyListScope.diffFile(
 }
 
 @Composable
-private fun DiffLineRow(line: PullRequestDiffLine, layout: DiffLayout, style: TextStyle, charWidth: Float, shift: () -> Float, onClick: (() -> Unit)?) {
+internal fun DiffLineRow(line: PullRequestDiffLine, layout: DiffLayout, style: TextStyle, charWidth: Float, shift: () -> Float, onClick: (() -> Unit)?) {
     val scheme = MaterialTheme.colorScheme
     val (tint, marker, markerColor) = when (line.kind) {
         PullRequestDiffLineKind.ADDED -> Triple(successColor().copy(alpha = 0.12f), "+", successColor())

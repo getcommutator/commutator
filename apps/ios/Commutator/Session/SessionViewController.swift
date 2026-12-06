@@ -84,6 +84,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
                 self.router?.openSession(id)
             }
         }
+        list.onOpenFile = { [weak self] path, line in
+            guard let self else { return }
+            let scope = FilesScope.chat(chatId: self.chatId)
+            self.presentCompanion(path.hasSuffix("/")
+                ? ProjectFilesViewController(app: self.app, scope: scope, directory: String(path.dropLast()))
+                : FileViewController(app: self.app, scope: scope, path: path, line: line))
+        }
         list.onDistanceFromBottom = { [weak self] d in
             guard let self else { return }
             self.setJumpVisible(d > 140 && !self.list.following)
@@ -837,6 +844,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
                 },
                 UIAction(title: "Fork Into Side Chat", image: UIImage(systemName: "arrow.triangle.branch")) { _ in self.fork() },
                 UIAction(title: "Terminal", image: UIImage(systemName: "apple.terminal")) { _ in self.openTerminal() },
+                UIAction(title: "Files", image: UIImage(systemName: "folder")) { _ in
+                    self.presentCompanion(ProjectFilesViewController(app: self.app, scope: .chat(chatId: self.chatId)))
+                },
             ])
             done([
                 companions,

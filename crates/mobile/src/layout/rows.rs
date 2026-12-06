@@ -56,6 +56,9 @@ pub struct TranscriptInput {
     /// The chats this workspace lists, for an agent message's sender: its
     /// live title and provider, and whether it opens.
     pub workspace: Option<Arc<commutator_client::workspace::WorkspaceSnapshot>>,
+    /// The chat's working directory on its host: links to files under it
+    /// get a file icon and open in the phone's file viewer.
+    pub root: Option<String>,
 }
 
 /// The link an agent message's sender caption opens: that chat.
@@ -740,7 +743,8 @@ fn user_chips(body: &str, previews: &[(u32, String)]) -> Vec<UserChip> {
             icon: if link.is_dir { "fileicon-folders-folder".to_owned() } else { file_icon_asset(&link.path) },
             range: link.range,
             label: link.basename,
-            open: None,
+            // A folder's link keeps its trailing slash, so it opens as a folder.
+            open: Some(super::markdown::file_url(&if link.is_dir { format!("{}/", link.path.trim_end_matches('/')) } else { link.path.clone() }, None)),
         })
         .collect();
     chips.extend(commutator_proto::invocation::invocation_links(body).into_iter().map(|(range, invocation)| UserChip {
