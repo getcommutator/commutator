@@ -4524,7 +4524,7 @@ impl Shell {
     /// transcripts (nested spawns open their own tabs).
     fn on_transcript_event(
         &mut self,
-        _: Entity<Transcript>,
+        transcript: Entity<Transcript>,
         event: &TranscriptEvent,
         cx: &mut Context<Self>,
     ) {
@@ -4549,6 +4549,27 @@ impl Shell {
                 self.composer.update(cx, |composer, cx| {
                     composer.retry_prompt(chat_id, prompt.clone(), cx)
                 });
+            }
+            TranscriptEvent::Quote { link } => {
+                // A side chat's quote goes to its own composer.
+                let composer = self
+                    .side_chats
+                    .values()
+                    .find(|tab| tab.transcript == transcript)
+                    .map_or_else(|| self.composer.clone(), |tab| tab.composer.clone());
+                let link = link.clone();
+                if let Some(window) = cx.active_window() {
+                    let _ = window.update(cx, |_, window, cx| {
+                        composer.update(cx, |composer, cx| composer.add_quote(&link, window, cx))
+                    });
+                }
+            }
+            TranscriptEvent::Fork { chat_id, message_id } => {
+                let Some(source) = self.state.read(cx).chats.iter().find(|chat| &chat.id == chat_id).cloned()
+                else {
+                    return;
+                };
+                self.fork_chat(source, chat_id.clone(), Some(message_id.clone()), cx);
             }
         }
     }

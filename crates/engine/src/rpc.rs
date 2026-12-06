@@ -3392,6 +3392,10 @@ impl RpcService for EngineRpc {
                     /// side chat's parent so the copy lists as a sibling.
                     #[serde(default)]
                     parent_chat_id: Option<String>,
+                    /// Fork through this completed response instead of the
+                    /// latest ("Fork from this response").
+                    #[serde(default)]
+                    through_message_id: Option<String>,
                 }
                 let p: ForkParams = parse_params(params)?;
                 let parent_chat_id = p
@@ -3430,6 +3434,7 @@ impl RpcService for EngineRpc {
                     .rposition(|entry| {
                         entry.role == commutator_doc::MessageRole::Assistant
                             && entry.status == Some(commutator_doc::MessageStatus::Complete)
+                            && p.through_message_id.as_ref().is_none_or(|id| &entry.id == id)
                     })
                     .ok_or_else(|| {
                         RpcError::Failed(

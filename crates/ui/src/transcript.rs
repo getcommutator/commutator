@@ -2465,6 +2465,7 @@ struct ContextMenu {
 #[derive(Clone)]
 enum MenuAction {
     Copy(String),
+    Emit(TranscriptEvent),
     /// The original file (not the preview), tried on `devices` in order.
     CopyImage { path: String, devices: Vec<String> },
 }
@@ -3702,6 +3703,10 @@ pub enum TranscriptEvent {
     /// bar over the transcript's top fade, repaints it (and slides the
     /// session card out of its way).
     FindChanged,
+    /// Mention or Reply: put this quote chip link in the chat's composer.
+    Quote { link: String },
+    /// "Fork from this response": a side chat through `message_id`.
+    Fork { chat_id: String, message_id: String },
 }
 
 impl gpui::EventEmitter<TranscriptEvent> for Transcript {}
@@ -7029,11 +7034,31 @@ impl Transcript {
         self.open_context_menu(items, position, window, cx);
     }
 
-    /// A message's menu: Copy the selection as Markdown (none without one).
-    fn open_message_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = crate::markdown::selection::selected_markdown() {
-            let items = vec![("Copy", crate::icons::COPY, MenuAction::Copy(text))];
-            self.open_context_menu(items, position, window, cx);
+    /// The chat this transcript shows: its own, or the selected one.
+    fn shown_chat_id(&self, cx: &gpui::App) -> Option<String> {
+        self.chat_id
+            .clone()
+            .or_else(|| self.state.read(cx).selected_chat_row().map(|chat| chat.id.clone()))
+    }
+
+    /// A message's menu over a selection: Copy it as Markdown, or Mention it
+    /// in the composer (a quote chip of the clicked message). None without one.
+    fn open_message_menu(
+        &mut self,
+        entry_id: &str,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(markdown) = crate::markdown::selection::selected_markdown() else {
+            return;
+        };
+        let mut items = vec![("Copy", crate::icons::COPY, MenuAction::Copy(markdown))];
+        let passage = crate::markdown::selection::selected_text().unwrap_or_default();
+        if let Some(link) = self.shown_chat_id(cx).and_then(|chat| {
+            commutator_proto::quote_mentions::quote_link(&chat, entry_id, &passage)
+        }) {
+            items.push(("Mention", crate::icons::TEXT_QUOTE, MenuAction::Emit(TranscriptEvent::Quote { link })));
         }
     }
 
@@ -7041,6 +7066,7 @@ impl Transcript {
         &mut self,
         items: Vec<(&'static str, &'static str, MenuAction)>,
         position: Point<Pixels>,
+        self.open_context_menu(items, position, window, cx);
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -7103,6 +7129,7 @@ impl Transcript {
 
     /// Copy the original file (not the preview) from its owning device.
     fn copy_image(&mut self, path: String, devices: Vec<String>, cx: &mut Context<Self>) {
+            MenuAction::Emit(event) => cx.emit(event),
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
@@ -8646,6 +8673,51 @@ impl Transcript {
                 .text_color(theme.text_muted.opacity(0.55))
                 .child(SharedString::from(format_timestamp(ms, &chrono::Local)));
             let copy = copy_text.map(|text| {
+        let chat_id = self.shown_chat_id(cx);
+        // A quiet icon button, as the copy action over code blocks.
+        let strip_button = |id: String, icon: &'static str, tooltip: &'static str| {
+            let fade_key = format!("{id}-hover");
+            div()
+                .id(SharedString::from(id))
+                .size(px(Theme::SPACE_MD * 2.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(Theme::CONTROL_RADIUS))
+                .cursor_pointer()
+                .bg(motion::hover_blend(&fade_key, gpui::transparent_black(), crate::theme::ink(0.08)))
+                .on_hover(motion::hover_listener(fade_key))
+                .tooltip(crate::settings::widgets::text_tooltip(tooltip))
+                .child(crate::icons::icon(icon).size(px(14.0)).text_color(theme.text_muted))
+        };
+        // A settled response: Reply to it, or fork a side chat through it.
+        let response_actions = (!is_user_row)
+            .then(|| chat_id.zip(copy_text.clone()))
+            .flatten()
+            .map(|(chat_id, text)| {
+                let entry_id = row.entry_id.to_string();
+                let reply = commutator_proto::quote_mentions::reply_link(&chat_id, &entry_id, &text);
+                [
+                    reply.map(|link| {
+                        strip_button(format!("reply-message-{entry_id}"), crate::icons::REPLY, "Reply")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(TranscriptEvent::Quote { link: link.clone() })
+                            }))
+                    }),
+                    Some(
+                        strip_button(format!("fork-message-{entry_id}"), crate::icons::FORK, "Fork from this response")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(TranscriptEvent::Fork {
+                                    chat_id: chat_id.clone(),
+                                    message_id: entry_id.clone(),
+                                })
+                            })),
+                    ),
+                ]
+            })
+            .into_iter()
+            .flatten()
+            .flatten();
                 let entry_id = copy_entry_id.clone();
                 let fade_key = format!("copy-message-hover-{entry_id}");
                 div()
@@ -8683,7 +8755,7 @@ impl Transcript {
                 .flex_row()
                 .items_center()
                 .gap(px(Theme::SPACE_SM));
-            let metadata = metadata.child(timestamp).children(copy);
+            let metadata = metadata.child(timestamp).children(copy).children(response_actions);
             div()
                 .h(px(Theme::SPACE_SM + Theme::SPACE_MD * 2.0))
                 .pt(px(Theme::SPACE_SM))
@@ -8717,9 +8789,10 @@ impl Transcript {
             .when(message, |el| {
                 el.on_mouse_down(
                     gpui::MouseButton::Right,
-                    cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+        let menu_entry = row.entry_id.clone();
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        this.open_message_menu(event.position, window, cx);
+                        this.open_message_menu(&menu_entry, event.position, window, cx);
                     }),
                 )
             })

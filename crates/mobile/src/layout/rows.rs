@@ -771,6 +771,13 @@ fn user_chips(body: &str, previews: &[(u32, String)]) -> Vec<UserChip> {
     }));
     chips.sort_by_key(|chip| chip.range.start);
     // Links never nest; drop any overlap rather than paint two chips at once.
+    // Mention / Reply quotes: the passage or the response's opening.
+    chips.extend(commutator_proto::quote_mentions::quote_links(body).into_iter().map(|link| UserChip {
+        range: link.range.clone(),
+        label: link.label(),
+        icon: if link.reply { "arrowshape.turn.up.left" } else { "text.quote" }.to_owned(),
+        open: None,
+    }));
     let mut end = 0;
     chips.retain(|chip| {
         let keep = chip.range.start >= end;

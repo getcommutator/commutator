@@ -213,6 +213,8 @@ icon_assets![
     (COPY, "copy"),
     (SCISSORS, "scissors"),
     (CLIPBOARD, "clipboard"),
+    (TEXT_QUOTE, "text-quote"),
+    (REPLY, "reply"),
     // Project Action icon family (Solar Linear-compatible strokes).
     (ACTION_PLAY, "action-play"),
     (ACTION_TEST, "action-test"),

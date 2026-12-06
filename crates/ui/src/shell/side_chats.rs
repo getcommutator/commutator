@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) struct SideChatTab {
     pub state: Entity<AppState>,
-    transcript: Entity<Transcript>,
+    pub(super) transcript: Entity<Transcript>,
     pub(super) composer: Entity<Composer>,
     _events: Vec<Subscription>,
 }
@@ -39,7 +39,7 @@ impl Shell {
             return;
         };
         let parent = source.id.clone();
-        self.fork_chat(source, parent, cx);
+        self.fork_chat(source, parent, None, cx);
     }
 
     /// Fork `source` through its latest completed response into a new chat
@@ -50,6 +50,8 @@ impl Shell {
         &mut self,
         source: commutator_proto::Chat,
         parent_id: String,
+        // Fork through this response rather than the latest.
+        through_message_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if self.side_chat_creating {
@@ -65,6 +67,7 @@ impl Shell {
             "sourceChatId": source.id,
             "parentChatId": parent_id,
             "targetDeviceId": source.device_id,
+            "throughMessageId": through_message_id,
         });
         cx.spawn(async move |this, cx| {
             let result = engine

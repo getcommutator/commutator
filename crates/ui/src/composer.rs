@@ -1320,6 +1320,22 @@ impl TextProjection {
                 }),
         );
         links.extend(
+            commutator_proto::quote_mentions::quote_links(raw)
+                .into_iter()
+                .map(|link| FileMentionLink {
+                    basename: link.label(),
+                    path: format!(
+                        "{}:{}/{}",
+                        if link.reply { "reply" } else { "quote" },
+                        link.chat_id,
+                        link.message_id
+                    ),
+                    range: link.range,
+                    kind: ChipKind::Quote,
+                    attachment: None,
+                }),
+        );
+        links.extend(
             commutator_proto::annotation::annotation_links(raw)
                 .into_iter()
                 .map(|(range, annotation)| FileMentionLink {
@@ -1506,7 +1522,9 @@ fn mention_display_labels(links: &[FileMentionLink]) -> Vec<String> {
                         .collect();
                     // A chat's "path" is its id, an annotation's a selector:
                     // always show its title.
-                    if duplicates.is_empty() || matches!(link.kind, ChipKind::Chat | ChipKind::Annotation) {
+                    if duplicates.is_empty()
+                        || matches!(link.kind, ChipKind::Chat | ChipKind::Annotation | ChipKind::Quote)
+                    {
                         return link.basename.clone();
                     }
                     let parts: Vec<_> = link.path.split('/').collect();
@@ -1562,6 +1580,8 @@ fn has_mention_scheme(raw: &str) -> bool {
         || raw.contains(commutator_proto::attachment_mentions::ATTACHMENT_MENTION_SCHEME)
         || raw.contains(commutator_proto::chat_mentions::CHAT_MENTION_SCHEME)
         || raw.contains(commutator_proto::annotation::ANNOTATION_SCHEME)
+        || raw.contains(commutator_proto::quote_mentions::QUOTE_SCHEME)
+        || raw.contains(commutator_proto::quote_mentions::REPLY_SCHEME)
 }
 
 /// Project a sent message's raw Markdown for transcript display: mention links
@@ -6609,6 +6629,19 @@ impl Composer {
         let inserted = self
             .input
             .update(cx, |input, cx| input.insert_reference(&link, cx));
+        if inserted {
+            self.reset_mention(None, cx);
+            self.reset_slash(None, cx);
+            let focus = self.input.read(cx).focus_handle.clone();
+            window.focus(&focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Quote a passage of a chat message (Mention) or reply to a whole
+    /// response: a chip at the caret, focused for the follow-up.
+    pub(crate) fn add_quote(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let inserted = self.input.update(cx, |input, cx| input.insert_reference(link, cx));
         if inserted {
             self.reset_mention(None, cx);
             self.reset_slash(None, cx);

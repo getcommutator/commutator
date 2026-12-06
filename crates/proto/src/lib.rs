@@ -8,6 +8,7 @@ pub mod agent_messages;
 pub mod attachment_mentions;
 pub mod automations;
 pub mod chat_mentions;
+pub mod quote_mentions;
 pub mod checkpoints;
 pub mod change_request_assessment;
 pub mod device_paths;
