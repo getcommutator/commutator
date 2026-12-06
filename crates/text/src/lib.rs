@@ -26,7 +26,9 @@
 //!    - text it doesn't cover goes to the host's [`FallbackMeasurer`] (the platform engine with
 //!      its font cascade). With [`FallbackMeasurer::measure_run`], whole uncovered runs are
 //!      measured once in context — CoreText picks fallback fonts and kerns per run — and each
-//!      piece takes its share; otherwise each piece is measured on its own;
+//!      piece takes its share; otherwise each piece is measured on its own. A host face
+//!      ([`FontBook::add_host_face`]: the platform's system font) covers nothing, so all of its
+//!      text is measured this way, in runs;
 //!    - an inline box advances by its own width (see *inline boxes*), bypassing the cache.
 //! 5. **Seams**: a paragraph is shaped as a whole by the platform, so segments measured apart
 //!    get the difference back at each boundary: the pair context of the two graphemes around it
@@ -87,7 +89,8 @@ mod prepare;
 
 pub use cache::{CacheStats, WidthCache};
 pub use font::{
-    FaceId, FallbackMeasurer, FontBook, FontError, FontMetrics, Style, StyleId, StyleOptions,
+    FaceId, FallbackMeasurer, FontBook, FontError, FontMetrics, HostFaceMetrics, Style, StyleId,
+    StyleOptions, host_face_font,
 };
 pub use layout::{Cursor, Fragment, LINE_FIT_EPSILON, Line, LineRange, LineStats};
 pub use prepare::{

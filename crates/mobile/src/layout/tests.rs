@@ -34,7 +34,7 @@ pub(crate) fn text_system() -> Arc<TextSystem> {
         (FaceRole::Mono, "IoskeleyMono-Regular"),
     ]
     .into_iter()
-    .map(|(role, name)| FaceData { role, bytes: font(name) })
+    .map(|(role, name)| FaceData { role, bytes: font(name), system: None })
     .collect();
     TextSystem::new(faces, Some(Arc::new(FixedFallback)))
 }
@@ -91,6 +91,57 @@ fn paint_matches_measure_at_many_widths() {
             }
         }
     }
+}
+
+/// `FixedFallback` that keeps every run it was asked to measure.
+#[derive(Default)]
+struct RecordingFallback(Mutex<Vec<String>>);
+impl PlatformMeasurer for RecordingFallback {
+    fn measure(&self, face: FaceRole, size: f32, ligatures: bool, text: String) -> f32 {
+        FixedFallback.measure(face, size, ligatures, text)
+    }
+    fn measure_run(&self, face: FaceRole, size: f32, ligatures: bool, text: String) -> Vec<f32> {
+        let run = FixedFallback.measure_run(face, size, ligatures, text.clone());
+        self.0.lock().unwrap().push(text);
+        run
+    }
+}
+
+/// The apps' setup: the sans roles are the system font (metrics only), so
+/// the platform measures all prose, ASCII included; code stays on the
+/// bundled mono face.
+#[test]
+fn system_sans_is_measured_by_the_platform() {
+    use FaceRole::*;
+    let metrics = SystemFaceMetrics { ascent: 0.95, descent: 0.25, line_gap: 0.0 };
+    let faces = [Sans, SansMedium, SansSemibold, SansBold, SansItalic, SansMediumItalic, SansSemiboldItalic, SansBoldItalic]
+        .into_iter()
+        .map(|role| FaceData { role, bytes: Vec::new(), system: Some(metrics) })
+        .chain(std::iter::once(FaceData { role: Mono, bytes: font("IoskeleyMono-Regular"), system: None }))
+        .collect();
+    let measurer = Arc::new(RecordingFallback::default());
+    let ts = TextSystem::new(faces, Some(measurer.clone()));
+    let width = 375.0;
+    let mut w = Worker::new(&ts, Arc::new(Shared { frame: Mutex::new(Arc::new(LayoutFrame::empty())) }), Arc::new(Quiet), None);
+    w.width = width;
+    w.input = transcript(1);
+    let frame = w.pass();
+    assert!(frame.row_count() > 5, "rows: {}", frame.row_count());
+    for i in 0..frame.row_count() {
+        let d = frame.display(i).unwrap();
+        for run in &d.runs {
+            if run.scroller.is_none() {
+                assert!(run.x >= 0.0 && run.x + run.width <= width + 0.5, "run inside width {width}: {run:?}");
+            }
+        }
+    }
+    let runs = measurer.0.lock().unwrap();
+    assert!(
+        runs.iter().any(|t| t.contains("can you explain how the layout engine handles")),
+        "ASCII prose goes to the platform in runs: {runs:?}"
+    );
+    // Code blocks are shaped from the bundled mono face's bytes.
+    assert!(!runs.iter().any(|t| t.contains("fn main")), "{runs:?}");
 }
 
 #[test]

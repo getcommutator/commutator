@@ -1,23 +1,41 @@
 import CoreText
 import UIKit
 
-/// The bundled faces. Rust measures the exact bytes CoreText draws with, so
-/// measurement and rendering share one source of truth.
+/// The transcript's and the chrome's faces. Prose is the system font (SF);
+/// code is the bundled mono face, whose exact bytes Rust measures and
+/// CoreText draws, so measurement and rendering share one source of truth.
 enum Fonts {
     static let files: [(FaceRole, String)] = [
-        (.sans, "Geist"),
-        (.sansMedium, "Geist-Medium"),
-        (.sansSemibold, "Geist-SemiBold"),
-        (.sansBold, "Geist-Bold"),
-        (.sansItalic, "Geist-Italic"),
-        (.sansMediumItalic, "Geist-MediumItalic"),
-        (.sansSemiboldItalic, "Geist-SemiBoldItalic"),
-        (.sansBoldItalic, "Geist-BoldItalic"),
         (.mono, "IoskeleyMono-Regular"),
         (.monoMedium, "IoskeleyMono-Medium"),
         (.monoSemibold, "IoskeleyMono-SemiBold"),
         (.monoItalic, "IoskeleyMono-Italic"),
     ]
+
+    /// The sans roles, as the system font. Rust can't shape SF the way
+    /// CoreText does (its optical size and tracking follow the point size), so
+    /// it gets only SF's metrics, and `CoreTextMeasurer` measures all sans
+    /// text with the very font `ctFont` draws it with.
+    static let system: [(role: FaceRole, weight: UIFont.Weight, italic: Bool)] = [
+        (.sans, .regular, false),
+        (.sansMedium, .medium, false),
+        (.sansSemibold, .semibold, false),
+        (.sansBold, .bold, false),
+        (.sansItalic, .regular, true),
+        (.sansMediumItalic, .medium, true),
+        (.sansSemiboldItalic, .semibold, true),
+        (.sansBoldItalic, .bold, true),
+    ]
+
+    /// `face` as the system font at `size`; nil for a bundled face.
+    private static func systemFont(_ face: FaceRole, size: CGFloat) -> CTFont? {
+        guard let entry = system.first(where: { $0.role == face }) else { return nil }
+        let font = UIFont.systemFont(ofSize: size, weight: entry.weight)
+        guard entry.italic,
+              let descriptor = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.traitItalic))
+        else { return font as CTFont }
+        return UIFont(descriptor: descriptor, size: size) as CTFont
+    }
 
     private static let registry: (faces: [FaceData], graphics: [FaceRole: CGFont]) = {
         var faces: [FaceData] = []
@@ -29,8 +47,19 @@ enum Fonts {
                   let font = CGFont(provider)
             else { continue }
             CTFontManagerRegisterGraphicsFont(font, nil)
-            faces.append(FaceData(role: role, bytes: data))
+            faces.append(FaceData(role: role, bytes: data, system: nil))
             graphics[role] = font
+        }
+        // Line boxes center ascent + descent, so a reference size is enough.
+        let reference: CGFloat = 17
+        for role in system.map(\.role) {
+            guard let font = systemFont(role, size: reference) else { continue }
+            let metrics = SystemFaceMetrics(
+                ascent: Float(CTFontGetAscent(font) / reference),
+                descent: Float(CTFontGetDescent(font) / reference),
+                lineGap: Float(CTFontGetLeading(font) / reference)
+            )
+            faces.append(FaceData(role: role, bytes: Data(), system: metrics))
         }
         return (faces, graphics)
     }()
@@ -52,7 +81,9 @@ enum Fonts {
         defer { lock.unlock() }
         if let font = cache[key] { return font }
         let font: CTFont
-        if let graphic = registry.graphics[face] ?? registry.graphics[.sans] {
+        if let system = systemFont(face, size: CGFloat(size)) {
+            font = system
+        } else if let graphic = registry.graphics[face] ?? registry.graphics[.mono] {
             font = CTFontCreateWithGraphicsFont(graphic, CGFloat(size), nil, nil)
         } else {
             font = CTFontCreateUIFontForLanguage(.system, CGFloat(size), nil)!
@@ -98,7 +129,8 @@ enum Fonts {
     }
 }
 
-/// CoreText as ground truth for glyphs the bundled faces don't cover.
+/// CoreText as ground truth for the system font and for glyphs the bundled
+/// faces don't cover.
 final class CoreTextMeasurer: PlatformMeasurer {
     func measure(face: FaceRole, size: Float, ligatures: Bool, text: String) -> Float {
         let attrs: [NSAttributedString.Key: Any] = [
@@ -128,6 +160,13 @@ final class CoreTextMeasurer: PlatformMeasurer {
             CTRunGetStringIndices(run, CFRange(location: 0, length: n), &indices)
             for i in 0..<n where indices[i] >= 0 && indices[i] < units {
                 perUnit[indices[i]] += Float(advances[i].width)
+            }
+            // A run can be wider than its advances (SF Arabic's `في` mid-line);
+            // the line is as wide as its runs, so the rest goes on its first glyph.
+            let extra = CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), nil, nil, nil)
+                - advances.reduce(0) { $0 + $1.width }
+            if abs(extra) > 1e-6, indices[0] >= 0, indices[0] < units {
+                perUnit[indices[0]] += Float(extra)
             }
         }
         var out: [Float] = []

@@ -4,7 +4,8 @@ import XCTest
 
 /// Pretext's accuracy methodology with CoreText as ground truth: lay out a
 /// corpus at many widths with Rust (`debug_line_starts`) and with
-/// CTFramesetter using the *same font bytes*, and compare line starts.
+/// CTFramesetter using the *same fonts* (the bundled mono bytes; SF, which
+/// Rust has CoreText measure), and compare line starts.
 final class LineBreakAccuracyTests: XCTestCase {
     static let corpus: [String] = {
         var c = [

@@ -2957,8 +2957,9 @@ public func FfiConverterTypeLayoutListener_lower(_ value: LayoutListener) -> UIn
 
 
 /**
- * Measures text the bundled faces can't render (emoji, CJK…) with the
- * platform's own text engine — pretext's "browser as ground truth".
+ * Measures text the bundled faces can't render (emoji, CJK…), and all text
+ * in a system face, with the platform's own text engine — pretext's "browser
+ * as ground truth".
  * Self-describing (face, size, ligatures) because style ids are per-view.
  */
 public protocol PlatformMeasurer: AnyObject, Sendable {
@@ -2975,8 +2976,9 @@ public protocol PlatformMeasurer: AnyObject, Sendable {
     
 }
 /**
- * Measures text the bundled faces can't render (emoji, CJK…) with the
- * platform's own text engine — pretext's "browser as ground truth".
+ * Measures text the bundled faces can't render (emoji, CJK…), and all text
+ * in a system face, with the platform's own text engine — pretext's "browser
+ * as ground truth".
  * Self-describing (face, size, ligatures) because style ids are per-view.
  */
 open class PlatformMeasurerImpl: PlatformMeasurer, @unchecked Sendable {
@@ -7349,13 +7351,35 @@ public func FfiConverterTypeDeviceView_lower(_ value: DeviceView) -> RustBuffer 
 
 public struct FaceData: Equatable, Hashable {
     public var role: FaceRole
+    /**
+     * The font file the platform draws with. Ignored (pass it empty) when
+     * `system` is set.
+     */
     public var bytes: Data
+    /**
+     * Set for the platform's system font, which the core can't shape the way
+     * the platform does: the core then knows only these metrics, and the
+     * platform measures all text in the face through
+     * [`PlatformMeasurer::measure_run`], with the font it draws with.
+     */
+    public var system: SystemFaceMetrics?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(role: FaceRole, bytes: Data) {
+    public init(role: FaceRole, 
+        /**
+         * The font file the platform draws with. Ignored (pass it empty) when
+         * `system` is set.
+         */bytes: Data, 
+        /**
+         * Set for the platform's system font, which the core can't shape the way
+         * the platform does: the core then knows only these metrics, and the
+         * platform measures all text in the face through
+         * [`PlatformMeasurer::measure_run`], with the font it draws with.
+         */system: SystemFaceMetrics? = nil) {
         self.role = role
         self.bytes = bytes
+        self.system = system
     }
 
     
@@ -7375,13 +7399,15 @@ public struct FfiConverterTypeFaceData: FfiConverterRustBuffer {
         return
             try FaceData(
                 role: FfiConverterTypeFaceRole.read(from: &buf), 
-                bytes: FfiConverterData.read(from: &buf)
+                bytes: FfiConverterData.read(from: &buf), 
+                system: FfiConverterOptionTypeSystemFaceMetrics.read(from: &buf)
         )
     }
 
     public static func write(_ value: FaceData, into buf: inout [UInt8]) {
         FfiConverterTypeFaceRole.write(value.role, into: &buf)
         FfiConverterData.write(value.bytes, into: &buf)
+        FfiConverterOptionTypeSystemFaceMetrics.write(value.system, into: &buf)
     }
 }
 
@@ -12684,6 +12710,68 @@ public func FfiConverterTypeSurfaceFrame_lift(_ buf: RustBuffer) throws -> Surfa
 #endif
 public func FfiConverterTypeSurfaceFrame_lower(_ value: SurfaceFrame) -> RustBuffer {
     return FfiConverterTypeSurfaceFrame.lower(value)
+}
+
+
+/**
+ * Vertical metrics of a system face, in ems (CoreText's ascent / descent /
+ * leading, or Paint's −ascent / descent / leading, over the font size).
+ */
+public struct SystemFaceMetrics: Equatable, Hashable {
+    public var ascent: Float
+    public var descent: Float
+    public var lineGap: Float
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(ascent: Float, descent: Float, lineGap: Float) {
+        self.ascent = ascent
+        self.descent = descent
+        self.lineGap = lineGap
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SystemFaceMetrics: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSystemFaceMetrics: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SystemFaceMetrics {
+        return
+            try SystemFaceMetrics(
+                ascent: FfiConverterFloat.read(from: &buf), 
+                descent: FfiConverterFloat.read(from: &buf), 
+                lineGap: FfiConverterFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SystemFaceMetrics, into buf: inout [UInt8]) {
+        FfiConverterFloat.write(value.ascent, into: &buf)
+        FfiConverterFloat.write(value.descent, into: &buf)
+        FfiConverterFloat.write(value.lineGap, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSystemFaceMetrics_lift(_ buf: RustBuffer) throws -> SystemFaceMetrics {
+    return try FfiConverterTypeSystemFaceMetrics.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSystemFaceMetrics_lower(_ value: SystemFaceMetrics) -> RustBuffer {
+    return FfiConverterTypeSystemFaceMetrics.lower(value)
 }
 
 
@@ -20581,6 +20669,30 @@ fileprivate struct FfiConverterOptionTypeSessionRow: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeSessionRow.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeSystemFaceMetrics: FfiConverterRustBuffer {
+    typealias SwiftType = SystemFaceMetrics?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSystemFaceMetrics.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSystemFaceMetrics.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }

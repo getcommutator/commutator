@@ -76,6 +76,13 @@ fn ct_line_starts(text: &str, font: &CTFont, width: f64) -> Vec<u32> {
 #[link(name = "CoreText", kind = "framework")]
 unsafe extern "C" {
     fn CTRunGetAdvances(run: core_text::run::CTRunRef, range: CFRange, buffer: *mut CGSize);
+    fn CTRunGetTypographicBounds(
+        run: core_text::run::CTRunRef,
+        range: CFRange,
+        ascent: *mut f64,
+        descent: *mut f64,
+        leading: *mut f64,
+    ) -> f64;
 }
 
 /// Per-char advances of `text` laid out as one CTLine: each glyph's advance attributed to the
@@ -104,6 +111,23 @@ fn ct_run_advances(text: &str, font: &CTFont, ligatures: bool, out: &mut Vec<f32
         };
         for (g, &si) in run.string_indices().iter().enumerate() {
             out[base + char_of[si as usize]] += adv[g].width as f32;
+        }
+        // A run can be wider than its advances (SF Arabic's `في` mid-line): the line is as wide
+        // as its runs, so the difference goes to the run's first glyph.
+        let sum: f64 = adv.iter().map(|a| a.width).sum();
+        let extra = unsafe {
+            CTRunGetTypographicBounds(
+                run.as_concrete_TypeRef(),
+                CFRange::init(0, 0),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        } - sum;
+        if let Some(&si) = run.string_indices().first()
+            && extra.abs() > 1e-6
+        {
+            out[base + char_of[si as usize]] += extra as f32;
         }
     }
 }
@@ -193,6 +217,140 @@ impl Harness {
             .map(|l| p.utf16_offset(l.range.start) as u32)
             .collect();
         (p, starts)
+    }
+}
+
+// ------------------------------------------------ the system font (SF), as the iOS app uses it
+//
+// The app registers the system font as a host face: Rust knows only its vertical metrics and
+// CoreText measures all of its text, in runs, with the font it draws with. (Shaping SF from its
+// own tables with rustybuzz instead, at CoreText's `opsz`/`wght` and with `trak` applied, got only
+// ~96% of line breaks right: rustybuzz 0.20 gets SF's kerning wrong away from the default optical
+// size — `.1` kerns −80 units at opsz 17 where HarfBuzz and CoreText kern −60 — and rounds
+// tracking and variation deltas to whole units where CoreText doesn't.)
+
+#[link(name = "CoreText", kind = "framework")]
+unsafe extern "C" {
+    fn CTFontDescriptorCreateCopyWithAttributes(
+        original: core_text::font_descriptor::CTFontDescriptorRef,
+        attributes: core_foundation::dictionary::CFDictionaryRef,
+    ) -> core_text::font_descriptor::CTFontDescriptorRef;
+    static kCTFontTraitsAttribute: core_foundation::string::CFStringRef;
+    static kCTFontWeightTrait: core_foundation::string::CFStringRef;
+}
+
+/// The system font at `size`, `weight` (a `UIFont.Weight` value) and optionally italic — what
+/// `UIFont.systemFont(ofSize:weight:)` plus the italic trait gives the app.
+fn system_font(size: f64, weight: f64, italic: bool) -> CTFont {
+    use core_foundation::dictionary::CFDictionary;
+    use core_text::font_descriptor::CTFontDescriptor;
+    let base = core_text::font::new_ui_font_for_language(
+        core_text::font::kCTFontSystemFontType,
+        size,
+        None,
+    );
+    let font = if weight == 0.0 {
+        base
+    } else {
+        let traits = CFDictionary::from_CFType_pairs(&[(
+            unsafe { CFString::wrap_under_get_rule(kCTFontWeightTrait) },
+            CFNumber::from(weight),
+        )]);
+        let attrs = CFDictionary::from_CFType_pairs(&[(
+            unsafe { CFString::wrap_under_get_rule(kCTFontTraitsAttribute) },
+            traits.as_CFType(),
+        )]);
+        let desc = unsafe {
+            CTFontDescriptor::wrap_under_create_rule(CTFontDescriptorCreateCopyWithAttributes(
+                base.copy_descriptor().as_concrete_TypeRef(),
+                attrs.as_concrete_TypeRef(),
+            ))
+        };
+        core_text::font::new_from_descriptor(&desc, size)
+    };
+    if italic {
+        let it = core_text::font_descriptor::kCTFontItalicTrait;
+        font.clone_with_symbolic_traits(it, it)
+            .expect("italic system font")
+    } else {
+        font
+    }
+}
+
+impl Harness {
+    /// SF regular, semibold and italic as host faces at the transcript's sizes (and a scaled
+    /// one), then Geist Mono — shaped by the crate — at the same sizes.
+    fn system() -> Self {
+        let mut book = FontBook::new();
+        let mut fonts = Vec::new();
+        let mut styles = Vec::new();
+        let sizes = [13.5f32, 16.5, 18.15, 22.0];
+        for (label, weight, italic) in [
+            ("sf", 0.0, false),
+            ("sf semibold", 0.3, false),
+            ("sf italic", 0.0, true),
+        ] {
+            let reference = system_font(17.0, weight, italic);
+            let face = book
+                .add_host_face(HostFaceMetrics {
+                    ascent: (reference.ascent() / 17.0) as f32,
+                    descent: (reference.descent() / 17.0) as f32,
+                    line_gap: (reference.leading() / 17.0) as f32,
+                })
+                .unwrap();
+            for size in sizes {
+                let id = book.add_style(face, size, StyleOptions::default());
+                assert_eq!(id.0 as usize, fonts.len());
+                fonts.push((system_font(size as f64, weight, italic), true));
+                styles.push((format!("{label} {size}pt"), id));
+            }
+        }
+        let bytes = font_bytes("GeistMono.ttf");
+        let cg = CGFont::from_data_provider(CGDataProvider::from_buffer(Arc::new(bytes.clone())))
+            .expect("CGFont");
+        let mono = book.add_face(bytes).unwrap();
+        let ligatures = StyleOptions {
+            ligatures: false,
+            ..Default::default()
+        };
+        for size in sizes {
+            let id = book.add_style(mono, size, ligatures);
+            fonts.push((new_from_CGFont(&cg, size as f64), false));
+            styles.push((format!("mono {size}pt"), id));
+        }
+        let fonts = Arc::new(CtFonts { fonts });
+        book.set_fallback(Arc::new(CtFallback(fonts.clone(), true)));
+        Self {
+            book,
+            cache: WidthCache::new(),
+            fonts,
+            styles,
+        }
+    }
+}
+
+#[test]
+fn system_font_line_breaks_match_coretext() {
+    let verbose = std::env::var("ZT_CT_VERBOSE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(6);
+    let mut h = Harness::system();
+    // The SF styles only.
+    h.styles.truncate(12);
+    let swift = run(&mut h, &swift_corpus(), verbose);
+    print("system font, swift corpus", &swift);
+    let broad = run(&mut h, &broad_corpus(), verbose);
+    print("system font, broad corpus", &broad);
+    let random = run(&mut h, &random_corpus(7, 120), verbose);
+    print("system font, random corpus", &random);
+    // What the broad corpus misses is its Thai paragraph, where ICU's dictionary and CoreText's
+    // disagree about a break that SF's widths happen to bring to a line's end.
+    for (name, t) in [("swift", &swift), ("broad", &broad), ("random", &random)] {
+        let exact = t.exact as f64 / t.cases as f64;
+        let lines = 1.0 - t.count_diff as f64 / t.cases as f64;
+        assert!(exact >= 0.99, "{name}: exact {exact}");
+        assert!(lines >= 0.999, "{name}: line count agreement {lines}");
     }
 }
 
@@ -519,12 +677,25 @@ fn ct_line_starts_spans(
 #[test]
 fn styled_runs_match_coretext() {
     let mut h = Harness::new();
+    let styles = [h.styles[1].1, h.styles[4].1, h.styles[7].1];
+    styled_runs(&mut h, styles, "styled corpus");
+}
+
+/// [`styled_runs_match_coretext`] with SF as host faces (regular, semibold) beside Geist Mono:
+/// host runs end at every span boundary.
+#[test]
+fn system_font_styled_runs_match_coretext() {
+    let mut h = Harness::system();
+    let styles = [h.styles[1].1, h.styles[5].1, h.styles[13].1];
+    styled_runs(&mut h, styles, "system font, styled corpus");
+}
+
+fn styled_runs(h: &mut Harness, styles: [StyleId; 3], name: &str) {
     let seed = std::env::var("ZT_SEED")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(3);
     let corpus = random_corpus(seed, 150);
-    let styles = [h.styles[1].1, h.styles[4].1, h.styles[7].1];
     let mut rng = Rng(seed ^ 0x9E37);
     let (mut cases, mut exact, mut count_diff) = (0usize, 0usize, 0usize);
     let mut shown = 0;
@@ -597,7 +768,7 @@ fn styled_runs_match_coretext() {
     let e = exact as f64 / cases as f64;
     let l = 1.0 - count_diff as f64 / cases as f64;
     println!(
-        "styled corpus: exact {exact}/{cases} ({:.2}%), line-count agreement {:.3}% ({count_diff} diffs)",
+        "{name}: exact {exact}/{cases} ({:.2}%), line-count agreement {:.3}% ({count_diff} diffs)",
         e * 100.0,
         l * 100.0
     );

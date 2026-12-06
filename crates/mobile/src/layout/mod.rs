@@ -34,8 +34,9 @@ use rows::{Gap, Placed, RowBuilder, RowCore, place_row};
 pub use style::{FaceRole, StyleDesc};
 use style::Typography;
 
-/// Measures text the bundled faces can't render (emoji, CJK…) with the
-/// platform's own text engine — pretext's "browser as ground truth".
+/// Measures text the bundled faces can't render (emoji, CJK…), and all text
+/// in a system face, with the platform's own text engine — pretext's "browser
+/// as ground truth".
 /// Self-describing (face, size, ligatures) because style ids are per-view.
 #[uniffi::export(with_foreign)]
 pub trait PlatformMeasurer: Send + Sync {
@@ -90,7 +91,24 @@ pub(crate) fn typography(text: &TextSystem) -> Typography {
 #[derive(uniffi::Record)]
 pub struct FaceData {
     pub role: FaceRole,
+    /// The font file the platform draws with. Ignored (pass it empty) when
+    /// `system` is set.
     pub bytes: Vec<u8>,
+    /// Set for the platform's system font, which the core can't shape the way
+    /// the platform does: the core then knows only these metrics, and the
+    /// platform measures all text in the face through
+    /// [`PlatformMeasurer::measure_run`], with the font it draws with.
+    #[uniffi(default)]
+    pub system: Option<SystemFaceMetrics>,
+}
+
+/// Vertical metrics of a system face, in ems (CoreText's ascent / descent /
+/// leading, or Paint's −ascent / descent / leading, over the font size).
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct SystemFaceMetrics {
+    pub ascent: f32,
+    pub descent: f32,
+    pub line_gap: f32,
 }
 
 /// Registered faces + fallback measurer, shared by every transcript.
@@ -109,7 +127,17 @@ impl TextSystem {
         Arc::new(Self {
             faces: faces
                 .into_iter()
-                .map(|f| (f.role, &*Box::leak(f.bytes.into_boxed_slice())))
+                .map(|f| {
+                    let bytes = match f.system {
+                        Some(m) => commutator_text::host_face_font(&commutator_text::HostFaceMetrics {
+                            ascent: m.ascent,
+                            descent: m.descent,
+                            line_gap: m.line_gap,
+                        }),
+                        None => f.bytes,
+                    };
+                    (f.role, &*Box::leak(bytes.into_boxed_slice()))
+                })
                 .collect(),
             measurer,
         })

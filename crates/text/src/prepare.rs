@@ -497,7 +497,12 @@ pub fn prepare(
         &mut scratch.segs,
     );
 
-    let ctx = if book.fallback().is_some() && !ntext.is_ascii() && !cache.runs_unsupported {
+    // Fallback runs: text the faces can't draw — any non-ASCII, or all of a host face's.
+    let runs = !ntext.is_ascii()
+        || nspans
+            .iter()
+            .any(|s| !s.range.is_empty() && book.face_data(book.style(s.style).face).is_host());
+    let ctx = if book.fallback().is_some() && runs && !cache.runs_unsupported {
         FallbackRuns::build(book, cache, &ntext, &nspans)
     } else {
         FallbackRuns::default()

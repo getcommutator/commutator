@@ -69,7 +69,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import dev.freethinkel.commutator.android.design.Geist
+import dev.freethinkel.commutator.android.design.SystemSans
 import dev.freethinkel.commutator.android.design.HarnessMark
 import dev.freethinkel.commutator.android.design.ZIcon
 import dev.freethinkel.commutator.android.design.ZIcons
@@ -235,7 +235,7 @@ private fun WorkingIndicator(sinceMs: Long?, streaming: Boolean, palette: Transc
                 if (secs > 0) withStyle(SpanStyle(color = Color(palette[ColorRole.TEXT_TERTIARY]))) { append("  " + elapsed(secs)) }
             },
             color = Color(palette[ColorRole.TEXT_SECONDARY]),
-            fontFamily = Geist,
+            fontFamily = SystemSans,
             fontSize = 13.5.sp,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
         )

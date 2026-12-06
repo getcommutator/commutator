@@ -82,7 +82,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import dev.freethinkel.commutator.android.core.AppModel
-import dev.freethinkel.commutator.android.design.Geist
+import dev.freethinkel.commutator.android.design.SystemSans
 import dev.freethinkel.commutator.android.design.IoskeleyMono
 import dev.freethinkel.commutator.android.transcript.Transcript
 import dev.freethinkel.commutator.android.transcript.TranscriptActions
@@ -262,7 +262,7 @@ fun SessionScreen(
     val parentTitle = remember(workspace, parentId) { parentId?.let { model.row(it)?.title } }
     // A side chat heads itself as one, under its parent's title.
     val headerTitle = if (parentId != null) "Side chat" else composer.title
-    val subtitle = parentTitle ?: composer.host.name?.let { "$project @ $it" } ?: project
+    val subtitle = parentTitle ?: composer.host.name?.let { "$project · $it" } ?: project
     var overflow by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
 
@@ -433,7 +433,7 @@ fun SessionScreen(
             SelectionContainer {
                 Text(
                     s.text,
-                    fontFamily = if (s.mono) IoskeleyMono else Geist,
+                    fontFamily = if (s.mono) IoskeleyMono else SystemSans,
                     style = if (s.mono) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge,
                     modifier = Modifier
                         .fillMaxWidth()

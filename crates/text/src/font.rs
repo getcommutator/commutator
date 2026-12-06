@@ -107,6 +107,71 @@ pub trait FallbackMeasurer: Send + Sync {
     }
 }
 
+/// Vertical metrics of a host-shaped face ([`FontBook::add_host_face`]), in ems.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HostFaceMetrics {
+    /// Baseline to the top of the line box.
+    pub ascent: f32,
+    /// Baseline to the bottom of the line box (positive).
+    pub descent: f32,
+    /// Extra leading between lines.
+    pub line_gap: f32,
+}
+
+/// The font file of a host face: a minimal sfnt (`head`, `hhea`, `maxp`; no glyphs, no cmap)
+/// carrying just `m`, so it covers nothing yet has metrics like any face. Register it with
+/// [`FontBook::add_static_face`] to share one copy between books, or use
+/// [`FontBook::add_host_face`].
+pub fn host_face_font(m: &HostFaceMetrics) -> Vec<u8> {
+    const UPEM: f32 = 16384.0;
+    let units = |v: f32| (v * UPEM).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+    let mut head = Vec::with_capacity(54);
+    head.extend(0x0001_0000u32.to_be_bytes()); // version
+    head.extend(0x0001_0000u32.to_be_bytes()); // fontRevision
+    head.extend(0u32.to_be_bytes()); // checksumAdjustment
+    head.extend(0x5F0F_3CF5u32.to_be_bytes()); // magicNumber
+    head.extend(0u16.to_be_bytes()); // flags
+    head.extend((UPEM as u16).to_be_bytes()); // unitsPerEm
+    head.extend([0u8; 16]); // created, modified
+    head.extend([0u8; 8]); // xMin, yMin, xMax, yMax
+    head.extend([0u8; 6]); // macStyle, lowestRecPPEM, fontDirectionHint
+    head.extend([0u8; 4]); // indexToLocFormat, glyphDataFormat
+    let mut hhea = Vec::with_capacity(36);
+    hhea.extend(0x0001_0000u32.to_be_bytes());
+    hhea.extend(units(m.ascent).to_be_bytes());
+    hhea.extend((-units(m.descent)).to_be_bytes());
+    hhea.extend(units(m.line_gap).to_be_bytes());
+    hhea.extend([0u8; 8]); // advanceWidthMax, minLeftSideBearing, minRightSideBearing, xMaxExtent
+    hhea.extend(1i16.to_be_bytes()); // caretSlopeRise
+    hhea.extend([0u8; 4]); // caretSlopeRun, caretOffset
+    hhea.extend([0u8; 8]); // reserved
+    hhea.extend([0u8; 2]); // metricDataFormat
+    hhea.extend([0u8; 2]); // numberOfHMetrics
+    let mut maxp = Vec::with_capacity(6);
+    maxp.extend(0x0000_5000u32.to_be_bytes());
+    maxp.extend(1u16.to_be_bytes()); // numGlyphs
+    let tables: [(&[u8; 4], &[u8]); 3] = [(b"head", &head), (b"hhea", &hhea), (b"maxp", &maxp)];
+    let mut out = Vec::new();
+    out.extend(0x0001_0000u32.to_be_bytes());
+    out.extend(3u16.to_be_bytes()); // numTables
+    out.extend(32u16.to_be_bytes()); // searchRange
+    out.extend(1u16.to_be_bytes()); // entrySelector
+    out.extend(16u16.to_be_bytes()); // rangeShift
+    let mut offset = 12 + 16 * tables.len();
+    for (tag, data) in &tables {
+        out.extend(*tag);
+        out.extend(0u32.to_be_bytes());
+        out.extend((offset as u32).to_be_bytes());
+        out.extend((data.len() as u32).to_be_bytes());
+        offset += data.len().next_multiple_of(4);
+    }
+    for (_, data) in &tables {
+        out.extend(*data);
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    out
+}
+
 /// Errors from [`FontBook::add_face`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FontError {
@@ -139,6 +204,13 @@ pub(crate) struct FaceData {
 }
 
 impl FaceData {
+    /// Whether the face draws no printable ASCII: a host face ([`FontBook::add_host_face`]), all
+    /// of whose text the fallback measurer measures.
+    #[inline]
+    pub(crate) fn is_host(&self) -> bool {
+        self.ascii == 0
+    }
+
     /// Whether the face's cmap has a glyph for `c`.
     #[inline]
     pub(crate) fn covers(&self, c: char) -> bool {
@@ -255,6 +327,17 @@ impl FontBook {
             bmp,
         });
         Ok(id)
+    }
+
+    /// Registers a face the host shapes in full: it covers no characters, so all text set in it
+    /// goes to the [`FallbackMeasurer`] — whole runs in context through
+    /// [`FallbackMeasurer::measure_run`], ASCII included — and the book only knows its vertical
+    /// metrics (in ems). For a font whose bytes aren't at hand or which this crate can't shape
+    /// exactly like the platform (the system UI font). Needs a fallback measurer to measure.
+    /// Leaks a few hundred bytes per call.
+    pub fn add_host_face(&mut self, metrics: HostFaceMetrics) -> Result<FaceId, FontError> {
+        let data: &'static [u8] = Box::leak(host_face_font(&metrics).into_boxed_slice());
+        self.add_static_face(data)
     }
 
     /// The face's PostScript name (name ID 6), for the host to resolve the same font natively.
