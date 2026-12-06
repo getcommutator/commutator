@@ -7066,13 +7066,13 @@ impl Transcript {
         }) {
             items.push(("Mention", crate::icons::TEXT_QUOTE, MenuAction::Emit(TranscriptEvent::Quote { link })));
         }
+        self.open_context_menu(items, position, window, cx);
     }
 
     fn open_context_menu(
         &mut self,
         items: Vec<(&'static str, &'static str, MenuAction)>,
         position: Point<Pixels>,
-        self.open_context_menu(items, position, window, cx);
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -7129,13 +7129,13 @@ impl Transcript {
         self.close_context_menu(cx);
         match action {
             MenuAction::Copy(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
+            MenuAction::Emit(event) => cx.emit(event),
             MenuAction::CopyImage { path, devices } => self.copy_image(path, devices, cx),
         }
     }
 
     /// Copy the original file (not the preview) from its owning device.
     fn copy_image(&mut self, path: String, devices: Vec<String>, cx: &mut Context<Self>) {
-            MenuAction::Emit(event) => cx.emit(event),
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
@@ -8673,12 +8673,6 @@ impl Transcript {
         let copied_message = self.copied_message.as_ref() == Some(&row.entry_id);
         let copy_text = row.copy_text.clone();
         let copy_entry_id = row.entry_id.clone();
-        let strip = row.timestamp.map(|ms| {
-            let timestamp = div()
-                .text_size(crate::typography::ui_rems(12.0))
-                .text_color(theme.text_muted.opacity(0.55))
-                .child(SharedString::from(format_timestamp(ms, &chrono::Local)));
-            let copy = copy_text.map(|text| {
         let chat_id = self.shown_chat_id(cx);
         // A quiet icon button, as the copy action over code blocks.
         let strip_button = |id: String, icon: &'static str, tooltip: &'static str| {
@@ -8724,6 +8718,12 @@ impl Transcript {
             .into_iter()
             .flatten()
             .flatten();
+        let strip = row.timestamp.map(|ms| {
+            let timestamp = div()
+                .text_size(crate::typography::ui_rems(12.0))
+                .text_color(theme.text_muted.opacity(0.55))
+                .child(SharedString::from(format_timestamp(ms, &chrono::Local)));
+            let copy = copy_text.map(|text| {
                 let entry_id = copy_entry_id.clone();
                 let fade_key = format!("copy-message-hover-{entry_id}");
                 div()
@@ -8789,13 +8789,13 @@ impl Transcript {
             row.kind,
             RowKind::User { .. } | RowKind::Markdown { .. } | RowKind::LiveMarkdown { .. }
         );
+        let menu_entry = row.entry_id.clone();
         let outer = div()
             .id(row.id.clone())
             // Links and images open their own menus and stop the event first.
             .when(message, |el| {
                 el.on_mouse_down(
                     gpui::MouseButton::Right,
-        let menu_entry = row.entry_id.clone();
                     cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                         cx.stop_propagation();
                         this.open_message_menu(&menu_entry, event.position, window, cx);
