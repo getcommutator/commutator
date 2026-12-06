@@ -15178,6 +15178,10 @@ public enum ColorRole: Equatable, Hashable {
      * An error card's text and icon: a lighter red that reads on the wash.
      */
     case dangerSoft
+    /**
+     * A blockquote's fill: the bar's hue at a whisper (desktop: accent @ 0.05).
+     */
+    case quoteBackground
 
 
 
@@ -15294,6 +15298,8 @@ public struct FfiConverterTypeColorRole: FfiConverterRustBuffer {
         case 47: return .dangerWash
         
         case 48: return .dangerSoft
+        
+        case 49: return .quoteBackground
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -15493,6 +15499,10 @@ public struct FfiConverterTypeColorRole: FfiConverterRustBuffer {
         
         case .dangerSoft:
             writeInt(&buf, Int32(48))
+        
+        
+        case .quoteBackground:
+            writeInt(&buf, Int32(49))
         
         }
     }

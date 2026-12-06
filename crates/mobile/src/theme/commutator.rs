@@ -97,6 +97,7 @@ fn role_color(role: ColorRole, app: &AppColors, p: &Pick) -> u32 {
         CodeBackground => app.code_background,
         CodeBorder => app.code_border,
         QuoteBar => p.a(0x18181B, 0xECECEC, 0.45),
+        QuoteBackground => p.a(0x18181B, 0xECECEC, 0.05),
         Rule => app.hairline,
         TableBorder => p.o(0xE2E2E6, 0x232327),
         TableHeaderBackground => p.o(0xF3F3F5, 0x121215),

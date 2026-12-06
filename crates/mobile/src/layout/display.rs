@@ -66,12 +66,14 @@ pub enum ColorRole {
     DangerWash,
     /// An error card's text and icon: a lighter red that reads on the wash.
     DangerSoft,
+    /// A blockquote's fill: the bar's hue at a whisper (desktop: accent @ 0.05).
+    QuoteBackground,
 }
 
 impl ColorRole {
     /// Every role in declaration order: a role's index here is its index in a theme's role
     /// table (`theme::PhonePalette::roles`) and in the apps' lookups.
-    pub const ALL: [ColorRole; 48] = [
+    pub const ALL: [ColorRole; 49] = [
         ColorRole::Text,
         ColorRole::TextSecondary,
         ColorRole::TextTertiary,
@@ -120,6 +122,7 @@ impl ColorRole {
         ColorRole::DiffHunk,
         ColorRole::DangerWash,
         ColorRole::DangerSoft,
+        ColorRole::QuoteBackground,
     ];
 }
 

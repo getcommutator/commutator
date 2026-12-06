@@ -784,6 +784,10 @@ pub(crate) mod geom {
     pub const ITEM_GAP: f32 = 5.0;
     pub const QUOTE_INDENT: f32 = 15.0;
     pub const QUOTE_BAR: f32 = 3.0;
+    /// The desktop quote's padding inside its fill: 6 above and below, 10 right.
+    pub const QUOTE_PAD_Y: f32 = 6.0;
+    pub const QUOTE_PAD_RIGHT: f32 = 10.0;
+    pub const QUOTE_RADIUS: f32 = 6.0;
     pub const CODE_HEADER: f32 = 32.0;
     pub const CODE_PAD_X: f32 = 14.0;
     pub const CODE_PAD_BOTTOM: f32 = 12.0;
@@ -961,10 +965,16 @@ pub(crate) fn place(block: &PBlock, px: Px, x: f32, y: f32, width: f32, out: Opt
         PBlock::Code(c) => place_code(c, px, x, y, width, out),
         PBlock::Math(m) => place_math(m, px, x, y, width, out),
         PBlock::Quote(children) => {
+            // The desktop quote: a whisper fill behind the bar and the padded children.
             let indent = px.v(QUOTE_INDENT);
-            let mut out = out;
-            let h = place_stack(children, px, x + indent, y, (width - indent).max(1.0), PARA_GAP, out.as_deref_mut());
+            let pad = px.v(QUOTE_PAD_Y);
+            let inner_w = (width - indent - px.v(QUOTE_PAD_RIGHT)).max(1.0);
+            let inner = place_stack(children, px, x + indent, y + pad, inner_w, PARA_GAP, None);
+            let h = inner + pad * 2.0;
             if let Some(out) = out {
+                // Filled first: the children's own boxes (code blocks) paint over it.
+                out.fill(x, y, width, h, px.v(QUOTE_RADIUS), ColorRole::QuoteBackground);
+                place_stack(children, px, x + indent, y + pad, inner_w, PARA_GAP, Some(&mut *out));
                 out.fill(x, y, px.v(QUOTE_BAR), h, px.v(QUOTE_BAR) / 2.0, ColorRole::QuoteBar);
             }
             h
