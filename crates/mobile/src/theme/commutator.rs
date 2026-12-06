@@ -90,6 +90,9 @@ fn role_color(role: ColorRole, app: &AppColors, p: &Pick) -> u32 {
         Danger => app.danger,
         Success => app.success,
         Warning => app.warning,
+        AccentWash => super::wash(app.accent, p.0),
+        SuccessWash => super::wash(app.success, p.0),
+        WarningWash => super::wash(app.warning, p.0),
         // Inline code reads in the body's color; its wash sets it apart.
         InlineCodeText => app.text,
         // The body's color, faint (as on desktop).

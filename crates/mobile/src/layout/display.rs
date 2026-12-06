@@ -68,12 +68,17 @@ pub enum ColorRole {
     DangerSoft,
     /// A blockquote's fill: the bar's hue at a whisper (desktop: accent @ 0.05).
     QuoteBackground,
+    /// GFM alerts' fills: the kind's color at the inline-code wash's alpha
+    /// (0.10 light / 0.12 dark). Caution uses `DangerWash`.
+    AccentWash,
+    SuccessWash,
+    WarningWash,
 }
 
 impl ColorRole {
     /// Every role in declaration order: a role's index here is its index in a theme's role
     /// table (`theme::PhonePalette::roles`) and in the apps' lookups.
-    pub const ALL: [ColorRole; 49] = [
+    pub const ALL: [ColorRole; 52] = [
         ColorRole::Text,
         ColorRole::TextSecondary,
         ColorRole::TextTertiary,
@@ -123,6 +128,9 @@ impl ColorRole {
         ColorRole::DangerWash,
         ColorRole::DangerSoft,
         ColorRole::QuoteBackground,
+        ColorRole::AccentWash,
+        ColorRole::SuccessWash,
+        ColorRole::WarningWash,
     ];
 }
 

@@ -179,6 +179,11 @@ pub(crate) fn phone_palette(variant: &ThemeVariant) -> PhonePalette {
     }
 }
 
+/// An opaque `c` at the inline-code wash's alpha: 0.10 light, 0.12 dark.
+pub(crate) fn wash(c: u32, dark: bool) -> u32 {
+    (c & 0xFF_FFFF) | (((if dark { 0.12f32 } else { 0.10 }) * 255.0).round() as u32) << 24
+}
+
 fn argb(c: Color) -> u32 {
     (c.a as u32) << 24 | (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32
 }
@@ -244,6 +249,9 @@ fn derive(v: &ThemeVariant) -> PhonePalette {
                 Danger => app.danger,
                 Success => app.success,
                 Warning => app.warning,
+                AccentWash => wash(argb(accent), dark),
+                SuccessWash => wash(app.success, dark),
+                WarningWash => wash(app.warning, dark),
                 ChipBackground => app.chip,
                 CodeBackground => app.code_background,
                 CodeBorder => app.code_border,

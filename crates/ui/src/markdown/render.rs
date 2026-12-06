@@ -666,10 +666,16 @@ fn render_block_in_list(
             children,
         } => {
             let (color, glyph, label) = alert_style(*alert, theme);
+            // Washed in its color at inline code's alpha (0.12 dark / 0.10 light).
+            let wash = color.opacity(if theme.appearance.is_dark() { 0.12 } else { 0.10 });
             div()
                 .border_l_4()
                 .border_color(color)
+                .bg(wash)
+                .rounded_r(px(6.0))
                 .pl(px(14.0))
+                .pr(px(12.0))
+                .py(px(8.0))
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
