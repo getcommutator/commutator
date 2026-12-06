@@ -730,7 +730,11 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions) {
             // As on desktop: no leading tile; the harness mark closes the
             // meta line, right of the PR badge.
             // A little more air: above the title, below the meta line, and between them.
-            supportingContent = { Box(Modifier.padding(top = 4.dp, bottom = 6.dp)) { Subline(row, actions.model.host?.id) } },
+            // The desktop row's lines: project · device, the title, then the branch.
+            overlineContent = { Box(Modifier.padding(bottom = 2.dp)) { PlaceLine(row, actions.model.host?.id) } },
+            supportingContent = row.branch?.takeIf { it.isNotEmpty() }?.let { branch ->
+                { Box(Modifier.padding(top = 2.dp, bottom = 4.dp)) { BranchLine(branch) } }
+            },
             trailingContent = {
                 HarnessTrailing(row, spacing = 10.dp, top = { StatusLabel(row) }) {
                     row.pullRequest?.let { PrBadge(it.number, it.state) }
@@ -742,7 +746,6 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions) {
                 style = if (row.unseen) MaterialTheme.typography.titleMediumEmphasized else MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 6.dp),
             )
         }
         ActionMenu(
@@ -800,9 +803,9 @@ fun HarnessTrailing(row: SessionRow, spacing: Dp = 6.dp, top: @Composable () -> 
     }
 }
 
-/** Project monogram + name, then the branch — the desktop sidebar subline. */
+/** Project monogram + "project · device": the desktop row's first line. */
 @Composable
-private fun Subline(row: SessionRow, drivenHost: String?) {
+private fun PlaceLine(row: SessionRow, drivenHost: String?) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(verticalAlignment = Alignment.CenterVertically) {
         val project = row.project
@@ -825,12 +828,17 @@ private fun Subline(row: SessionRow, drivenHost: String?) {
                 Text(" · $it", style = MaterialTheme.typography.bodyMedium, color = muted.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        row.branch?.takeIf { it.isNotEmpty() }?.let { branch ->
-            Spacer(Modifier.width(10.dp))
-            ZIcon(ZIcons.Branch, null, Modifier.size(14.dp), tint = muted.copy(alpha = 0.7f))
-            Spacer(Modifier.width(3.dp))
-            Text(branch, style = MaterialTheme.typography.bodyMedium, color = muted.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+    }
+}
+
+/** Branch icon + name: the desktop row's third line. */
+@Composable
+private fun BranchLine(branch: String) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        ZIcon(ZIcons.Branch, null, Modifier.size(14.dp), tint = muted)
+        Spacer(Modifier.width(3.dp))
+        Text(branch, style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

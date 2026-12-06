@@ -81,18 +81,19 @@ struct FolderRowVM: Hashable {
     var path: String? = nil
 }
 
-/// Two-line session row, laid out by hand: fixed height, no Auto Layout
-/// solving per cell, no text measurement beyond single-line labels. Status
-/// and PR badge follow the desktop sidebar.
+/// Session row laid out by hand, line for line the desktop sidebar's: no
+/// Auto Layout solving per cell, no text measurement beyond single-line
+/// labels. Lines 1 and 3 drop out when empty (a project's own list, no
+/// branch or PR), and the height follows.
 ///
-///   Title of the session ··················· ⠿ Working
-///   [P] project  branch ············· ⎇ 412  [mark]
+///   [P] project · device ············· ⠿ Working
+///   Title of the session
+///   ⎇ branch ························ ⎇ 412  [mark]
 ///
 /// Compact keeps the mark before the title, as on desktop.
 final class SessionCell: UICollectionViewListCell {
-    static var height: CGFloat { (72 * TypeScale.factor).rounded() }
-
     private let harness = UIImageView()
+    private let place = FadingLabel()
     private let title = FadingLabel()
     private let meta = FadingLabel()
     private let time = UILabel()
@@ -115,7 +116,7 @@ final class SessionCell: UICollectionViewListCell {
         time.textAlignment = .right
         harness.contentMode = .scaleAspectFit
         harness.tintColor = Palette.text
-        for v in [harness, title, meta, time, status, prBadge] as [UIView] { contentView.addSubview(v) }
+        for v in [harness, place, title, meta, time, status, prBadge] as [UIView] { contentView.addSubview(v) }
         var bg = UIBackgroundConfiguration.listCell()
         bg.backgroundColor = .clear
         backgroundConfiguration = bg
@@ -139,7 +140,7 @@ final class SessionCell: UICollectionViewListCell {
 
     /// Fixed height: skip Auto Layout self-sizing entirely.
     override func preferredLayoutAttributesFitting(_ attrs: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
-        attrs.size.height = compact ? Self.compactHeight : Self.height
+        attrs.size.height = compact ? Self.compactHeight : Self.height(place: !place.isHidden, meta: hasMetaLine)
         return attrs
     }
 
@@ -194,26 +195,29 @@ final class SessionCell: UICollectionViewListCell {
         let art = vm.projectId.flatMap { ProjectArt.tile(spaceId: $0, side: tileSide) }
         let tile = NSTextAttachment(image: art ?? ProjectTile.image(name: vm.hasProject ? vm.projectName : "Home", colorIndex: vm.colorIndex, side: tileSide))
         tile.bounds = CGRect(x: 0, y: (metaFont.xHeight - tileSide) / 2, width: tileSide, height: tileSide)
-        let metaText = NSMutableAttributedString()
+        // Desktop line 1: the project tile + "project · device".
+        let placeText = NSMutableAttributedString()
         if !hidesProject {
-            metaText.append(NSAttributedString(attachment: tile))
-            metaText.append(NSAttributedString(string: "  " + vm.projectName, attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
+            placeText.append(NSAttributedString(attachment: tile))
+            placeText.append(NSAttributedString(string: "  " + vm.projectName, attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
             if let elsewhere = vm.elsewhere {
-                metaText.append(NSAttributedString(string: " · " + elsewhere, attributes: [.font: metaFont, .foregroundColor: Palette.subline]))
+                placeText.append(NSAttributedString(string: " · " + elsewhere, attributes: [.font: metaFont, .foregroundColor: Palette.subline]))
             }
         }
+        place.attributedText = placeText
+        place.isHidden = compact || hidesProject
+        // Desktop line 3: git-branch icon + branch in the subline tone.
+        let branchText = NSMutableAttributedString()
         if let b = vm.branch, !b.isEmpty, let icon = BranchIcon.image?.withTintColor(Palette.subline, renderingMode: .alwaysOriginal) {
-            // Desktop line 3: git-branch icon + branch in the subline tone.
             let font = Fonts.ui(.sans, TypeScale.size(12.5))
             let side = (12 * TypeScale.factor).rounded()
             let attach = NSTextAttachment(image: icon)
             attach.bounds = CGRect(x: 0, y: (font.capHeight - side) / 2, width: side, height: side)
-            if metaText.length > 0 { metaText.append(NSAttributedString(string: "   ")) }
-            metaText.append(NSAttributedString(attachment: attach))
-            metaText.append(NSAttributedString(string: " " + b, attributes: [.font: font, .foregroundColor: Palette.subline]))
+            branchText.append(NSAttributedString(attachment: attach))
+            branchText.append(NSAttributedString(string: " " + b, attributes: [.font: font, .foregroundColor: Palette.subline]))
         }
-        meta.attributedText = metaText
-        meta.isHidden = compact
+        meta.attributedText = branchText
+        meta.isHidden = compact || branchText.length == 0
         if !compact, let pr = vm.pr, let n = vm.prNumber {
             prBadge.isHidden = false
             // The status word's size (desktop rule).
@@ -252,49 +256,81 @@ final class SessionCell: UICollectionViewListCell {
         setNeedsLayout()
     }
 
+    /// The desktop row's lines: project · device (+ the status corner), the
+    /// title, then branch / PR (+ the harness mark). Lines 1 and 3 drop out
+    /// when empty, so the height follows them.
+    private enum Line {
+        static let pad: CGFloat = 12
+        static let gap: CGFloat = 3
+        static let place: CGFloat = 18
+        static let title: CGFloat = 22
+        static let meta: CGFloat = 18
+    }
+
+    static func height(place: Bool, meta: Bool) -> CGFloat {
+        var h = Line.pad * 2 + Line.title
+        if place { h += Line.place + Line.gap }
+        if meta { h += Line.meta + Line.gap }
+        return (h * TypeScale.factor).rounded()
+    }
+
+    private var hasMetaLine: Bool { !meta.isHidden || !prBadge.isHidden }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let b = contentView.bounds
         let left: CGFloat = 20
         let right: CGFloat = 20
         let k = TypeScale.factor
-        let titleH = (22 * k).rounded()
-        let titleY = compact ? ((b.height - titleH) / 2).rounded() : (14 * k).rounded()
-        let metaY = (42 * k).rounded()
-        let metaH = (18 * k).rounded()
+        let titleH = (Line.title * k).rounded()
+        let placeH = (Line.place * k).rounded()
+        let metaH = (Line.meta * k).rounded()
+        let gap = (Line.gap * k).rounded()
+        var y = compact ? ((b.height - titleH) / 2).rounded() : (Line.pad * k).rounded()
+        let placeY = y
+        if !place.isHidden { y += placeH + gap }
+        let titleY = y
+        let metaY = titleY + titleH + gap
         // The mark centers on the title's x-height (font metrics, not the
         // line box): titles are mostly lowercase, and centering on the
         // capitals left the mark riding high — the project tile's rule too.
         let mark = Self.markSide
         let titleFont = title.font ?? Fonts.ui(.sansMedium, TypeScale.size(16.5))
         let baseline = titleY + (titleH - titleFont.lineHeight) / 2 + titleFont.ascender
-        let textX: CGFloat
+        let textX = compact ? left + mark + 14 : left
+        // The status corner sits on line 1 (the title's line when there's none).
+        let cornerY = place.isHidden ? titleY : placeY
+        let cornerH = place.isHidden ? titleH : placeH
+        let tw = ceil(time.sizeThatFits(CGSize(width: 140, height: 40)).width)
+        time.frame = CGRect(x: b.width - right - tw, y: cornerY, width: tw, height: cornerH)
+        var cornerLeft = time.frame.minX - 10
+        if !status.isHidden {
+            status.frame = CGRect(x: time.frame.minX - 5 - 12, y: cornerY + cornerH / 2 - 6, width: 12, height: 12)
+            cornerLeft = status.frame.minX - 10
+        }
+        var titleRight = place.isHidden ? cornerLeft : b.width - right
         var metaRight = b.width - right
         if compact {
             harness.frame = CGRect(x: left, y: (baseline - titleFont.xHeight / 2 - mark / 2).rounded(), width: mark, height: mark)
-            textX = left + mark + 14
         } else {
-            // Regular rows: the mark closes the meta line, right of the PR badge.
+            // The mark closes the branch / PR line, else the title's.
             let side = Self.trailingMarkSide
-            harness.frame = CGRect(x: b.width - right - side, y: (metaY + (metaH - side) / 2).rounded(), width: side, height: side)
-            metaRight = harness.frame.minX - 8
-            textX = left
+            if hasMetaLine {
+                harness.frame = CGRect(x: b.width - right - side, y: (metaY + (metaH - side) / 2).rounded(), width: side, height: side)
+                metaRight = harness.frame.minX - 8
+            } else {
+                harness.frame = CGRect(x: titleRight - side, y: (baseline - titleFont.xHeight / 2 - side / 2).rounded(), width: side, height: side)
+                titleRight = harness.frame.minX - 8
+            }
         }
-        let tw = ceil(time.sizeThatFits(CGSize(width: 140, height: 40)).width)
-        time.frame = CGRect(x: b.width - right - tw, y: titleY, width: tw, height: titleH)
-        var trailing = time.frame.minX - 10
-        if !status.isHidden {
-            status.frame = CGRect(x: time.frame.minX - 5 - 12, y: titleY + titleH / 2 - 6, width: 12, height: 12)
-            trailing = status.frame.minX - 10
-        }
-        title.frame = CGRect(x: textX, y: titleY, width: max(0, trailing - textX), height: titleH)
-        let x = textX
+        place.frame = CGRect(x: textX, y: placeY, width: max(0, cornerLeft - textX), height: placeH)
+        title.frame = CGRect(x: textX, y: titleY, width: max(0, titleRight - textX), height: titleH)
         if !prBadge.isHidden {
             let size = prBadge.intrinsicContentSize
             prBadge.frame = CGRect(x: metaRight - size.width, y: metaY + (metaH - size.height) / 2, width: size.width, height: size.height)
             metaRight = prBadge.frame.minX - 10
         }
-        meta.frame = CGRect(x: x, y: metaY, width: max(0, metaRight - x), height: metaH)
+        meta.frame = CGRect(x: textX, y: metaY, width: max(0, metaRight - textX), height: metaH)
     }
 
     /// Harness mark side: before a compact row's title.
