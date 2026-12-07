@@ -94,6 +94,7 @@ struct FolderRowVM: Hashable {
 final class SessionCell: UICollectionViewListCell {
     private let harness = UIImageView()
     private let place = FadingLabel()
+    private let placeTile = UIImageView()
     private let title = FadingLabel()
     private let meta = FadingLabel()
     private let time = UILabel()
@@ -116,11 +117,11 @@ final class SessionCell: UICollectionViewListCell {
         time.textAlignment = .right
         harness.contentMode = .scaleAspectFit
         harness.tintColor = Palette.text
-        for v in [harness, place, title, meta, time, status, prBadge] as [UIView] { contentView.addSubview(v) }
+        for v in [harness, placeTile, place, title, meta, time, status, prBadge] as [UIView] { contentView.addSubview(v) }
         var bg = UIBackgroundConfiguration.listCell()
         bg.backgroundColor = .clear
         backgroundConfiguration = bg
-        // The project tile is a rasterized attachment: redraw it in the new tone.
+        // The project tile is a rasterized image: redraw it in the new tone.
         registerForTraitChanges(Palette.colorTraits) { (cell: SessionCell, _) in
             if let vm = cell.vm { cell.configure(vm) }
             // A reused cell sat out the theme change in the pool: its labels kept the old colours.
@@ -187,25 +188,23 @@ final class SessionCell: UICollectionViewListCell {
         // Compact matches the Projects page's rows (Agents): regular 16.5, the composer's size.
         title.font = compact ? Fonts.ui(.sans, TypeScale.size(16.5)) : Fonts.ui(vm.unseen ? .sansSemibold : .sansMedium, TypeScale.size(16.5))
         title.textColor = vm.unseen || vm.status != .idle ? Palette.text : Palette.text.withAlphaComponent(0.88)
-        // The project tile rides the meta line as an attachment, so the text
-        // system itself centers it on the name's x-height and starts it at
-        // the title's leading edge (a separately framed tile drifted high).
-        let metaFont = Fonts.ui(.sans, TypeScale.size(13.5))
-        let tileSide = (18 * TypeScale.factor).rounded()
+        // The project tile is its own view: as a text attachment the label clipped
+        // its foot (UILabel draws to the font's line, not the attachment's).
+        let metaFont = Self.placeFont
+        let tileSide = Self.tileSide
         let art = vm.projectId.flatMap { ProjectArt.tile(spaceId: $0, side: tileSide) }
-        let tile = NSTextAttachment(image: art ?? ProjectTile.image(name: vm.hasProject ? vm.projectName : "Home", colorIndex: vm.colorIndex, side: tileSide))
-        tile.bounds = CGRect(x: 0, y: (metaFont.xHeight - tileSide) / 2, width: tileSide, height: tileSide)
+        placeTile.image = art ?? ProjectTile.image(name: vm.hasProject ? vm.projectName : "Home", colorIndex: vm.colorIndex, side: tileSide)
         // Desktop line 1: the project tile + "project · device".
         let placeText = NSMutableAttributedString()
         if !hidesProject {
-            placeText.append(NSAttributedString(attachment: tile))
-            placeText.append(NSAttributedString(string: "  " + vm.projectName, attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
+            placeText.append(NSAttributedString(string: vm.projectName, attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
             if let elsewhere = vm.elsewhere {
                 placeText.append(NSAttributedString(string: " · " + elsewhere, attributes: [.font: metaFont, .foregroundColor: Palette.subline]))
             }
         }
         place.attributedText = placeText
         place.isHidden = compact || hidesProject
+        placeTile.isHidden = place.isHidden
         // Desktop line 3: git-branch icon + branch in the subline tone.
         let branchText = NSMutableAttributedString()
         if let b = vm.branch, !b.isEmpty, let icon = BranchIcon.image?.withTintColor(Palette.subline, renderingMode: .alwaysOriginal) {
@@ -262,7 +261,6 @@ final class SessionCell: UICollectionViewListCell {
     private enum Line {
         static let pad: CGFloat = 12
         static let gap: CGFloat = 3
-        // The 18 pt tile reaches below the baseline: 18 clipped its foot.
         static let place: CGFloat = 20
         static let title: CGFloat = 22
         static let meta: CGFloat = 18
@@ -324,7 +322,12 @@ final class SessionCell: UICollectionViewListCell {
                 titleRight = harness.frame.minX - 8
             }
         }
-        place.frame = CGRect(x: textX, y: placeY, width: max(0, cornerLeft - textX), height: placeH)
+        // The tile centers on the name's x-height, as the compact mark on the title's.
+        let tileSide = Self.tileSide
+        let placeBaseline = placeY + (placeH - Self.placeFont.lineHeight) / 2 + Self.placeFont.ascender
+        placeTile.frame = CGRect(x: textX, y: (placeBaseline - Self.placeFont.xHeight / 2 - tileSide / 2).rounded(), width: tileSide, height: tileSide)
+        let placeX = textX + tileSide + 7
+        place.frame = CGRect(x: placeX, y: placeY, width: max(0, cornerLeft - placeX), height: placeH)
         title.frame = CGRect(x: textX, y: titleY, width: max(0, titleRight - textX), height: titleH)
         if !prBadge.isHidden {
             let size = prBadge.intrinsicContentSize
@@ -336,6 +339,9 @@ final class SessionCell: UICollectionViewListCell {
 
     /// Harness mark side: before a compact row's title.
     static let markSide: CGFloat = 20
+    /// The project tile before line 1's "project · device".
+    static var tileSide: CGFloat { (18 * TypeScale.factor).rounded() }
+    static var placeFont: UIFont { Fonts.ui(.sans, TypeScale.size(13.5)) }
     /// Harness mark side: at a regular row's meta line end.
     static var trailingMarkSide: CGFloat { (18 * TypeScale.factor).rounded() }
 }
