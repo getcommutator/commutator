@@ -812,7 +812,7 @@ fun HarnessTrailing(row: SessionRow, spacing: Dp = 6.dp, top: @Composable () -> 
         top()
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             before()
-            HarnessMark(row.harness, 16.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            HarnessMark(row.harness, 18.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -824,7 +824,7 @@ private fun PlaceLine(row: SessionRow, drivenHost: String?) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         val project = row.project
         if (project != null) {
-            ChatProjectTile(project, 16.dp)
+            ChatProjectTile(project, 18.dp)
             Spacer(Modifier.width(6.dp))
         }
         Text(

@@ -191,7 +191,7 @@ final class SessionCell: UICollectionViewListCell {
         // system itself centers it on the name's x-height and starts it at
         // the title's leading edge (a separately framed tile drifted high).
         let metaFont = Fonts.ui(.sans, TypeScale.size(13.5))
-        let tileSide = (14 * TypeScale.factor).rounded()
+        let tileSide = (18 * TypeScale.factor).rounded()
         let art = vm.projectId.flatMap { ProjectArt.tile(spaceId: $0, side: tileSide) }
         let tile = NSTextAttachment(image: art ?? ProjectTile.image(name: vm.hasProject ? vm.projectName : "Home", colorIndex: vm.colorIndex, side: tileSide))
         tile.bounds = CGRect(x: 0, y: (metaFont.xHeight - tileSide) / 2, width: tileSide, height: tileSide)
@@ -336,7 +336,7 @@ final class SessionCell: UICollectionViewListCell {
     /// Harness mark side: before a compact row's title.
     static let markSide: CGFloat = 20
     /// Harness mark side: at a regular row's meta line end.
-    static var trailingMarkSide: CGFloat { (16 * TypeScale.factor).rounded() }
+    static var trailingMarkSide: CGFloat { (18 * TypeScale.factor).rounded() }
 }
 
 /// Folder row: icon, name, count, chevron.
