@@ -105,6 +105,9 @@ final class PullRequestsViewController: UIViewController, UICollectionViewDelega
         collectionView.delegate = self
         collectionView.refreshControl = UIRefreshControl(frame: .zero, primaryAction: UIAction { [weak self] _ in self?.load(refresh: true) })
         view.addSubview(collectionView)
+        // Activity's: the bar (large title, search, the refresh control above them) follows
+        // this list; left to guess, the pull's spinner never showed.
+        setContentScrollView(collectionView, for: .top)
 
         let cell = UICollectionView.CellRegistration<PullRequestCell, String> { [weak self] cell, _, url in
             guard let pr = self?.items[url] else { return }

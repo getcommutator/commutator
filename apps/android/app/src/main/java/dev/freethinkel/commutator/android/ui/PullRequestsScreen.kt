@@ -222,11 +222,12 @@ fun PullRequestsScreen(model: AppModel, onBack: () -> Unit, onOpen: (PullRequest
                 refreshing = false
             }
         },
-        modifier = Modifier.fillMaxSize(),
+        // Below the status bar, so the pull's indicator shows (Files' own).
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
     ) {
         LazyColumn(state = state, contentPadding = PaddingValues(bottom = 32.dp), modifier = Modifier.fillMaxSize()) {
             item("header") {
-                Column(Modifier.statusBarsPadding()) {
+                Column {
                     Row(Modifier.padding(start = 12.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         TonalCircleButton(ZIcons.Back, "Back", onClick = onBack)
                     }
