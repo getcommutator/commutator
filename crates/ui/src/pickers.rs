@@ -3370,18 +3370,12 @@ impl Pickers {
         .id("project-none")
         .on_click(cx.listener(|this, _, _, cx| this.pick_no_project(cx)))
         .child(popover::picker_icon_slot(
-            crate::icons::icon(crate::icons::CLOSE)
-                .size(px(12.0))
+            crate::icons::icon(crate::icons::FOLDER)
+                .size(px(16.0))
                 .text_color(theme.text_muted)
                 .into_any_element(),
         ))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child("Don't work in a project"),
-        );
+        .child(div().flex_1().min_w_0().truncate().child("No project"));
         // Action row under a hairline: mint a project.
         let new_project = popover::picker_row(&theme, false, false, "project-new".to_string())
             .id("project-new")
