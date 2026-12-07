@@ -1219,8 +1219,11 @@ fn render_table(
                 .overflow_hidden()
                 // Each column starts at its content's width (so it never
                 // wraps while the table fits) and gives back in proportion.
+                // Shrink 1: flexbox already weights shrinking by the basis;
+                // shrink = natural made it natural², and a prose column
+                // next to a shorter one collapsed to its minimum.
                 .flex_grow(geo.naturals[c])
-                .flex_shrink(geo.naturals[c])
+                .flex_shrink(1.0)
                 .flex_basis(px(geo.naturals[c] + 1.0))
                 .min_w(px(geo.minimums[c]))
                 .px(px(TABLE_CELL_PADDING))
