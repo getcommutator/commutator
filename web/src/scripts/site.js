@@ -131,7 +131,7 @@ document.fonts ? document.fonts.ready.then(draw) : draw()
 addEventListener('resize', draw)
 matchMedia('(prefers-color-scheme: light)').addEventListener('change', draw)
 
-// The hero film (scripts/film), drawn through a shader as if filmed off a monitor: the lens's colour fringe widening
+// The hero film (playground/film), drawn through a shader as if filmed off a monitor: the lens's colour fringe widening
 // to the edges, the screen's RGB stripes and every other row a shade darker (each averaging out, so the picture keeps
 // its brightness), a soft dark band rolling down, and a fresh grain each frame. Without WebGL2 the plain video shows;
 // under reduced motion it holds its first frame.

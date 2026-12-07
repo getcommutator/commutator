@@ -1,9 +1,11 @@
 #!/bin/sh
-# The landing's hero film (site/assets/film.*): the real app on the demo workspace, recorded while a script
+# The landing's hero film (web/public/assets/film.*): the real app on the demo workspace, recorded while a script
 # clicks, types and sends (script.py), the pointer and the window's chrome drawn in (comp.py), then shot lying on
 # a desk by a long lens in Blender (render.py). Needs Blender, ffmpeg (with libsvtav1) and Python with Pillow.
 #
-#   scripts/film/make.sh
+#   playground/film/make.sh
+#
+# The scenario (prompt, click targets, timings, camera shots) is in script.py; the look (desk, lens, focus) in render.py.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
