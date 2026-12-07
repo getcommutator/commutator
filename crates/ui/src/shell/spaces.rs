@@ -10479,17 +10479,18 @@ impl Shell {
         let theme = Theme::of(cx).for_popup();
         let mut overlays: Vec<AnyElement> = Vec::new();
 
-        let place = self
+        let native_at = self
             .space_menu
-            .as_open()
-            .map(|(_, position)| popover::MenuPlace::At(*position));
-        let owner = cx.weak_entity();
+            .is_open()
+            .then(|| self.space_menu.get().map(|(_, position)| *position))
+            .flatten();
         let native = self.space_native_menu.sync(
-            place,
+            native_at,
             window,
             cx,
-            popover::entity_card(owner.clone(), Self::space_menu_card),
-            popover::entity_dismiss(owner, Self::close_space_menu),
+            |shell: &mut Self| &mut shell.space_native_menu,
+            Self::space_menu_card,
+            Self::close_space_menu,
         );
         if let Some(dismiss_layer) = native {
             overlays.push(dismiss_layer);

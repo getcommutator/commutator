@@ -49,30 +49,8 @@ const CACHE: [&str; 3] = [
 impl BrowserSurface {
     /// The toolbar's `…` menu: Hard reload, DevTools, zoom, and clearing the
     /// site's cookies or cache. Over the page, on GPUI's overlay plane.
-    fn menu(&self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let owner = cx.weak_entity();
-        let native = self.native_menu.sync(
-            self.menu.map(crate::popover::MenuPlace::At),
-            window,
-            cx,
-            crate::popover::entity_card(owner.clone(), |this: &mut Self, _, cx| {
-                let theme = Theme::of(cx).for_popup();
-                this.menu_card(&theme, cx)
-            }),
-            crate::popover::entity_dismiss(owner, |this: &mut Self, cx| {
-                this.menu = None;
-                cx.notify();
-            }),
-        );
-        if native.is_some() {
-            return native;
-        }
+    fn menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let at = self.menu?;
-        Some(crate::popover::menu_at("browser-menu", at, self.menu_card(theme, cx)?, None))
-    }
-
-    fn menu_card(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.menu?;
         let has_page = self.page.url.is_some() && self.page.error.is_none();
         #[cfg(target_os = "macos")]
         let devtools = self
@@ -186,7 +164,7 @@ impl BrowserSurface {
         };
         #[cfg(not(target_os = "macos"))]
         let _ = host;
-        Some(card.into_any_element())
+        Some(crate::popover::menu_at("browser-menu", at, card.into_any_element(), None))
     }
 
     pub(super) fn key_down(
@@ -972,7 +950,7 @@ impl Render for BrowserSurface {
         );
 
         #[cfg(target_os = "linux")]
-        let body = body.when_some(self.linux_menu(&theme, window, cx), |el, menu| el.child(menu));
+        let body = body.when_some(self.linux_menu(&theme, cx), |el, menu| el.child(menu));
 
         let remote_loopback = self.remote
             && self
@@ -1013,7 +991,7 @@ impl Render for BrowserSurface {
             .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Forward), |_, _, cx| cx.stop_propagation())
             .child(toolbar)
-            .children(self.menu(&theme, window, cx))
+            .children(self.menu(&theme, cx))
             .when_some(persistence_notice, |el, message| el.child(div().px(px(12.0)).py(px(8.0))
                 .text_size(crate::typography::ui_rems(12.5)).text_color(theme.text_muted).child(message.to_owned())))
             .when_some(self.validation.clone(), |el, message| el.child(div().px(px(12.0)).py(px(8.0)).text_size(crate::typography::ui_rems(12.5)).text_color(theme.danger).child(message)))

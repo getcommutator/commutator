@@ -191,37 +191,6 @@ impl FilesSurface {
     pub(super) fn render_tree_context_menu(
         &self,
         theme: &Theme,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::AnyElement> {
-        let owner = cx.weak_entity();
-        let native = self.tree_native_menu.sync(
-            self.tree_context_menu
-                .as_open()
-                .map(|menu| popover::MenuPlace::At(menu.position)),
-            window,
-            cx,
-            popover::entity_card(owner.clone(), |this: &mut Self, _, cx| {
-                let theme = Theme::of(cx).clone();
-                this.tree_context_menu_card(&theme, cx)
-            }),
-            popover::entity_dismiss(owner, Self::close_tree_context_menu),
-        );
-        if native.is_some() {
-            return native;
-        }
-        let menu = self.tree_context_menu.get()?;
-        Some(popover::menu_at(
-            "tree-context-menu",
-            menu.position,
-            self.tree_context_menu_card(theme, cx)?,
-            self.tree_context_menu.closing_since(),
-        ))
-    }
-
-    fn tree_context_menu_card(
-        &self,
-        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let menu = self.tree_context_menu.get()?;
@@ -276,10 +245,7 @@ impl FilesSurface {
                     .when(!enabled, |el| el.opacity(0.38).cursor_default())
                     .when(enabled, |el| {
                         el.on_click(cx.listener(move |this, _, window, cx| {
-                            let menu = this.tree_native_menu.clone();
-                            menu.run_in_owner(this, window, cx, move |this, window, cx| {
-                                this.dispatch_tree_menu(index, window, cx)
-                            });
+                            this.dispatch_tree_menu(index, window, cx)
                         }))
                     })
                     .child(
@@ -294,7 +260,12 @@ impl FilesSurface {
                     .child(label),
             );
         }
-        Some(card.into_any_element())
+        Some(popover::menu_at(
+            "tree-context-menu",
+            menu.position,
+            card.into_any_element(),
+            self.tree_context_menu.closing_since(),
+        ))
     }
 }
 

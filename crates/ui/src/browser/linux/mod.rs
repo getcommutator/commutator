@@ -791,48 +791,6 @@ impl super::BrowserSurface {
     pub(super) fn linux_menu(
         &self,
         theme: &crate::theme::Theme,
-        window: &mut gpui::Window,
-        cx: &mut gpui::Context<Self>,
-    ) -> Option<gpui::AnyElement> {
-        let owner = cx.weak_entity();
-        let native = self.page_native_menu.sync(
-            self.linux_menu_position().map(crate::popover::MenuPlace::At),
-            window,
-            cx,
-            crate::popover::entity_card(owner.clone(), |this: &mut Self, _, cx| {
-                let theme = crate::theme::Theme::of(cx).clone();
-                this.linux_menu_card(&theme, cx)
-            }),
-            crate::popover::entity_dismiss(owner, Self::linux_dismiss_menu),
-        );
-        if native.is_some() {
-            return native;
-        }
-        Some(crate::popover::menu_at(
-            "browser-page-menu",
-            self.linux_menu_position()?,
-            self.linux_menu_card(theme, cx)?,
-            None,
-        ))
-    }
-
-    /// Where the page's open menu sits, in window coordinates.
-    fn linux_menu_position(&self) -> Option<gpui::Point<gpui::Pixels>> {
-        use gpui::px;
-        let native = self.native.as_ref()?;
-        let menu = native.menu.as_ref()?;
-        Some(
-            native.bounds.origin
-                + gpui::point(
-                    px(menu["x"].as_f64().unwrap_or(0.) as f32),
-                    px(menu["y"].as_f64().unwrap_or(0.) as f32),
-                ),
-        )
-    }
-
-    fn linux_menu_card(
-        &self,
-        theme: &crate::theme::Theme,
         cx: &mut gpui::Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let theme = &theme.for_popup();
@@ -840,6 +798,11 @@ impl super::BrowserSurface {
         let native = self.native.as_ref()?;
         let menu = native.menu.as_ref()?;
         let items = menu["items"].as_array()?;
+        let pos = native.bounds.origin
+            + gpui::point(
+                px(menu["x"].as_f64().unwrap_or(0.) as f32),
+                px(menu["y"].as_f64().unwrap_or(0.) as f32),
+            );
         let mut content = crate::popover::popover_card(theme)
             .w(px(240.))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.linux_dismiss_menu(cx)));
@@ -867,7 +830,12 @@ impl super::BrowserSurface {
             rows = rows.child(row);
         }
         content = content.child(rows);
-        Some(content.into_any_element())
+        Some(crate::popover::menu_at(
+            "browser-page-menu",
+            pos,
+            content.into_any_element(),
+            None,
+        ))
     }
 }
 

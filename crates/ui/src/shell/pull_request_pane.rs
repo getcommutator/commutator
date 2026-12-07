@@ -83,7 +83,6 @@ pub(super) struct PullRequestPane {
     drag: Option<RightTabDragState>,
     /// A tab's context menu: Close, Close others, Close to the left/right.
     pub(super) menu: popover::Popup<PullRequestTabMenu>,
-    native_menu: popover::NativeMenu,
     /// The last closed tab's view, kept on screen while the pane animates
     /// shut.
     closing: Option<Entity<PullRequestDetailPage>>,
@@ -456,36 +455,10 @@ impl Shell {
     /// A tab's context menu, at the pointer.
     pub(super) fn render_pull_request_tab_menu(
         &mut self,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let owner = cx.weak_entity();
-        let native = self.pull_request_pane.native_menu.sync(
-            self.pull_request_pane
-                .menu
-                .as_open()
-                .map(|menu| popover::MenuPlace::At(menu.position)),
-            window,
-            cx,
-            popover::entity_card(owner.clone(), |this: &mut Self, _, cx| {
-                this.pull_request_tab_menu_card(cx)
-            }),
-            popover::entity_dismiss(owner, Self::close_pull_request_tab_menu),
-        );
-        if native.is_some() {
-            return native;
-        }
-        let PullRequestTabMenu { position, .. } = *self.pull_request_pane.menu.get()?;
-        Some(popover::menu_at(
-            "pull-request-tab-menu",
-            position,
-            self.pull_request_tab_menu_card(cx)?,
-            self.pull_request_pane.menu.closing_since(),
-        ))
-    }
-
-    fn pull_request_tab_menu_card(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let PullRequestTabMenu { ix, .. } = *self.pull_request_pane.menu.get()?;
+        let PullRequestTabMenu { ix, position } = *self.pull_request_pane.menu.get()?;
+        let closing = self.pull_request_pane.menu.closing_since();
         let theme = Theme::of(cx).clone();
         let len = self.pull_request_pane.tabs.len();
         let mut rows = div().flex().flex_col().gap(px(2.0));
@@ -518,7 +491,12 @@ impl Shell {
             .w(px(216.0))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_pull_request_tab_menu(cx)))
             .child(rows);
-        Some(menu.into_any_element())
+        Some(popover::menu_at(
+            "pull-request-tab-menu",
+            position,
+            menu.into_any_element(),
+            closing,
+        ))
     }
 
     /// The titlebar toggle: hide or reveal the pane, keeping its tabs.

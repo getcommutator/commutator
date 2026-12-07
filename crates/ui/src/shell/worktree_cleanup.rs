@@ -848,26 +848,7 @@ impl Shell {
     ) -> Vec<AnyElement> {
         let theme = Theme::of(cx).for_popup();
         let mut overlays = Vec::new();
-        let owner = cx.weak_entity();
-        let native = self.worktree_native_menu.sync(
-            self.worktree_menu
-                .as_ref()
-                .map(|(_, position)| popover::MenuPlace::At(*position)),
-            window,
-            cx,
-            popover::entity_card(owner.clone(), |this: &mut Self, _, cx| {
-                let (menu, _) = this.worktree_menu.clone()?;
-                let theme = Theme::of(cx).for_popup();
-                Some(this.render_row_menu(menu, &theme, cx))
-            }),
-            popover::entity_dismiss(owner, |this: &mut Self, cx| {
-                this.worktree_menu = None;
-                cx.notify();
-            }),
-        );
-        if let Some(layer) = native {
-            overlays.push(layer);
-        } else if let Some((menu, position)) = self.worktree_menu.clone() {
+        if let Some((menu, position)) = self.worktree_menu.clone() {
             let card = self.render_row_menu(menu, &theme, cx);
             overlays.push(popover::menu_at("worktree-context-menu", position, card, None));
         }

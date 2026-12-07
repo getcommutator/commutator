@@ -3674,7 +3674,6 @@ pub struct Transcript {
     /// Right-click menu over any transcript image (Copy path / Copy image).
     context_menu: crate::popover::Popup<ContextMenu>,
     context_menu_focus: gpui::FocusHandle,
-    native_menu: crate::popover::NativeMenu,
     image_copy: Option<Task<()>>,
     /// In-flight ReadAttachmentChunk loads, keyed by device, path and validation
     /// policy; results land in the global attachment cache.
@@ -4004,7 +4003,6 @@ impl Transcript {
             tool_images: Default::default(),
             context_menu: Default::default(),
             context_menu_focus: cx.focus_handle(),
-            native_menu: Default::default(),
             image_copy: None,
             attachment_loads: HashMap::new(),
             visuals: HashMap::new(),
@@ -7210,41 +7208,7 @@ impl Transcript {
         }));
     }
 
-    fn render_context_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let owner = cx.weak_entity();
-        let native = self.native_menu.sync(
-            self.context_menu
-                .as_open()
-                .map(|menu| crate::popover::MenuPlace::At(menu.position)),
-            window,
-            cx,
-            crate::popover::entity_card(owner.clone(), |this: &mut Self, _, cx| {
-                this.context_menu_card(cx)
-            }),
-            crate::popover::entity_dismiss(owner, Self::close_context_menu),
-        );
-        if let Some(layer) = native {
-            // The menu's window never takes key: its keys stay here.
-            return Some(
-                div()
-                    .absolute()
-                    .size_0()
-                    .track_focus(&self.context_menu_focus)
-                    .on_key_down(cx.listener(|this, event, _, cx| this.context_menu_key(event, cx)))
-                    .child(layer)
-                    .into_any_element(),
-            );
-        }
-        let menu = self.context_menu.get()?;
-        Some(crate::popover::menu_at(
-            "transcript-image-menu",
-            menu.position,
-            self.context_menu_card(cx)?,
-            self.context_menu.closing_since(),
-        ))
-    }
-
-    fn context_menu_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.context_menu.get()?;
         let theme = Theme::of(cx).for_popup();
         let mut card = crate::popover::popover_card(&theme)
@@ -7275,7 +7239,12 @@ impl Transcript {
                     .child(label),
             );
         }
-        Some(card.into_any_element())
+        Some(crate::popover::menu_at(
+            "transcript-image-menu",
+            menu.position,
+            card.into_any_element(),
+            self.context_menu.closing_since(),
+        ))
     }
 
     /// The inside of a user bubble: the prompt text, clipped to
@@ -12195,7 +12164,7 @@ impl Render for Transcript {
             .child(content)
             .child(rail);
         let root = root
-            .children(self.render_context_menu(window, cx))
+            .children(self.render_context_menu(cx))
             // The main and side chats' bars are the shell's, over the fade it
             // lays across their tops; a subagent tab fades only its list.
             .children(

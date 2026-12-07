@@ -135,10 +135,6 @@ pub struct BrowserSurface {
     zoom: f64,
     /// The toolbar's `…` menu, open at this point.
     menu: Option<gpui::Point<gpui::Pixels>>,
-    native_menu: crate::popover::NativeMenu,
-    /// The page's own menus (a `<select>`'s options) in their own window.
-    #[cfg(target_os = "linux")]
-    page_native_menu: crate::popover::NativeMenu,
     /// While the user picks elements on the page for the chat.
     annotations: Option<annotate::Session>,
     _focus_subs: [Subscription; 2],
@@ -233,9 +229,6 @@ impl BrowserSurface {
             presentation: Presentation::Hidden,
             zoom: 1.0,
             menu: None,
-            native_menu: Default::default(),
-            #[cfg(target_os = "linux")]
-            page_native_menu: Default::default(),
             annotations: None,
             _focus_subs: focus_subs,
             #[cfg(target_os = "macos")]

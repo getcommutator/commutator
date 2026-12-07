@@ -2105,12 +2105,6 @@ pub struct Shell {
     appearance_settings_sub: Option<Subscription>,
     /// Session-row context menu, including the Copy submenu.
     chat_menu: popover::Popup<ChatMenuState>,
-    chat_native_menu: popover::NativeMenu,
-    /// The chat menu's open submenu, beside its row, when the menu has its own
-    /// window.
-    chat_submenu_native: popover::NativeMenu,
-    /// The last-drawn submenu trigger row, in the chat menu window's terms.
-    chat_submenu_trigger: Option<(ChatMenuPage, gpui::Bounds<Pixels>)>,
     /// The Copy submenu's hover grace, its painted bounds, and which side
     /// of the menu it opens on (the sidebar options menu's recipe).
     chat_copy_intent: popover::HoverIntent<u8>,
@@ -2124,7 +2118,6 @@ pub struct Shell {
     worktree_cleanup: Option<worktree_cleanup::WorktreeCleanup>,
     /// A Projects sidebar project or worktree row's context menu.
     worktree_menu: Option<(worktree_cleanup::RowMenu, Point<Pixels>)>,
-    worktree_native_menu: popover::NativeMenu,
     /// The Create worktree dialog, off a project row's menu.
     new_worktree: Option<worktree_cleanup::NewWorktree>,
     /// The Create worktree dialog's Device select, for a project on several.
@@ -2645,9 +2638,6 @@ impl Shell {
             files_settings_sub: None,
             appearance_settings_sub: None,
             chat_menu: popover::Popup::default(),
-            chat_native_menu: Default::default(),
-            chat_submenu_native: Default::default(),
-            chat_submenu_trigger: None,
             chat_copy_intent: Default::default(),
             chat_copy_bounds: None,
             chat_copy_left: false,
@@ -2655,7 +2645,6 @@ impl Shell {
             delete_confirm: None,
             worktree_cleanup: None,
             worktree_menu: None,
-            worktree_native_menu: Default::default(),
             new_worktree: None,
             new_worktree_device: Default::default(),
             project_reorder: Default::default(),
@@ -5523,11 +5512,9 @@ impl Shell {
         chat_id: &str,
         open: bool,
         theme: &Theme,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let submenu = (open && !self.chat_native_menu.is_active())
-            .then(|| self.render_chat_copy_submenu(chat_id, theme, cx));
+        let submenu = open.then(|| self.render_chat_copy_submenu(chat_id, theme, cx));
         self.render_chat_submenu_trigger(
             ChatMenuPage::Copy,
             "chat-menu-copy",
@@ -5537,21 +5524,8 @@ impl Shell {
             open,
             submenu,
             theme,
-            window,
             cx,
         )
-    }
-
-    /// The open submenu's card, when the chat menu has its own window and so
-    /// does the submenu.
-    fn chat_submenu_card(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let menu = self.chat_menu.as_open()?.clone();
-        let theme = Theme::of(cx).for_popup();
-        match menu.page {
-            ChatMenuPage::Root => None,
-            ChatMenuPage::Copy => Some(self.render_chat_copy_submenu(&menu.chat_id, &theme, cx)),
-            ChatMenuPage::Sleep => Some(self.render_chat_sleep_submenu(&menu.chat_id, &theme, cx)),
-        }
     }
 
     /// A chat-menu row that opens `page`'s submenu beside the menu on hover
@@ -5567,34 +5541,10 @@ impl Shell {
         open: bool,
         submenu: Option<AnyElement>,
         theme: &Theme,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entity = cx.entity().downgrade();
         let exit_entity = entity.clone();
-        // With the chat menu in its own window, the submenu gets one too,
-        // beside this row; `None` draws it in-window below.
-        let native = self.chat_native_menu.is_active();
-        let submenu_native = self.chat_submenu_native.clone();
-        let dismiss_layer = if native && open {
-            let place = self
-                .chat_submenu_trigger
-                .filter(|(trigger_page, _)| *trigger_page == page)
-                .map(|(_, bounds)| popover::MenuPlace::Beside(bounds));
-            let owner = cx.weak_entity();
-            submenu_native.sync(
-                place,
-                window,
-                cx,
-                popover::entity_card(owner.clone(), Self::chat_submenu_card),
-                popover::entity_dismiss(owner, |this: &mut Self, cx| {
-                    this.chat_copy_intent.reset();
-                    this.set_chat_submenu(ChatMenuPage::Root, cx);
-                }),
-            )
-        } else {
-            None
-        };
         let mut row = popover::menu_row_nav(theme, open, false, format!("{id}-{chat_id}"))
             .id(id)
             .debug_selector(move || id.to_owned())
@@ -5614,22 +5564,6 @@ impl Shell {
             .child(
                 gpui::canvas(
                     move |bounds, window, cx| {
-                        if native {
-                            // The platform placed the submenu: read where, in
-                            // this window's terms, for the pointer's intent.
-                            let placed = submenu_native.bounds_in(window, cx);
-                            let _ = entity.update(cx, |this, cx| {
-                                if this.chat_submenu_trigger != Some((page, bounds)) {
-                                    this.chat_submenu_trigger = Some((page, bounds));
-                                    cx.notify();
-                                }
-                                if open && let Some(placed) = placed {
-                                    this.chat_copy_bounds = Some(placed);
-                                    this.chat_copy_left = placed.origin.x < bounds.origin.x;
-                                }
-                            });
-                            return;
-                        }
                         let left = bounds.right() + px(244.0) > window.viewport_size().width;
                         let _ = entity.update(cx, |this, cx| {
                             if this.chat_copy_left != left {
@@ -5672,7 +5606,7 @@ impl Shell {
                 self.chat_copy_left,
             ));
         }
-        row.children(dismiss_layer).into_any_element()
+        row.into_any_element()
     }
 
     /// A chat submenu's card, recording its bounds so the pointer heading
@@ -5686,13 +5620,7 @@ impl Shell {
         card.child(
             gpui::canvas(
                 move |bounds, _, cx| {
-                    let _ = entity.update(cx, |this, _| {
-                        // In its own window these bounds are that window's;
-                        // the trigger reads the placed ones instead.
-                        if !this.chat_submenu_native.is_active() {
-                            this.chat_copy_bounds = Some(bounds);
-                        }
-                    });
+                    let _ = entity.update(cx, |this, _| this.chat_copy_bounds = Some(bounds));
                 },
                 |_, _, _, _| {},
             )
@@ -10936,143 +10864,6 @@ impl Shell {
         }
     }
 
-    /// The chat context menu's card, in its own window or in-window.
-    fn chat_menu_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = Theme::of(cx).for_popup();
-        let menu_state = self.chat_menu.get().cloned()?;
-        let chat_id = menu_state.chat_id;
-        let is_side_chat = matches!(menu_state.tab, Some((_, RightSurface::SideChat(_))))
-            || self
-                .state
-                .read(cx)
-                .chats
-                .iter()
-                .any(|chat| chat.id == chat_id && chat.parent_chat_id.is_some());
-        let is_pinned = self.active_sidebar_pins(cx).contains(&chat_id);
-        let rename_id = chat_id.clone();
-        let pin_id = chat_id.clone();
-        let archive_id = chat_id.clone();
-        let delete_id = chat_id.clone();
-        let menu = popover::popover_card(&theme)
-            .w(px(216.0))
-            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                // The Copy submenu floats outside this card: a press on
-                // it is inside the menu.
-                if this
-                    .chat_copy_bounds
-                    .is_some_and(|bounds| bounds.contains(&event.position))
-                {
-                    return;
-                }
-                this.close_chat_menu(cx);
-            }))
-            .flex()
-            .flex_col();
-        let copy_open = menu_state.page == ChatMenuPage::Copy;
-        let sleep_open = menu_state.page == ChatMenuPage::Sleep;
-        let menu = if chat_id.is_empty() {
-            menu
-        } else {
-            let rename = popover::menu_row(&theme, false, format!("chat-menu-rename-{chat_id}"))
-                .id("chat-menu-rename")
-                .debug_selector(|| "chat-menu-rename".into())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_rename_chat(rename_id.clone(), cx)
-                }))
-                .child(icon(icons::PEN).size(px(16.0)).text_color(theme.text_muted))
-                .child(SharedString::from("Rename"));
-            let menu = menu.child(self.chat_menu_hover_row(CHAT_MENU_ROW_RENAME, rename, cx));
-            let menu = if is_side_chat {
-                menu
-            } else {
-                let pin = popover::menu_row(&theme, false, format!("chat-menu-pin-{chat_id}"))
-                    .id("chat-menu-pin")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_chat_pinned(pin_id.clone(), !is_pinned, cx)
-                    }))
-                    .child(icon(icons::PIN).size(px(16.0)).text_color(theme.text_muted))
-                    .child(SharedString::from(if is_pinned { "Unpin" } else { "Pin" }));
-                let archive =
-                    popover::menu_row(&theme, false, format!("chat-menu-archive-{chat_id}"))
-                        .id("chat-menu-archive")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.archive_chat(archive_id.clone(), cx)
-                        }))
-                        .child(
-                            icon(icons::ARCHIVE_MINIMALISTIC)
-                                .size(px(16.0))
-                                .text_color(theme.text_muted),
-                        )
-                        .child(SharedString::from("Archive"));
-                let sleep = self.render_chat_sleep_row(&chat_id, sleep_open, &theme, window, cx);
-                let copy = self.render_chat_copy_trigger(&chat_id, copy_open, &theme, window, cx);
-                menu.child(self.chat_menu_hover_row(CHAT_MENU_ROW_PIN, pin, cx))
-                    .child(self.chat_menu_hover_row(CHAT_MENU_ROW_SLEEP, sleep, cx))
-                    .child(self.chat_menu_hover_row(CHAT_MENU_ROW_ARCHIVE, archive, cx))
-                    .child(self.chat_menu_hover_row(CHAT_MENU_ROW_COPY, copy, cx))
-            };
-            let delete = popover::menu_row(&theme, false, format!("chat-menu-delete-{chat_id}"))
-                .id("chat-menu-delete")
-                .text_color(theme.danger)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.close_chat_menu(cx);
-                    this.delete_confirm = Some(delete_id.clone());
-                    cx.notify();
-                }))
-                .child(
-                    icon(icons::TRASH_BIN_MINIMALISTIC)
-                        .size(px(16.0))
-                        .text_color(theme.danger),
-                )
-                .child(SharedString::from("Delete…"));
-            menu.child(popover::menu_separator())
-                .child(self.chat_menu_hover_row(CHAT_MENU_ROW_DELETE, delete, cx))
-        };
-        let mut menu = menu;
-        if let Some((key, surface)) = menu_state.tab {
-            if !chat_id.is_empty() {
-                menu = menu.child(popover::menu_separator());
-            }
-            for (ix, (action, label)) in [
-                (TabCloseAction::This, "Close tab"),
-                (TabCloseAction::Others, "Close other tabs"),
-                (TabCloseAction::Left, "Close tabs to the left"),
-                (TabCloseAction::Right, "Close tabs to the right"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let enabled = !self.tabs_to_close(surface, action, cx).is_empty();
-                let key = key.clone();
-                let row = popover::menu_row(&theme, false, label)
-                        .id(SharedString::from(label))
-                        .when(!enabled, |el| el.opacity(0.4).cursor_default())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if !enabled {
-                                return;
-                            }
-                            this.close_chat_menu(cx);
-                            let menu = this.chat_native_menu.clone();
-                            let key = key.clone();
-                            menu.run_in_owner(this, window, cx, move |this, window, cx| {
-                                if this.panel_key(cx) == key {
-                                    for tab in this.tabs_to_close(surface, action, cx) {
-                                        this.close_right_surface(tab, window, cx);
-                                    }
-                                }
-                            });
-                        }))
-                        .child(label);
-                menu = menu.child(self.chat_menu_hover_row(
-                    CHAT_MENU_ROW_TAB + ix as u8,
-                    row,
-                    cx,
-                ));
-            }
-        }
-        Some(menu.into_any_element())
-    }
-
     fn render_overlays(
         &mut self,
         viewport: gpui::Size<Pixels>,
@@ -11082,37 +10873,144 @@ impl Shell {
         let theme = Theme::of(cx).for_popup();
         let mut overlays: Vec<AnyElement> = Vec::new();
 
-        let owner = cx.weak_entity();
-        let native = self.chat_native_menu.sync(
-            self.chat_menu
-                .as_open()
-                .map(|menu| popover::MenuPlace::At(menu.position)),
-            window,
-            cx,
-            popover::entity_card(owner.clone(), Self::chat_menu_card),
-            popover::entity_dismiss(owner, Self::close_chat_menu),
-        );
-        // A submenu lives while its page does.
-        if self
-            .chat_menu
-            .as_open()
-            .is_none_or(|menu| menu.page == ChatMenuPage::Root)
-        {
-            self.chat_submenu_native.close(cx);
-        }
-        if let Some(layer) = native {
-            overlays.push(layer);
-        } else if let Some(position) = self.chat_menu.get().map(|menu| menu.position)
-            && let Some(menu) = self.chat_menu_card(window, cx)
-        {
+        if let Some(menu_state) = self.chat_menu.get().cloned() {
+            let chat_id = menu_state.chat_id;
+            let position = menu_state.position;
+            let chat_menu_closing = self.chat_menu.closing_since();
+            let is_side_chat = matches!(menu_state.tab, Some((_, RightSurface::SideChat(_))))
+                || self
+                    .state
+                    .read(cx)
+                    .chats
+                    .iter()
+                    .any(|chat| chat.id == chat_id && chat.parent_chat_id.is_some());
+            let is_pinned = self.active_sidebar_pins(cx).contains(&chat_id);
+            let rename_id = chat_id.clone();
+            let pin_id = chat_id.clone();
+            let archive_id = chat_id.clone();
+            let delete_id = chat_id.clone();
+            let menu = popover::popover_card(&theme)
+                .w(px(216.0))
+                .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    // The Copy submenu floats outside this card: a press on
+                    // it is inside the menu.
+                    if this
+                        .chat_copy_bounds
+                        .is_some_and(|bounds| bounds.contains(&event.position))
+                    {
+                        return;
+                    }
+                    this.close_chat_menu(cx);
+                }))
+                .flex()
+                .flex_col();
+            let copy_open = menu_state.page == ChatMenuPage::Copy;
+            let sleep_open = menu_state.page == ChatMenuPage::Sleep;
+            let menu = if chat_id.is_empty() {
+                menu
+            } else {
+                let rename = popover::menu_row(&theme, false, format!("chat-menu-rename-{chat_id}"))
+                    .id("chat-menu-rename")
+                    .debug_selector(|| "chat-menu-rename".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_rename_chat(rename_id.clone(), cx)
+                    }))
+                    .child(icon(icons::PEN).size(px(16.0)).text_color(theme.text_muted))
+                    .child(SharedString::from("Rename"));
+                let menu = menu.child(self.chat_menu_hover_row(CHAT_MENU_ROW_RENAME, rename, cx));
+                let menu = if is_side_chat {
+                    menu
+                } else {
+                    let pin = popover::menu_row(&theme, false, format!("chat-menu-pin-{chat_id}"))
+                        .id("chat-menu-pin")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_chat_pinned(pin_id.clone(), !is_pinned, cx)
+                        }))
+                        .child(icon(icons::PIN).size(px(16.0)).text_color(theme.text_muted))
+                        .child(SharedString::from(if is_pinned { "Unpin" } else { "Pin" }));
+                    let archive =
+                        popover::menu_row(&theme, false, format!("chat-menu-archive-{chat_id}"))
+                            .id("chat-menu-archive")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.archive_chat(archive_id.clone(), cx)
+                            }))
+                            .child(
+                                icon(icons::ARCHIVE_MINIMALISTIC)
+                                    .size(px(16.0))
+                                    .text_color(theme.text_muted),
+                            )
+                            .child(SharedString::from("Archive"));
+                    let sleep = self.render_chat_sleep_row(&chat_id, sleep_open, &theme, cx);
+                    let copy = self.render_chat_copy_trigger(&chat_id, copy_open, &theme, cx);
+                    menu.child(self.chat_menu_hover_row(CHAT_MENU_ROW_PIN, pin, cx))
+                        .child(self.chat_menu_hover_row(CHAT_MENU_ROW_SLEEP, sleep, cx))
+                        .child(self.chat_menu_hover_row(CHAT_MENU_ROW_ARCHIVE, archive, cx))
+                        .child(self.chat_menu_hover_row(CHAT_MENU_ROW_COPY, copy, cx))
+                };
+                let delete = popover::menu_row(&theme, false, format!("chat-menu-delete-{chat_id}"))
+                    .id("chat-menu-delete")
+                    .text_color(theme.danger)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_chat_menu(cx);
+                        this.delete_confirm = Some(delete_id.clone());
+                        cx.notify();
+                    }))
+                    .child(
+                        icon(icons::TRASH_BIN_MINIMALISTIC)
+                            .size(px(16.0))
+                            .text_color(theme.danger),
+                    )
+                    .child(SharedString::from("Delete…"));
+                menu.child(popover::menu_separator())
+                    .child(self.chat_menu_hover_row(CHAT_MENU_ROW_DELETE, delete, cx))
+            };
+            let mut menu = menu;
+            if let Some((key, surface)) = menu_state.tab {
+                if !chat_id.is_empty() {
+                    menu = menu.child(popover::menu_separator());
+                }
+                for (ix, (action, label)) in [
+                    (TabCloseAction::This, "Close tab"),
+                    (TabCloseAction::Others, "Close other tabs"),
+                    (TabCloseAction::Left, "Close tabs to the left"),
+                    (TabCloseAction::Right, "Close tabs to the right"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let enabled = !self.tabs_to_close(surface, action, cx).is_empty();
+                    let key = key.clone();
+                    let row = popover::menu_row(&theme, false, label)
+                            .id(SharedString::from(label))
+                            .when(!enabled, |el| el.opacity(0.4).cursor_default())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if !enabled {
+                                    return;
+                                }
+                                this.close_chat_menu(cx);
+                                if this.panel_key(cx) == key {
+                                    for tab in this.tabs_to_close(surface, action, cx) {
+                                        this.close_right_surface(tab, window, cx);
+                                    }
+                                }
+                            }))
+                            .child(label);
+                    menu = menu.child(self.chat_menu_hover_row(
+                        CHAT_MENU_ROW_TAB + ix as u8,
+                        row,
+                        cx,
+                    ));
+                }
+            }
+            let menu = menu.into_any_element();
             overlays.push(popover::menu_at(
                 "chat-context-menu",
                 position,
                 menu,
-                self.chat_menu.closing_since(),
+                chat_menu_closing,
             ));
         }
-        if let Some(menu) = self.render_pull_request_tab_menu(window, cx) {
+        if let Some(menu) = self.render_pull_request_tab_menu(cx) {
             overlays.push(menu);
         }
 

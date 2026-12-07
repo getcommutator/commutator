@@ -326,11 +326,9 @@ pub struct FilesSurface {
     watch_error: Option<SharedString>,
     preview: FilePreviewState,
     tree_context_menu: crate::popover::Popup<context_menu::TreeContextMenu>,
-    tree_native_menu: crate::popover::NativeMenu,
     pending_line_navigation: Option<(u32, Option<FileColumn>)>,
     line_navigation_generation: u64,
     editor_context_menu: crate::popover::Popup<EditorContextMenu>,
-    editor_native_menu: crate::popover::NativeMenu,
     loads: HashMap<(String, Option<String>), Task<()>>,
     error: Option<SharedString>,
     started: bool,
@@ -361,7 +359,7 @@ impl Render for FilesSurface {
         } else {
             self.render_explorer(&theme, cx).into_any_element()
         };
-        let editor_context_menu = self.render_editor_context_menu(&theme, window, cx);
+        let editor_context_menu = self.render_editor_context_menu(&theme, cx);
         div()
             .id(SharedString::from(format!(
                 "files-surface-{}",
@@ -382,7 +380,7 @@ impl Render for FilesSurface {
                     .map(|message| crate::popover::error_row(&theme, message).into_any_element()),
             )
             .children(editor_context_menu)
-            .children(self.render_tree_context_menu(&theme, window, cx))
+            .children(self.render_tree_context_menu(&theme, cx))
             .children(self.render_tree_delete(&theme, window, cx))
     }
 }
@@ -711,11 +709,9 @@ impl FilesSurface {
                 editor_font_size,
             ),
             tree_context_menu: crate::popover::Popup::default(),
-            tree_native_menu: Default::default(),
             pending_line_navigation: None,
             line_navigation_generation: 0,
             editor_context_menu: crate::popover::Popup::default(),
-            editor_native_menu: Default::default(),
             loads: HashMap::new(),
             error: None,
             started: false,
@@ -773,11 +769,7 @@ impl FilesSurface {
             .when(!enabled, |row| row.opacity(0.38).cursor_default())
             .when(enabled, |row| {
                 row.on_click(cx.listener(move |this, _, window, cx| {
-                    let menu = this.editor_native_menu.clone();
-                    let editor = editor.clone();
-                    menu.run_in_owner(this, window, cx, move |this, window, cx| {
-                        this.dispatch_editor_context_action(editor, action, window, cx)
-                    });
+                    this.dispatch_editor_context_action(editor.clone(), action, window, cx)
                 }))
             })
             .child(label)
@@ -787,44 +779,14 @@ impl FilesSurface {
     fn render_editor_context_menu(
         &mut self,
         theme: &crate::theme::Theme,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::AnyElement> {
-        let owner = cx.weak_entity();
-        let native = self.editor_native_menu.sync(
-            self.editor_context_menu
-                .as_open()
-                .map(|menu| crate::popover::MenuPlace::At(menu.position)),
-            window,
-            cx,
-            crate::popover::entity_card(owner.clone(), |this: &mut Self, _, cx| {
-                let theme = crate::theme::Theme::of(cx).clone();
-                this.editor_context_menu_card(&theme, cx)
-            }),
-            crate::popover::entity_dismiss(owner, Self::close_editor_context_menu),
-        );
-        if native.is_some() {
-            return native;
-        }
-        let position = self.editor_context_menu.get()?.position;
-        let closing = self.editor_context_menu.closing_since();
-        Some(crate::popover::menu_at(
-            "files-editor-context-menu",
-            position,
-            self.editor_context_menu_card(theme, cx)?,
-            closing,
-        ))
-    }
-
-    fn editor_context_menu_card(
-        &mut self,
-        theme: &crate::theme::Theme,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let theme = &theme.for_popup();
         let menu = self.editor_context_menu.get()?;
         let editor = menu.editor.clone();
+        let position = menu.position;
         let availability = menu.availability;
+        let closing = self.editor_context_menu.closing_since();
 
         let card = crate::popover::popover_card(theme)
             .w(px(170.0))
@@ -869,7 +831,13 @@ impl FilesSurface {
                 cx,
             ))
             .into_any_element();
-        Some(card)
+
+        Some(crate::popover::menu_at(
+            "files-editor-context-menu",
+            position,
+            card,
+            closing,
+        ))
     }
 
     pub fn set_autosave_delay_ms(&mut self, delay_ms: u64, cx: &mut Context<Self>) {

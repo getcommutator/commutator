@@ -16,7 +16,7 @@ mod hover_intent;
 mod native_menu;
 pub(crate) use contained::{MenuAlign, contained_menu};
 pub use hover_intent::{HoverAction, HoverIntent};
-pub use native_menu::{MenuPlace, NativeMenu, entity_card, entity_dismiss};
+pub use native_menu::NativeMenu;
 
 use gpui::{
     Anchor, AnyElement, Context, Div, ElementId, IntoElement, MouseButton, MouseDownEvent,

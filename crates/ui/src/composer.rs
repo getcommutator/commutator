@@ -2027,7 +2027,6 @@ pub struct ComposerInput {
     copies_transcript_selection: bool,
     /// Right-click menu, open at this window point.
     context_menu: crate::popover::Popup<Point<Pixels>>,
-    native_menu: crate::popover::NativeMenu,
     accessibility_role: Role,
     focus_handle: FocusHandle,
     content: String,
@@ -2163,7 +2162,6 @@ impl ComposerInput {
             key_context,
             copies_transcript_selection: false,
             context_menu: Default::default(),
-            native_menu: Default::default(),
             accessibility_role: Role::MultilineTextInput,
             focus_handle: cx.focus_handle(),
             content: String::new(),
@@ -5215,29 +5213,8 @@ impl ComposerInput {
 
     /// Look Up, Cut, Copy, Paste, Select All, as the system's text fields
     /// have them; what doesn't apply right now stays, dimmed.
-    fn render_context_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let owner = cx.weak_entity();
-        let native = self.native_menu.sync(
-            self.context_menu.as_open().map(|at| crate::popover::MenuPlace::At(*at)),
-            window,
-            cx,
-            crate::popover::entity_card(owner.clone(), |this: &mut Self, _, cx| this.context_menu_card(cx)),
-            crate::popover::entity_dismiss(owner, Self::close_context_menu),
-        );
-        if native.is_some() {
-            return native;
-        }
+    fn render_context_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let position = *self.context_menu.get()?;
-        Some(crate::popover::menu_at(
-            SharedString::from(format!("composer-edit-menu-{}", cx.entity_id())),
-            position,
-            self.context_menu_card(cx)?,
-            self.context_menu.closing_since(),
-        ))
-    }
-
-    fn context_menu_card(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        self.context_menu.get()?;
         let theme = Theme::of(cx).for_popup();
         let selected = &self.content[self.selected_range.clone()];
         let key = |letter: &str| {
@@ -5253,10 +5230,7 @@ impl ComposerInput {
                 .child(div().flex_1().min_w_0().truncate().child(label))
                 .children(shortcut.map(|s| crate::popover::kbd_hint(&theme, &s)));
             if enabled {
-                row = row.on_click(cx.listener(move |this, _, window, cx| {
-                    let menu = this.native_menu.clone();
-                    menu.run_in_owner(this, window, cx, move |this, window, cx| this.run_edit_command(command, window, cx));
-                }));
+                row = row.on_click(cx.listener(move |this, _, window, cx| this.run_edit_command(command, window, cx)));
             } else {
                 row = row.text_color(theme.text_faint).cursor_default();
             }
@@ -5285,7 +5259,12 @@ impl ComposerInput {
             .child(row(EditCommand::Copy, "Copy".into(), crate::icons::COPY, Some(key("C")), has_selection))
             .child(row(EditCommand::Paste, "Paste".into(), crate::icons::CLIPBOARD, Some(key("V")), !self.read_only))
             .child(row(EditCommand::SelectAll, "Select All".into(), crate::icons::WRAP_TEXT, Some(key("A")), !self.content.is_empty()));
-        Some(card.into_any_element())
+        Some(crate::popover::menu_at(
+            SharedString::from(format!("composer-edit-menu-{}", cx.entity_id())),
+            position,
+            card.into_any_element(),
+            self.context_menu.closing_since(),
+        ))
     }
 }
 
@@ -5340,7 +5319,7 @@ fn look_up(text: &str, at: Point<Pixels>, font: Option<(gpui::Font, Pixels)>, wi
 fn look_up(_: &str, _: Point<Pixels>, _: Option<(gpui::Font, Pixels)>, _: &Window) {}
 
 impl Render for ComposerInput {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.mentions_enabled && self.syntax_source != self.content {
             self.syntax_source = self.content.clone();
             self.syntax_spans.clear();
@@ -5366,7 +5345,7 @@ impl Render for ComposerInput {
                     .ok();
             }));
         }
-        let context_menu = self.render_context_menu(window, cx);
+        let context_menu = self.render_context_menu(cx);
         let theme = Theme::of(cx);
         let popup_theme = theme.for_popup();
         let theme = if self.key_context == "PaletteSearch"
