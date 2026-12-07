@@ -77,6 +77,34 @@ enum ProjectArt {
         return tile
     }
 
+    /// The artwork without its transparent margin, squared: icons padded inside their
+    /// canvas drew smaller than the monograms beside them.
+    private static func trimmed(_ img: UIImage) -> UIImage {
+        guard let cg = img.cgImage else { return img }
+        let w = cg.width, h = cg.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let drawn = px.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return img }
+        var minX = w, minY = h, maxX = -1, maxY = -1
+        for y in 0..<h {
+            for x in 0..<w where px[(y * w + x) * 4 + 3] > 8 {
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        guard maxX >= minX else { return img }
+        // Square around the opaque part's centre, kept inside the canvas.
+        let side = min(max(maxX - minX, maxY - minY) + 1, min(w, h))
+        let x = min(max(0, (minX + maxX + 1 - side) / 2), w - side)
+        let y = min(max(0, (minY + maxY + 1 - side) / 2), h - side)
+        guard side < min(w, h) || x > 0 || y > 0, let crop = cg.cropping(to: CGRect(x: x, y: y, width: side, height: side)) else { return img }
+        return UIImage(cgImage: crop, scale: img.scale, orientation: img.imageOrientation)
+    }
+
     /// The artwork if loaded; otherwise starts loading it and calls `loaded` when it lands.
     static func image(client: CoreClient?, device: String, root: String, loaded: @escaping () -> Void) -> UIImage? {
         let key = device + ":" + root
@@ -88,7 +116,7 @@ enum ProjectArt {
                 guard let data = try? await client.readAttachment(deviceId: device, path: (root as NSString).appendingPathComponent(p)) else { continue }
                 // As the desktop: the first file found decides, even a corrupt one.
                 guard let img = UIImage(data: data) else { return }
-                art[key] = img
+                art[key] = trimmed(img)
                 tried[key] = nil
                 NotificationCenter.default.post(name: Self.loaded, object: nil)
                 return loaded()

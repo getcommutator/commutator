@@ -262,7 +262,8 @@ final class SessionCell: UICollectionViewListCell {
     private enum Line {
         static let pad: CGFloat = 12
         static let gap: CGFloat = 3
-        static let place: CGFloat = 18
+        // The 18 pt tile reaches below the baseline: 18 clipped its foot.
+        static let place: CGFloat = 20
         static let title: CGFloat = 22
         static let meta: CGFloat = 18
     }
