@@ -30,6 +30,7 @@ mod commands;
 mod mcp_servers;
 mod pull_requests;
 mod schedules;
+mod secrets;
 
 /// Default and ceiling for the blocking waits.
 const MAX_BATCH: usize = 32;
@@ -345,6 +346,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(mcp_servers::catalog());
     tools.extend(pull_requests::catalog());
     tools.extend(schedules::catalog());
+    tools.extend(secrets::catalog());
     tools
 }
 
@@ -945,6 +947,7 @@ impl Tools {
                 WAIT_ON_BACKGROUND => waits,
                 name if pull_requests::IN_CHAT.contains(&name) => in_chat,
                 name if schedules::NAMES.contains(&name) => in_chat,
+                name if secrets::NAMES.contains(&name) => in_chat,
                 _ => true,
             })
             .collect()
@@ -995,6 +998,9 @@ impl Tools {
             }
             tool if schedules::NAMES.contains(&tool) => {
                 return self.schedules_boxed(tool, args).await;
+            }
+            tool if secrets::NAMES.contains(&tool) => {
+                return self.secrets_boxed(tool, args).await;
             }
             other => return Err(format!("unknown tool: {other}")),
         };
@@ -1866,18 +1872,20 @@ impl Tools {
 
     async fn respond_to_input(&self, args: RespondArgs) -> anyhow::Result<Value> {
         let chat = self.commutator.resolve_chat(&args.chat).await?;
+        let pending = self
+            .commutator
+            .window_of(&chat, TranscriptWindow::tail(1))
+            .await?
+            .info
+            .pending_input;
+        if pending.as_ref().is_some_and(|p| p.secret.is_some()) {
+            anyhow::bail!("That's a secret request: only the person answers it, in Commutator.");
+        }
         let request_id = match args.request_id {
             Some(id) => id,
-            None => self
-                .commutator
-                .window_of(&chat, TranscriptWindow::tail(1))
-                .await?
-                .info
-                .pending_input
-                .map(|p| p.request_id)
-                .ok_or_else(|| {
-                    anyhow::anyhow!("chat {} has no pending question", short(&chat.id))
-                })?,
+            None => pending.map(|p| p.request_id).ok_or_else(|| {
+                anyhow::anyhow!("chat {} has no pending question", short(&chat.id))
+            })?,
         };
         if args.answers.is_empty() {
             anyhow::bail!("answers is empty");
