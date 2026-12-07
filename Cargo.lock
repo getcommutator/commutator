@@ -2027,6 +2027,7 @@ dependencies = [
  "commutator-sync",
  "futures",
  "getrandom 0.4.3",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",

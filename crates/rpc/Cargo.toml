@@ -19,6 +19,8 @@ async-trait.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 base64 = "0.22"
+# X25519 + HKDF + ChaCha20-Poly1305 for sealed secrets.
+ring = "0.17"
 # OS CSPRNG for the localhost IPC bearer (already in the tree via uuid).
 getrandom = "0.4"
 

@@ -23,6 +23,7 @@ mod caller;
 mod client;
 pub mod device_room;
 pub mod ipc_auth;
+pub mod secret_box;
 mod server;
 pub mod stream;
 mod ws;

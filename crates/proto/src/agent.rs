@@ -1227,6 +1227,16 @@ pub struct UserInputAnswer {
     pub labels: Vec<String>,
 }
 
+/// A credential typed on one device, sealed to the chat's host (X25519 +
+/// ChaCha20-Poly1305). Each field is base64 (standard, padded).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SealedSecret {
+    pub client_key: String,
+    pub nonce: String,
+    pub ciphertext: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DoneStatus {
