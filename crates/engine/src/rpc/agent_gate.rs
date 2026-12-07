@@ -14,6 +14,8 @@
 //!   a chat it made, what it would itself have to ask the person for.
 //! - What it writes into a chat carries Commutator's header naming the sending
 //!   chat, built here; a header in the text can't claim another chat.
+//! - A secret request (`answerSecret`) is the person's to answer or decline:
+//!   no agent settles one, its own chat's or another's.
 //! - A command it runs (`RunCommand`, on this device or any other of the
 //!   person's) runs as the person, unconfined: only an agent whose own chat
 //!   runs with full access may. That is what full access already means to
@@ -161,6 +163,11 @@ impl EngineRpc {
                 let target = chats.iter().find(|c| c.id == target_id);
                 let command = &mut params["command"];
                 match command["kind"].as_str().unwrap_or_default() {
+                    // Answered or declined by the person alone, from any
+                    // device: an agent settling it would fake their answer.
+                    "answerSecret" => {
+                        return Err(refused("Only the person answers a secret request"));
+                    }
                     "run" => {
                         let request = &mut command["request"];
                         let prompt = request["prompt"].as_str().unwrap_or_default();
@@ -636,6 +643,39 @@ mod tests {
         })
         .await;
         assert!(sleep.is_err(), "sleep is the person's to set");
+        core.sessions.shutdown().await;
+    }
+
+    /// A secret request is the person's to answer or decline: never an
+    /// agent's, its own chat's or another's, whatever its access.
+    #[tokio::test]
+    async fn an_agent_cannot_answer_a_secret_request() {
+        let (_temp, core) = core().await;
+        chat(&core, "free", "Free", "danger-full-access", "full-access").await;
+        let rpc = core.rpc_service();
+        let answer = |chat: &str| {
+            json!({"chatId": chat, "command":{"kind":"answerSecret", "requestId":"r"}})
+        };
+        for (who, target) in [("free", "free"), ("free", "other")] {
+            let refused = with_caller(agent(who), async {
+                rpc.agent_gate(methods::QUEUE_COMMAND, answer(target))
+            })
+            .await;
+            assert!(
+                matches!(&refused, Err(commutator_rpc::RpcError::Failed(m)) if m.contains("Only the person answers a secret request")),
+                "{who} → {target}: {refused:?}"
+            );
+        }
+        let refused = with_caller(Caller::Agent { chat: None }, async {
+            rpc.agent_gate(methods::QUEUE_COMMAND, answer("free"))
+        })
+        .await;
+        assert!(refused.is_err());
+        // The person's own answer passes.
+        assert_eq!(
+            rpc.agent_gate(methods::QUEUE_COMMAND, answer("free")).unwrap(),
+            answer("free")
+        );
         core.sessions.shutdown().await;
     }
 }

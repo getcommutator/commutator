@@ -703,6 +703,40 @@ struct PublishImageParams {
     data: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RequestSecretParams {
+    chat_id: String,
+    label: String,
+    reason: String,
+    #[serde(default)]
+    url: Option<String>,
+    /// None: one secret field named `value`.
+    #[serde(default)]
+    fields: Vec<commutator_proto::SecretField>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GetSecretRequestParams {
+    chat_id: String,
+    id: String,
+}
+
+/// How long a secret request waits for the person by default, and at most.
+const SECRET_TIMEOUT_SECS: u64 = 600;
+const SECRET_MAX_TIMEOUT_SECS: u64 = 3600;
+
+fn secret_error(err: crate::secrets::SecretError) -> RpcError {
+    use crate::secrets::SecretError as E;
+    match err {
+        E::Invalid(_) | E::Unknown => RpcError::BadParams(err.to_string()),
+        E::NotPending(_) | E::Unavailable | E::Io => RpcError::Failed(err.to_string()),
+    }
+}
+
 fn no_turn_for_visual() -> RpcError {
     no_turn_for("show_visual")
 }
@@ -5927,6 +5961,59 @@ impl RpcService for EngineRpc {
                     "printed": report.logs,
                 }))
             }
+            methods::REQUEST_SECRET => {
+                let p: RequestSecretParams = parse_params(params)?;
+                if !self.sessions.turn_in_flight(&p.chat_id) {
+                    return Err(no_turn_for("request_secret"));
+                }
+                let secrets = self.sessions.secrets();
+                let ask = crate::secrets::SecretAsk {
+                    label: p.label,
+                    reason: p.reason,
+                    url: p.url,
+                    fields: p.fields,
+                    timeout: std::time::Duration::from_secs(
+                        p.timeout_secs
+                            .unwrap_or(SECRET_TIMEOUT_SECS)
+                            .clamp(1, SECRET_MAX_TIMEOUT_SECS),
+                    ),
+                };
+                let event = secrets.start(&p.chat_id, ask).map_err(secret_error)?;
+                let AgentEvent::SecretRequested { request_id, .. } = &event else {
+                    return Err(RpcError::Failed("not a secret request".into()));
+                };
+                let id = request_id.clone();
+                if !self.sessions.inject_event(&p.chat_id, event) {
+                    secrets.cancel_chat(&p.chat_id);
+                    return Err(no_turn_for("request_secret"));
+                }
+                RpcReply::value(&serde_json::json!({ "id": id }))
+            }
+            methods::GET_SECRET_REQUEST => {
+                use commutator_proto::SecretStatus;
+                let p: GetSecretRequestParams = parse_params(params)?;
+                let secrets = self.sessions.secrets();
+                let mut report = secrets.get(&p.chat_id, &p.id).map_err(secret_error)?;
+                match report.status {
+                    // Its turn is over (a stop that hadn't settled, a lost
+                    // run): nobody can answer it into this turn now.
+                    SecretStatus::Pending if !self.sessions.turn_in_flight(&p.chat_id) => {
+                        secrets.cancel_chat(&p.chat_id);
+                        report.status = SecretStatus::Cancelled;
+                    }
+                    SecretStatus::TimedOut => {
+                        self.sessions.inject_event(
+                            &p.chat_id,
+                            AgentEvent::SecretResolved {
+                                request_id: p.id,
+                                status: SecretStatus::TimedOut,
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+                RpcReply::value(&report)
+            }
             methods::BROWSER_CALL => {
                 let chat_id = params["chatId"].as_str().unwrap_or_default().to_string();
                 if !self.sessions.has_run(&chat_id) {
@@ -6670,6 +6757,11 @@ mod tests {
         assert!(commutator_rpc::local_only(methods::ADD_AGENT_API_KEY));
         assert!(commutator_rpc::peer_refused(methods::ADD_AGENT_API_KEY, &serde_json::json!({})));
         assert!(!commutator_rpc::agent_allowed(methods::ADD_AGENT_API_KEY));
+        // A secret request is asked and read on the chat's host, by its agent.
+        for method in [methods::REQUEST_SECRET, methods::GET_SECRET_REQUEST] {
+            assert!(!forwardable(method), "{method}");
+            assert!(commutator_rpc::agent_allowed(method), "{method}");
+        }
         // Per-provider account actions do travel, provider and all.
         assert!(forwardable(methods::START_AGENT_LOGIN));
         assert!(forwardable(methods::ACTIVATE_AGENT_ACCOUNT));

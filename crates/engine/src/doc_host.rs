@@ -4402,11 +4402,50 @@ impl DocHost {
                 self.interrupt_and_pause_queue(sessions, handle).await?;
                 Ok((SessionCommandStatus::Applied, None))
             }
-            // Task 3 opens the sealed answer on the host.
-            SessionCommandPayload::AnswerSecret { .. } => Ok((
-                SessionCommandStatus::Rejected,
-                Some("secret requests are not handled yet".into()),
-            )),
+            SessionCommandPayload::AnswerSecret { request_id, sealed } => {
+                use crate::secrets::SecretError;
+                use commutator_proto::SecretStatus;
+                let answered = sessions
+                    .secrets()
+                    .answer(chat_id, request_id, sealed.as_ref());
+                let (settled, outcome) = match answered {
+                    Ok(status) => {
+                        sessions.inject_event(
+                            chat_id,
+                            commutator_proto::AgentEvent::SecretResolved {
+                                request_id: request_id.clone(),
+                                status,
+                            },
+                        );
+                        let note = (status == SecretStatus::Failed)
+                            .then(|| "the answer couldn't be opened".to_owned());
+                        (status, (SessionCommandStatus::Applied, note))
+                    }
+                    // Its turn ended, the engine restarted, or it was answered
+                    // already: nothing reaches the agent. The part settles so
+                    // no panel lingers.
+                    Err(err @ (SecretError::Unknown | SecretError::NotPending(_))) => {
+                        let status = match err {
+                            SecretError::NotPending(status) => status,
+                            _ => SecretStatus::Cancelled,
+                        };
+                        (
+                            status,
+                            (SessionCommandStatus::Rejected, Some(err.to_string())),
+                        )
+                    }
+                    Err(err) => {
+                        return Ok((SessionCommandStatus::Rejected, Some(err.to_string())));
+                    }
+                };
+                // Stamped here too: a part a steer moved out of the live fold,
+                // or one whose run is gone, has no fold to settle it. (Only a
+                // still-pending part is stamped.)
+                if let Err(err) = handle.doc.settle_secret(request_id, settled) {
+                    tracing::warn!(chat = %chat_id, error = %err, "secret request settle failed");
+                }
+                Ok(outcome)
+            }
             SessionCommandPayload::RespondInput {
                 request_id,
                 answers,

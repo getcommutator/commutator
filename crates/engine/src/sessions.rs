@@ -329,6 +329,16 @@ struct Inner {
     warm: Mutex<HashMap<String, warm_start::WarmStart>>,
     /// Their leases (open, typed) when a test sets them.
     warm_leases: Mutex<Option<(std::time::Duration, std::time::Duration)>>,
+    /// Agents' secret requests in this device's chats
+    /// ([`SessionsEngine::with_secrets`]; none taken until then).
+    secrets: OnceLock<crate::secrets::SecretRequests>,
+}
+
+impl Inner {
+    fn secrets(&self) -> &crate::secrets::SecretRequests {
+        self.secrets
+            .get_or_init(crate::secrets::SecretRequests::disabled)
+    }
 }
 
 /// How long a runtime parked between turns with nothing pending keeps its
@@ -500,8 +510,20 @@ impl SessionsEngine {
                 turn_end_listener: OnceLock::new(),
                 warm: Mutex::new(HashMap::new()),
                 warm_leases: Mutex::new(None),
+                secrets: OnceLock::new(),
             }),
         }
+    }
+
+    /// Take agents' secret requests, their answers written under `secrets`'
+    /// folder. Set once, before any run: without it every request is refused.
+    pub fn with_secrets(self, secrets: crate::secrets::SecretRequests) -> Self {
+        let _ = self.inner.secrets.set(secrets);
+        self
+    }
+
+    pub fn secrets(&self) -> &crate::secrets::SecretRequests {
+        self.inner.secrets()
     }
 
     /// Record the loopback IPC port this engine serves. Runs started after
@@ -2045,6 +2067,8 @@ impl SessionsEngine {
             return Ok(false); // parked between turns: nothing to stop
         }
         // Unpark questions first: the stopped turn can never be answered.
+        // Its secret requests neither (their parts settle with its Done).
+        self.inner.secrets().cancel_chat(chat_id);
         let parked: Vec<_> = lock(&pending).drain().map(|(_, tx)| tx).collect();
         for tx in parked {
             let _ = tx.send(Vec::new());
@@ -2089,7 +2113,9 @@ impl SessionsEngine {
         // EOF after token.cancel() can beat this watch notification and be
         // classified as an error instead of an interrupted turn.
         let _ = cancel.send(true);
-        // Unpark questions before harness teardown, which can await them.
+        // Unpark questions before harness teardown, which can await them,
+        // and refuse answers to its secret requests from now.
+        self.inner.secrets().cancel_chat(chat_id);
         let parked: Vec<_> = lock(&pending).drain().map(|(_, tx)| tx).collect();
         for tx in parked {
             let _ = tx.send(Vec::new());
@@ -4726,6 +4752,9 @@ async fn drive_run(
     let mut open_tools: std::collections::HashSet<String> = std::collections::HashSet::new();
     // (A call that returned stays closed: drivers refresh a call in place.)
     let mut closed_tools: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // The turn's secret requests: settled in the doc when it ends, wherever
+    // their part lies (a steer moves it out of the fold).
+    let mut asked_secrets: Vec<String> = Vec::new();
     let open_count = lock(&inner.runs)
         .get(&chat_id)
         .filter(|h| h.run_id == run_id)
@@ -6193,6 +6222,14 @@ async fn drive_run(
             AgentEvent::InputResolved { .. } => {
                 inner.set_status(&chat_id, SessionStatus::Working, false);
             }
+            // A secret request waits on the person as a question does.
+            AgentEvent::SecretRequested { request_id, .. } => {
+                asked_secrets.push(request_id.clone());
+                inner.set_status(&chat_id, SessionStatus::AwaitingInput, false);
+            }
+            AgentEvent::SecretResolved { .. } => {
+                inner.set_status(&chat_id, SessionStatus::Working, false);
+            }
             _ => {}
         }
 
@@ -6247,6 +6284,16 @@ async fn drive_run(
                     *resolved = true;
                 }
             }
+            // Nor a secret request: its answer can't reach the agent now, so
+            // the store refuses a late one and the chat shows it cancelled.
+            inner.secrets().cancel_chat(&chat_id);
+            for part in folded.iter_mut() {
+                if let MessagePart::Secret { status, .. } = part
+                    && *status == commutator_proto::SecretStatus::Pending
+                {
+                    *status = commutator_proto::SecretStatus::Cancelled;
+                }
+            }
             // A Done landing on a PARKED session with nothing streamed (the
             // idle reaper's or an interrupt's own teardown) has no entry to
             // finalize — writing one would leave an empty aborted stub.
@@ -6264,6 +6311,14 @@ async fn drive_run(
                     tracing::warn!(chat = %chat_id, error = %err, "final segment finish failed");
                 }
                 inner.note_message(&chat_id, &folded_text(&folded));
+            }
+            // (Only a part still pending is stamped.)
+            for request_id in asked_secrets.drain(..) {
+                if let Err(err) =
+                    doc_ref.settle_secret(&request_id, commutator_proto::SecretStatus::Cancelled)
+                {
+                    tracing::warn!(chat = %chat_id, error = %err, "secret request settle failed");
+                }
             }
             // The turn's session has now seen the transcript through its reply.
             if let Some((session_id, cwd)) = &run_session {

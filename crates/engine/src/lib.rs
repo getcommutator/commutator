@@ -70,6 +70,7 @@ pub mod remote_terminals;
 pub mod repos;
 pub mod rpc;
 pub mod run_journal;
+pub mod secrets;
 pub mod self_schedule;
 pub mod sessions;
 pub mod source_control;
@@ -262,7 +263,8 @@ impl EngineCore {
         registry.load_prefs(data_dir);
         let store = Arc::new(DocsStore::open(profile.store_root())?);
         let journal = Arc::new(RunJournal::open(profile.store_root().join("journals"))?);
-        let sessions = SessionsEngine::new(device_id.clone(), journal, registry.clone());
+        let sessions = SessionsEngine::new(device_id.clone(), journal, registry.clone())
+            .with_secrets(secrets::SecretRequests::new(data_dir.join("secrets")));
         let doc_host = DocHost::new(
             store.clone(),
             DocHostConfig {
@@ -584,6 +586,7 @@ impl EngineCore {
     pub async fn shutdown(&self) {
         self.automations.shutdown();
         self.pr_watches.shutdown();
+        self.sessions.secrets().stop_sweep();
         self.mcp_servers.shutdown();
         self.previews.shutdown().await;
         self.harness_updates.shutdown().await;
@@ -963,6 +966,8 @@ impl Engine {
         );
         core.pr_watches
             .spawn(core.rpc_service(), core.workspace.clone());
+        // Secret files a day old go, now and hourly.
+        core.sessions.secrets().spawn_sweep();
         Ok(EngineRuntime {
             core,
             host_relay: std::sync::Mutex::new(host_relay),
