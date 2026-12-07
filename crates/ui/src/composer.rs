@@ -17,8 +17,8 @@ use gpui::{
     AnyTooltip, App, BorderStyle, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle,
     DispatchPhase, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, GlobalElementId, KeyBinding, KeyDownEvent, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    PaintQuad, PathPromptOptions, Pixels, Point, Role, ScrollWheelEvent, SharedString, Style,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent, ObjectFit,
+    PaintQuad, PathPromptOptions, Pixels, Point, PressureStage, Role, ScrollWheelEvent, SharedString, Style,
     StyledImage as _, Subscription, Task, TextRun, TextStyle, UTF16Selection, UnderlineStyle,
     Window, WrappedLine, actions, div, fill, img, point, prelude::*, px, quad, relative, size,
 };
@@ -1990,6 +1990,9 @@ pub struct ComposerInput {
     line_indents: Vec<Pixels>,
     last_bounds: Option<Bounds<Pixels>>,
     line_height: Pixels,
+    /// The trackpad's last pressure stage: a force click fires once, on
+    /// entering `Force`.
+    pressure_stage: PressureStage,
     content_height: f32,
     max_line_width: f32,
     last_width: f32,
@@ -2110,6 +2113,7 @@ impl ComposerInput {
             line_indents: Vec::new(),
             last_bounds: None,
             line_height: px(INPUT_LINE_HEIGHT),
+            pressure_stage: PressureStage::Zero,
             content_height: INPUT_LINE_HEIGHT,
             max_line_width: 0.0,
             last_width: 0.0,
@@ -4914,6 +4918,12 @@ impl gpui::Element for ComposerTextElement {
                 input.update(cx, |input, cx| input.on_mouse_move(event, cx));
             }
         });
+        let input = self.input.clone();
+        window.on_mouse_event(move |event: &MousePressureEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                input.update(cx, |input, cx| input.on_mouse_pressure(event, window, cx));
+            }
+        });
         for hitbox in &prepaint.image_chip_hitboxes {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         }
@@ -5063,6 +5073,39 @@ impl ComposerInput {
         ))
     }
 
+    /// Look Up the selection. The panel redraws the word over itself at the
+    /// baseline origin it is given, so anchor it to the selection; `fallback`
+    /// (the pointer) only stands in before the first layout.
+    fn look_up_selection(&self, fallback: Point<Pixels>, window: &Window) {
+        let at = self.look_up_anchor().unwrap_or(fallback);
+        let font = self.last_layout_key.as_ref().map(|key| (key.font.clone(), key.font_size));
+        look_up(&self.content[self.selected_range.clone()], at, font, window)
+    }
+
+    /// A force click selects the word under the pointer and looks it up, as
+    /// AppKit's text views do. gpui's view doesn't implement
+    /// `quickLookWithEvent:`, so the system gesture never reaches us.
+    fn on_mouse_pressure(&mut self, event: &MousePressureEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = std::mem::replace(&mut self.pressure_stage, event.stage);
+        if event.stage != PressureStage::Force
+            || previous == PressureStage::Force
+            || !self.last_bounds.is_some_and(|bounds| bounds.contains(&event.position))
+        {
+            return;
+        }
+        let index = self.index_for_mouse_position(event.position);
+        let range = self.selection_unit(PressIntent::Word, index);
+        if self.content[range.clone()].trim().is_empty() {
+            return;
+        }
+        // The press that became a force click would otherwise keep dragging.
+        self.is_selecting = false;
+        self.drag_unit = None;
+        self.move_to(range.start, cx);
+        self.select_to(range.end, cx);
+        self.look_up_selection(event.position, window);
+    }
+
     fn run_edit_command(&mut self, command: EditCommand, window: &mut Window, cx: &mut Context<Self>) {
         let Some(&at) = self.context_menu.as_open() else {
             return;
@@ -5070,13 +5113,7 @@ impl ComposerInput {
         self.close_context_menu(cx);
         window.focus(&self.focus_handle, cx);
         match command {
-            EditCommand::LookUp => {
-                // The panel redraws the word over itself at this baseline
-                // origin, so anchor it to the selection, not to the click.
-                let at = self.look_up_anchor().unwrap_or(at);
-                let font = self.last_layout_key.as_ref().map(|key| (key.font.clone(), key.font_size));
-                look_up(&self.content[self.selected_range.clone()], at, font, window)
-            }
+            EditCommand::LookUp => self.look_up_selection(at, window),
             EditCommand::Cut => self.cut(&Cut, window, cx),
             EditCommand::Copy => self.copy(&Copy, window, cx),
             EditCommand::Paste => self.paste(&Paste, window, cx),
