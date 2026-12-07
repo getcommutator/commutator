@@ -11707,8 +11707,8 @@ impl Shell {
     /// the subagent pane so both read as one control. `anim_key`/`hover_key`
     /// must be distinct per instance (they key global animation state).
     ///
-    /// Use the shared popover tint and blur, with a separate hover wash so
-    /// the floating control retains the same glass surface in either theme.
+    /// The composer pill's material (fill, edge, shadow, blur), with a
+    /// separate hover wash, so the two floating controls read as one family.
     fn jump_pill(
         &self,
         anim_key: &'static str,
@@ -11716,25 +11716,16 @@ impl Shell {
         transcript: Entity<Transcript>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = Theme::of(cx).for_popup();
-        let glass = theme.is_frost();
-        let base = if glass {
-            popover::surface_bg(&theme)
-        } else {
-            motion::hover_blend(hover_key, theme.surface_raised, theme.surface_raised_hover)
-        };
-        let wash = if glass {
-            motion::hover_blend(hover_key, gpui::transparent_black(), theme.glass_hover())
-        } else {
-            gpui::transparent_black()
-        };
+        let theme = Theme::of(cx);
+        let base = theme.composer_surface_bg();
+        let wash = motion::hover_blend(hover_key, gpui::transparent_black(), theme.glass_hover());
         let pill = div()
             .id(anim_key)
             .h(px(30.0))
             .rounded_full()
             .border_1()
-            .border_color(theme.border)
-            .when(!glass, |el| el.shadow_md())
+            .border_color(theme.composer_surface_border())
+            .when(!theme.is_frost(), |el| el.shadow_lg())
             .cursor_pointer()
             .bg(base)
             .on_hover(motion::hover_listener(hover_key))
