@@ -1335,6 +1335,8 @@ pub struct GitHistory {
     avatar_images: HashMap<String, Arc<Image>>,
     column_menu: Popup<gpui::Point<gpui::Pixels>>,
     author_menu: Popup<gpui::Point<gpui::Pixels>>,
+    column_native_menu: popover::NativeMenu,
+    author_native_menu: popover::NativeMenu,
     copied_sha: Option<String>,
     request_task: Option<Task<()>>,
     copy_task: Option<Task<()>>,
@@ -1968,6 +1970,8 @@ impl GitHistory {
             avatar_images: HashMap::new(),
             column_menu: Popup::default(),
             author_menu: Popup::default(),
+            column_native_menu: Default::default(),
+            author_native_menu: Default::default(),
             copied_sha: None,
             request_task: None,
             copy_task: None,
@@ -4137,7 +4141,7 @@ impl GitHistory {
 }
 
 impl Render for GitHistory {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_loaded(cx);
         if !cx.has_active_drag() {
             self.column_drag = None;
@@ -4215,18 +4219,45 @@ impl Render for GitHistory {
                     .size(px(12.0))
                     .text_color(theme.text_muted),
             );
+        let owner = cx.weak_entity();
+        let column_native = self.column_native_menu.sync(
+            self.column_menu.as_open().map(|at| popover::MenuPlace::At(*at)),
+            window,
+            cx,
+            popover::entity_card(owner.clone(), |this: &mut Self, _, cx| {
+                this.column_menu.get()?;
+                let theme = Theme::of(cx).clone();
+                Some(this.render_column_menu(&theme, cx))
+            }),
+            popover::entity_dismiss(owner.clone(), Self::close_column_menu),
+        );
+        let author_native = self.author_native_menu.sync(
+            self.author_menu.as_open().map(|at| popover::MenuPlace::At(*at)),
+            window,
+            cx,
+            popover::entity_card(owner.clone(), |this: &mut Self, _, cx| {
+                this.author_menu.get()?;
+                let theme = Theme::of(cx).clone();
+                Some(this.render_author_menu(&theme, cx))
+            }),
+            popover::entity_dismiss(owner, Self::close_author_menu),
+        );
         let column_menu_position = self.column_menu.get().copied();
-        let column_menu = column_menu_position.map(|position| {
-            let closing = self.column_menu.closing_since();
-            let menu = self.render_column_menu(&theme, cx);
-            (position, menu, closing)
-        });
+        let column_menu = column_menu_position
+            .filter(|_| column_native.is_none())
+            .map(|position| {
+                let closing = self.column_menu.closing_since();
+                let menu = self.render_column_menu(&theme, cx);
+                (position, menu, closing)
+            });
         let author_menu_position = self.author_menu.get().copied();
-        let author_menu = author_menu_position.map(|position| {
-            let closing = self.author_menu.closing_since();
-            let menu = self.render_author_menu(&theme, cx);
-            (position, menu, closing)
-        });
+        let author_menu = author_menu_position
+            .filter(|_| author_native.is_none())
+            .map(|position| {
+                let closing = self.author_menu.closing_since();
+                let menu = self.render_author_menu(&theme, cx);
+                (position, menu, closing)
+            });
         let graph_geometry = self.graph_geometry.clone();
         let graph_target_geometry = self.graph_target_geometry.clone();
         let graph_geometry_morph = self.graph_geometry_morph.clone();
@@ -4483,6 +4514,8 @@ impl Render for GitHistory {
                     closing,
                 ))
             })
+            .children(column_native)
+            .children(author_native)
     }
 }
 

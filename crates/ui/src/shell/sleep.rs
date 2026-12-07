@@ -98,6 +98,7 @@ impl Shell {
         chat_id: &str,
         open: bool,
         theme: &Theme,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let asleep = self
@@ -118,7 +119,8 @@ impl Shell {
                 .child(SharedString::from("Wake"))
                 .into_any_element();
         }
-        let submenu = open.then(|| self.render_chat_sleep_submenu(chat_id, theme, cx));
+        let submenu = (open && !self.chat_native_menu.is_active())
+            .then(|| self.render_chat_sleep_submenu(chat_id, theme, cx));
         self.render_chat_submenu_trigger(
             ChatMenuPage::Sleep,
             "chat-menu-sleep",
@@ -128,12 +130,13 @@ impl Shell {
             open,
             submenu,
             theme,
+            window,
             cx,
         )
     }
 
     /// Sleep's times, each saying when it wakes.
-    fn render_chat_sleep_submenu(
+    pub(super) fn render_chat_sleep_submenu(
         &mut self,
         chat_id: &str,
         theme: &Theme,
