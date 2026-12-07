@@ -263,6 +263,7 @@ fun SessionsScreen(
     val compact by model.compactRows.collectAsState()
     var picker by remember { mutableStateOf<String?>(null) }
     var newProject by remember { mutableStateOf(false) }
+    var filterNewProject by remember { mutableStateOf(false) }
     val owner = remember(trees) { projectByChat(trees) }
     // A filter on a project that's gone shows everything.
     val filterTree = trees.firstOrNull { it.id == activityProject }
@@ -433,7 +434,14 @@ fun SessionsScreen(
                                             MenuChoice("All Projects", filterTree == null, leading = { ZIcon(ZIcons.Companions, null, Modifier.size(20.dp)) }) { model.setActivityProject(null) },
                                         ) + trees.map { t ->
                                             MenuChoice(t.name, filterTree?.id == t.id, leading = { ProjectIcon(t, 20.dp) }) { model.setActivityProject(t.id) }
-                                        })),
+                                        }),
+                                            // As New chat's project picker; the filter then shows the new project.
+                                            MenuSection(null, listOf(
+                                                MenuChoice("New project…", false, leading = { ZIcon(ZIcons.Plus, null, Modifier.size(20.dp)) }) {
+                                                    newProject = true
+                                                    filterNewProject = true
+                                                },
+                                            ))),
                                     )
                                 }
                             }
@@ -576,7 +584,13 @@ fun SessionsScreen(
     }
 
     if (reorder && ws != null) ReorderPinsSheet(model, ws.front.pinned) { reorder = false }
-    if (newProject) NewProjectScreen(model, onDismiss = { newProject = false }) { newProject = false }
+    if (newProject) {
+        NewProjectScreen(model, onDismiss = { newProject = false; filterNewProject = false }) { spaceId ->
+            if (filterNewProject) trees.firstOrNull { spaceId in it.projectIds.values }?.let { model.setActivityProject(it.id) }
+            newProject = false
+            filterNewProject = false
+        }
+    }
 }
 
 /** What a session row can do, shared by every group on the page. */

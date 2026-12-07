@@ -9,6 +9,8 @@ final class DeviceSwitcher: UIView {
     private let app: AppModel
     private let button = UIButton(configuration: .plain())
     private let project = UIButton(configuration: .plain())
+    /// The project menu's New Project… (the owner presents the sheet).
+    var onNewProject: (() -> Void)?
 
     init(app: AppModel) {
         self.app = app
@@ -70,7 +72,7 @@ final class DeviceSwitcher: UIView {
         var c = Self.pill(current?.name ?? "All projects", image: image?.withRenderingMode(.alwaysOriginal) ?? UIImage(systemName: "square.stack"), active: current != nil)
         c.imageColorTransformer = nil
         project.configuration = c
-        project.menu = UIMenu(title: "Project", children: [
+        let picks: [UIMenuElement] = [
             UIAction(title: "All Projects", image: UIImage(systemName: "square.stack"), state: current == nil ? .on : .off) { [weak self] _ in
                 self?.app.activityProject = nil
             },
@@ -79,7 +81,14 @@ final class DeviceSwitcher: UIView {
             return UIAction(title: p.name, image: art ?? ProjectTile.image(name: p.name, colorIndex: p.colorIndex, side: 20), state: current?.id == p.id ? .on : .off) { [weak self] _ in
                 self?.app.activityProject = p.id
             }
-        })
+        }
+        // As New chat's project menu.
+        let create = UIMenu(options: .displayInline, children: [
+            UIAction(title: "New Project…", image: UIImage(systemName: "folder.badge.plus")) { [weak self] _ in
+                self?.onNewProject?()
+            },
+        ])
+        project.menu = UIMenu(title: "Project", children: picks + [create])
         project.accessibilityLabel = "Project: \(current?.name ?? "All projects")"
         return true
     }

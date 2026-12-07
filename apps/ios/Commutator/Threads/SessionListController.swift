@@ -556,7 +556,23 @@ class SessionsViewController: SessionListController {
     private let loading = UIActivityIndicatorView(style: .medium)
     private lazy var optionsItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: optionsMenu())
     /// Under the title: which devices' chats and projects show.
-    private lazy var devices = DeviceSwitcher(app: app)
+    private lazy var devices: DeviceSwitcher = {
+        let switcher = DeviceSwitcher(app: app)
+        switcher.onNewProject = { [weak self] in self?.newProject() }
+        return switcher
+    }()
+
+    /// New Project… from the project filter: the new project's chats once it's made.
+    private func newProject() {
+        let vc = NewProjectViewController(app: app)
+        vc.onCreated = { [weak self] spaceId in
+            guard let app = self?.app else { return }
+            if let p = app.frontPage.projects.first(where: { $0.projectIds.values.contains(spaceId) }) {
+                app.activityProject = p.id
+            }
+        }
+        present(UINavigationController(rootViewController: vc), animated: true)
+    }
 
     override func viewDidLoad() {
         collapsible = true
