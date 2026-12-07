@@ -5046,19 +5046,21 @@ impl ComposerInput {
 
     /// The selection start's baseline origin in window coordinates and the
     /// font it is set in: where Look Up draws its copy of the selected word.
-    fn look_up_anchor(&self, cx: &App) -> Option<(Point<Pixels>, (gpui::Font, Pixels))> {
+    fn look_up_anchor(&self) -> Option<Point<Pixels>> {
         let bounds = self.last_bounds?;
         let start = self.point_for_index(self.selected_range.start)?;
         let display = self.projection.raw_to_display(self.selected_range.start);
-        let line_ix = self.line_starts.iter().rposition(|&line_start| line_start <= display)?;
-        let layout = &self.last_lines.get(line_ix)?.unwrapped_layout;
-        let font = cx.text_system().get_font_for_id(layout.runs.first()?.font_id)?;
+        let line_ix = self
+            .line_starts
+            .iter()
+            .rposition(|&line_start| line_start <= display)
+            .unwrap_or(0);
+        let layout = &self.last_lines.get(line_ix).or(self.last_lines.first())?.unwrapped_layout;
         let padding_top = (self.line_height - layout.ascent - layout.descent) / 2.;
-        let origin = point(
+        Some(point(
             bounds.left() + start.x - px(self.scroll_left),
             bounds.top() + start.y - px(self.scroll_top) + padding_top + layout.ascent,
-        );
-        Some((origin, (font, layout.font_size)))
+        ))
     }
 
     fn run_edit_command(&mut self, command: EditCommand, window: &mut Window, cx: &mut Context<Self>) {
@@ -5071,7 +5073,8 @@ impl ComposerInput {
             EditCommand::LookUp => {
                 // The panel redraws the word over itself at this baseline
                 // origin, so anchor it to the selection, not to the click.
-                let (at, font) = self.look_up_anchor(cx).map_or((at, None), |(at, font)| (at, Some(font)));
+                let at = self.look_up_anchor().unwrap_or(at);
+                let font = self.last_layout_key.as_ref().map(|key| (key.font.clone(), key.font_size));
                 look_up(&self.content[self.selected_range.clone()], at, font, window)
             }
             EditCommand::Cut => self.cut(&Cut, window, cx),
@@ -5140,7 +5143,9 @@ impl ComposerInput {
 
 /// The system dictionary panel for `text` (macOS Look Up). AppKit draws
 /// `text` again with its yellow highlight, its baseline origin at `at`, in
-/// `font` when given (Helvetica 12 otherwise).
+/// `font` when given (Helvetica 12 otherwise). gpui loads bundled families
+/// privately, so AppKit may not know them by name: the system font at the
+/// same size then stands in.
 #[cfg(target_os = "macos")]
 fn look_up(text: &str, at: Point<Pixels>, font: Option<(gpui::Font, Pixels)>, window: &Window) {
     use objc2::AnyThread;
