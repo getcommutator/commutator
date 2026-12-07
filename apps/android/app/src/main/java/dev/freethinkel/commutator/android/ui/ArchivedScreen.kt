@@ -116,9 +116,8 @@ private fun ArchivedRow(model: AppModel, row: SessionRow, index: Int, count: Int
                 supportingContent = {
                     Text(row.project?.name ?: row.deviceName ?: "No project", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
-                trailingContent = {
-                    HarnessTrailing(row, top = { Text(row.timeLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.outline) })
-                },
+                leadingContent = { HarnessTile(row) },
+                trailingContent = { Text(row.timeLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.outline) },
             ) { Text(row.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             ActionMenu(
                 menu,

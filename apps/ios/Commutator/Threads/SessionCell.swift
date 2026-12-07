@@ -86,11 +86,12 @@ struct FolderRowVM: Hashable {
 /// labels. Lines 1 and 3 drop out when empty (a project's own list, no
 /// branch or PR), and the height follows.
 ///
-///   [P] project · device ············· ⠿ Working
-///   Title of the session
-///   ⎇ branch ························ ⎇ 412  [mark]
+///        [P] project · device ········ ⠿ Working
+///   [M]  Title of the session
+///        ⎇ branch ···················· ⎇ 412
 ///
-/// Compact keeps the mark before the title, as on desktop.
+/// The harness mark leads every row, on the title's line (the phones' own
+/// look: the provider is what a row is recognized by).
 final class SessionCell: UICollectionViewListCell {
     private let harness = UIImageView()
     private let place = FadingLabel()
@@ -181,8 +182,8 @@ final class SessionCell: UICollectionViewListCell {
 
     func configure(_ vm: SessionRowVM) {
         self.vm = vm
-        harness.image = BrandMarks.image(for: vm.harness ?? "claude-code", side: compact ? Self.markSide : Self.trailingMarkSide)
-        harness.tintColor = compact ? Palette.text : Palette.secondary
+        harness.image = BrandMarks.image(for: vm.harness ?? "claude-code", side: Self.markSide)
+        harness.tintColor = Palette.text
         title.text = vm.title
         // Compact matches the Projects page's rows (Agents): regular 16.5, the composer's size.
         title.font = compact ? Fonts.ui(.sans, TypeScale.size(16.5)) : Fonts.ui(vm.unseen ? .sansSemibold : .sansMedium, TypeScale.size(16.5))
@@ -297,7 +298,7 @@ final class SessionCell: UICollectionViewListCell {
         let mark = Self.markSide
         let titleFont = title.font ?? Fonts.ui(.sansMedium, TypeScale.size(16.5))
         let baseline = titleY + (titleH - titleFont.lineHeight) / 2 + titleFont.ascender
-        let textX = compact ? left + mark + 14 : left
+        let textX = left + mark + 14
         // The status corner sits on line 1 (the title's line when there's none).
         let cornerY = place.isHidden ? titleY : placeY
         let cornerH = place.isHidden ? titleH : placeH
@@ -308,21 +309,9 @@ final class SessionCell: UICollectionViewListCell {
             status.frame = CGRect(x: time.frame.minX - 5 - 12, y: cornerY + cornerH / 2 - 6, width: 12, height: 12)
             cornerLeft = status.frame.minX - 10
         }
-        var titleRight = place.isHidden ? cornerLeft : b.width - right
+        let titleRight = place.isHidden ? cornerLeft : b.width - right
         var metaRight = b.width - right
-        if compact {
-            harness.frame = CGRect(x: left, y: (baseline - titleFont.xHeight / 2 - mark / 2).rounded(), width: mark, height: mark)
-        } else {
-            // The mark closes the branch / PR line, else the title's.
-            let side = Self.trailingMarkSide
-            if hasMetaLine {
-                harness.frame = CGRect(x: b.width - right - side, y: (metaY + (metaH - side) / 2).rounded(), width: side, height: side)
-                metaRight = harness.frame.minX - 8
-            } else {
-                harness.frame = CGRect(x: titleRight - side, y: (baseline - titleFont.xHeight / 2 - side / 2).rounded(), width: side, height: side)
-                titleRight = harness.frame.minX - 8
-            }
-        }
+        harness.frame = CGRect(x: left, y: (baseline - titleFont.xHeight / 2 - mark / 2).rounded(), width: mark, height: mark)
         place.frame = CGRect(x: textX, y: placeY, width: max(0, cornerLeft - textX), height: placeH)
         title.frame = CGRect(x: textX, y: titleY, width: max(0, titleRight - textX), height: titleH)
         if !prBadge.isHidden {
@@ -333,10 +322,8 @@ final class SessionCell: UICollectionViewListCell {
         meta.frame = CGRect(x: textX, y: metaY, width: max(0, metaRight - textX), height: metaH)
     }
 
-    /// Harness mark side: before a compact row's title.
+    /// Harness mark side: before the title.
     static let markSide: CGFloat = 20
-    /// Harness mark side: at a regular row's meta line end.
-    static var trailingMarkSide: CGFloat { (16 * TypeScale.factor).rounded() }
 }
 
 /// Folder row: icon, name, count, chevron.
