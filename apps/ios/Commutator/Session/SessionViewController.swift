@@ -11,6 +11,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private lazy var list = TranscriptListView(engine: engine)
     private let composer = ComposerBar()
     private let questions = QuestionPanel()
+    private let secretPanel = SecretPanel()
     private let queue = QueuePanel()
     private let pill = StatusPill()
     /// What's working alongside: subagents, side chats, terminals.
@@ -139,6 +140,11 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             self.source.answer(requestId: id, answers: answers)
         }
         questions.onHeightChange = { [weak self] in self?.view.setNeedsLayout() }
+        secretPanel.onAnswer = { [weak self] values in
+            guard let self, let id = self.shown.secret?.requestId else { return }
+            self.source.answerSecret(requestId: id, values: values)
+        }
+        secretPanel.onHeightChange = { [weak self] in self?.view.setNeedsLayout() }
         queue.onAction = { [weak self] id, action in
             guard let self else { return }
             if action == .edit { self.beginEdit(id) } else { self.source.queueAction(id, action) }
@@ -160,11 +166,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         pillRow.axis = .horizontal
         pillRow.spacing = 6
         pillRow.alignment = .center
-        for v in [pillRow, queue, questions, composer] { bottom.addArrangedSubview(v) }
+        for v in [pillRow, queue, questions, secretPanel, composer] { bottom.addArrangedSubview(v) }
         questions.isHidden = true
+        secretPanel.isHidden = true
         queue.isHidden = true
         // Hidden panels start dematerialized so their first appearance grows in.
         questions.setGlassVisible(false, animated: false)
+        secretPanel.setGlassVisible(false, animated: false)
         queue.setGlassVisible(false, animated: false)
         pillRow.isHidden = true
         view.addSubview(bottom)
@@ -796,10 +804,14 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let banner: SessionChrome.Banner = editingQueueId != nil ? .editing : c.banner
         let changes = {
             let asking = c.questions != nil
+            // A pending question wins; the secret panel waits behind it.
+            let secret = c.questions == nil ? c.secret : nil
             self.questions.isHidden = !asking
-            self.composer.isHidden = asking
+            self.secretPanel.isHidden = secret == nil
+            self.composer.isHidden = asking || secret != nil
             if let q = c.questions { self.questions.configure(q.items) }
-            self.queue.isHidden = c.queue.isEmpty || asking
+            if let secret { self.secretPanel.configure(secret) }
+            self.queue.isHidden = c.queue.isEmpty || asking || secret != nil
             self.queue.configure(c.queue)
             self.pill.isHidden = banner == .none
             self.pill.superview?.isHidden = banner == .none && self.strip.state.isEmpty
@@ -809,13 +821,18 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         let stripShown = !(pill.superview?.isHidden ?? true)
         let stripWanted = banner != .none || !strip.state.isEmpty
-        let structural = (old.questions == nil) != (c.questions == nil) || old.queue.count != c.queue.count || (old.banner == .none) != (c.banner == .none) || stripShown != stripWanted
+        let structural = (old.questions == nil) != (c.questions == nil) || (old.secret == nil) != (c.secret == nil) || old.queue.count != c.queue.count || (old.banner == .none) != (c.banner == .none) || stripShown != stripWanted
         // Panels materialize when their content appears; a first render (the
         // session reopened with a queue or an open question) shows them at
         // once — they used to stay dematerialized, so the queue "vanished"
         // after navigating away and back.
         if (old.questions == nil) != (c.questions == nil) || !animated {
             questions.setGlassVisible(c.questions != nil, animated: animated)
+        }
+        let secretWas = old.questions == nil && old.secret != nil
+        let secretNow = c.questions == nil && c.secret != nil
+        if secretWas != secretNow || !animated {
+            secretPanel.setGlassVisible(secretNow, animated: animated)
         }
         if old.queue.isEmpty != c.queue.isEmpty || !animated {
             queue.setGlassVisible(!c.queue.isEmpty, animated: animated)

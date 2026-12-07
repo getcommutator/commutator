@@ -24,6 +24,20 @@ struct SessionChrome: Equatable {
         var multiline: Bool = false
     }
 
+    /// A credential the agent asks for; the person answers on any device.
+    struct SecretPrompt: Equatable {
+        struct Field: Equatable {
+            let name: String
+            let label: String
+            let secret: Bool
+        }
+        let requestId: String
+        let label: String
+        let reason: String
+        let url: URL?
+        let fields: [Field]
+    }
+
     /// Attachment upload progress (0…1) while images are escorted to the
     /// host — drawn as a ring on the pending thumbnails, not a banner.
     var uploadProgress: Double?
@@ -43,6 +57,7 @@ struct SessionChrome: Equatable {
     var chips: [ComposerChip] = []
     var banner: Banner = .none
     var questions: (requestId: String, items: [Question])?
+    var secret: SecretPrompt?
     var queue: [QueuedItem] = []
     var error: String?
     /// What to say in place of an empty transcript, if anything.
@@ -73,7 +88,7 @@ struct SessionChrome: Equatable {
         a.title == b.title && a.subtitle == b.subtitle && a.running == b.running && a.canSteer == b.canSteer
             && a.placeholder == b.placeholder && a.chips == b.chips && a.banner == b.banner
             && a.questions?.requestId == b.questions?.requestId && a.questions?.items == b.questions?.items
-            && a.queue == b.queue && a.error == b.error && a.emptyNotice == b.emptyNotice
+            && a.secret == b.secret && a.queue == b.queue && a.error == b.error && a.emptyNotice == b.emptyNotice
     }
 }
 
@@ -91,6 +106,8 @@ protocol SessionSource: AnyObject {
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool
     func stop()
     func answer(requestId: String, answers: [(questionId: String, labels: [String])])
+    /// nil declines.
+    func answerSecret(requestId: String, values: [String: String]?)
     func queueAction(_ id: String, _ action: QueueAction)
     func retryDelivery()
     /// Lease a queued message for editing; returns its text when acquired.
@@ -217,6 +234,8 @@ final class FixtureSessionSource: SessionSource {
     func answer(requestId: String, answers: [(questionId: String, labels: [String])]) {
         update { $0.questions = nil }
     }
+
+    func answerSecret(requestId: String, values: [String: String]?) {}
 
     func queueAction(_ id: String, _ action: QueueAction) {
         update { chrome in

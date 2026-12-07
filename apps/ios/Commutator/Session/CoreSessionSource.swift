@@ -149,6 +149,13 @@ final class CoreSessionSource: SessionSource {
                 SessionChrome.Question(id: $0.id, header: $0.header, text: $0.question, options: $0.options, multiSelect: $0.multiSelect, prefill: $0.prefill, multiline: $0.multiline)
             })
         }
+        if let r = c.openSecret {
+            next.secret = SessionChrome.SecretPrompt(
+                requestId: r.requestId, label: r.label, reason: r.reason,
+                url: r.url.flatMap { URL(string: $0) },
+                fields: r.fields.map { .init(name: $0.name, label: $0.label, secret: $0.secret) }
+            )
+        }
         next.queue = c.queue.map { q in
             let gate: String? = switch q.gate {
             case let .editing(_, _, mine)?: mine ? "Editing" : "Being edited"
@@ -197,6 +204,10 @@ final class CoreSessionSource: SessionSource {
 
     func answer(requestId: String, answers: [(questionId: String, labels: [String])]) {
         try? handle.respondInput(requestId: requestId, answers: answers.map { UserInputAnswer(questionId: $0.questionId, labels: $0.labels) })
+    }
+
+    func answerSecret(requestId: String, values: [String: String]?) {
+        try? handle.answerSecret(requestId: requestId, values: values)
     }
 
     func queueAction(_ id: String, _ action: QueueAction) {
