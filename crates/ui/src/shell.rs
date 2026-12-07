@@ -9016,7 +9016,17 @@ impl Shell {
                             div()
                                 // Semibold: a clear step above the other rows' Regular.
                                 .when(selected, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
-                                .text_size(crate::typography::ui_rems(14.0))
+                                // Under a project row (Projects view) the
+                                // title matches its 13; Agents keeps 14.
+                                .text_size(crate::typography::ui_rems(
+                                    if self.settings.sidebar_view == SidebarView::Projects
+                                        && search_query.is_none()
+                                    {
+                                        13.0
+                                    } else {
+                                        14.0
+                                    },
+                                ))
                                 .line_height(px(18.0))
                                 .child(popover::search_highlight(title, search_query, theme)),
                         )
