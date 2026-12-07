@@ -5044,6 +5044,23 @@ impl ComposerInput {
         }
     }
 
+    /// The selection start's baseline origin in window coordinates and the
+    /// font it is set in: where Look Up draws its copy of the selected word.
+    fn look_up_anchor(&self, cx: &App) -> Option<(Point<Pixels>, (gpui::Font, Pixels))> {
+        let bounds = self.last_bounds?;
+        let start = self.point_for_index(self.selected_range.start)?;
+        let display = self.projection.raw_to_display(self.selected_range.start);
+        let line_ix = self.line_starts.iter().rposition(|&line_start| line_start <= display)?;
+        let layout = &self.last_lines.get(line_ix)?.unwrapped_layout;
+        let font = cx.text_system().get_font_for_id(layout.runs.first()?.font_id)?;
+        let padding_top = (self.line_height - layout.ascent - layout.descent) / 2.;
+        let origin = point(
+            bounds.left() + start.x - px(self.scroll_left),
+            bounds.top() + start.y - px(self.scroll_top) + padding_top + layout.ascent,
+        );
+        Some((origin, (font, layout.font_size)))
+    }
+
     fn run_edit_command(&mut self, command: EditCommand, window: &mut Window, cx: &mut Context<Self>) {
         let Some(&at) = self.context_menu.as_open() else {
             return;
@@ -5051,7 +5068,12 @@ impl ComposerInput {
         self.close_context_menu(cx);
         window.focus(&self.focus_handle, cx);
         match command {
-            EditCommand::LookUp => look_up(&self.content[self.selected_range.clone()], at, window),
+            EditCommand::LookUp => {
+                // The panel redraws the word over itself at this baseline
+                // origin, so anchor it to the selection, not to the click.
+                let (at, font) = self.look_up_anchor(cx).map_or((at, None), |(at, font)| (at, Some(font)));
+                look_up(&self.content[self.selected_range.clone()], at, font, window)
+            }
             EditCommand::Cut => self.cut(&Cut, window, cx),
             EditCommand::Copy => self.copy(&Copy, window, cx),
             EditCommand::Paste => self.paste(&Paste, window, cx),
@@ -5116,11 +5138,15 @@ impl ComposerInput {
     }
 }
 
-/// The system dictionary panel for `text`, beside `at` (macOS Look Up).
+/// The system dictionary panel for `text` (macOS Look Up). AppKit draws
+/// `text` again with its yellow highlight, its baseline origin at `at`, in
+/// `font` when given (Helvetica 12 otherwise).
 #[cfg(target_os = "macos")]
-fn look_up(text: &str, at: Point<Pixels>, window: &Window) {
-    use objc2_foundation::{NSAttributedString, NSPoint, NSString};
+fn look_up(text: &str, at: Point<Pixels>, font: Option<(gpui::Font, Pixels)>, window: &Window) {
     use objc2::AnyThread;
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::{NSFont, NSFontAttributeName};
+    use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSString};
     use raw_window_handle::HasWindowHandle;
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
@@ -5129,14 +5155,36 @@ fn look_up(text: &str, at: Point<Pixels>, window: &Window) {
         return;
     };
     let view: &objc2_app_kit::NSView = unsafe { handle.ns_view.cast().as_ref() };
-    let string = NSAttributedString::initWithString(NSAttributedString::alloc(), &NSString::from_str(text));
+    let text = NSString::from_str(text);
+    let ns_font = font.map(|(font, size)| {
+        let size = f64::from(f32::from(size));
+        // gpui's ".SystemUIFont" alias has no NSFont name; it is the system font.
+        NSFont::fontWithName_size(&NSString::from_str(&font.family), size)
+            .unwrap_or_else(|| NSFont::systemFontOfSize(size))
+    });
+    let string = match &ns_font {
+        Some(ns_font) => {
+            let attributes = NSDictionary::<NSString, AnyObject>::from_slices(
+                &[unsafe { NSFontAttributeName }],
+                &[ns_font.as_ref()],
+            );
+            unsafe {
+                NSAttributedString::initWithString_attributes(
+                    NSAttributedString::alloc(),
+                    &text,
+                    Some(&attributes),
+                )
+            }
+        }
+        None => NSAttributedString::initWithString(NSAttributedString::alloc(), &text),
+    };
     // AppKit's view counts up from the bottom; gpui's points down from the top.
     let point = NSPoint::new(f64::from(at.x), view.frame().size.height - f64::from(at.y));
     let _: () = unsafe { objc2::msg_send![view, showDefinitionForAttributedString: &*string, atPoint: point] };
 }
 
 #[cfg(not(target_os = "macos"))]
-fn look_up(_: &str, _: Point<Pixels>, _: &Window) {}
+fn look_up(_: &str, _: Point<Pixels>, _: Option<(gpui::Font, Pixels)>, _: &Window) {}
 
 impl Render for ComposerInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
