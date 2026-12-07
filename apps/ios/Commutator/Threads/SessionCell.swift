@@ -135,7 +135,7 @@ final class SessionCell: UICollectionViewListCell {
     override func updateConfiguration(using state: UICellConfigurationState) {
         var bg = UIBackgroundConfiguration.listCell().updated(for: state)
         bg.backgroundColor = state.isHighlighted || state.isSelected ? Palette.controlFill : isCurrent ? Palette.rowActive : .clear
-        bg.cornerRadius = 16
+        bg.cornerRadius = 12
         bg.backgroundInsets = NSDirectionalEdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8)
         backgroundConfiguration = bg
     }
@@ -263,8 +263,9 @@ final class SessionCell: UICollectionViewListCell {
     /// title, then branch / PR (+ the harness mark). Lines 1 and 3 drop out
     /// when empty, so the height follows them.
     private enum Line {
-        static let pad: CGFloat = 12
-        static let gap: CGFloat = 3
+        // Nearer the desktop row's (6 / 2): 10 / 2.
+        static let pad: CGFloat = 10
+        static let gap: CGFloat = 2
         static let place: CGFloat = 20
         static let title: CGFloat = 22
         static let meta: CGFloat = 18
@@ -282,8 +283,9 @@ final class SessionCell: UICollectionViewListCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         let b = contentView.bounds
-        let left: CGFloat = 20
-        let right: CGFloat = 20
+        // 10 inside the 8 pt background inset (desktop 8).
+        let left: CGFloat = 18
+        let right: CGFloat = 18
         let k = TypeScale.factor
         let titleH = (Line.title * k).rounded()
         let placeH = (Line.place * k).rounded()
@@ -330,7 +332,7 @@ final class SessionCell: UICollectionViewListCell {
         let tileSide = Self.tileSide
         let placeBaseline = placeY + (placeH - Self.placeFont.lineHeight) / 2 + Self.placeFont.ascender
         placeTile.frame = CGRect(x: textX, y: (placeBaseline - Self.placeFont.xHeight / 2 - tileSide / 2).rounded(), width: tileSide, height: tileSide)
-        let placeX = textX + tileSide + 7
+        let placeX = textX + tileSide + 8
         place.frame = CGRect(x: placeX, y: placeY, width: max(0, cornerLeft - placeX), height: placeH)
         title.frame = CGRect(x: textX, y: titleY, width: max(0, titleRight - textX), height: titleH)
         if !prBadge.isHidden {
