@@ -386,9 +386,12 @@ fun SessionScreen(
                     CompanionStrip(companions, onTap = { section -> onShowCompanions?.invoke(section) ?: run { companionsSheet = section; showCompanions = true } }, modifier = if (companions.isEmpty) Modifier else Modifier.padding(vertical = 6.dp))
                 }
                 val input = composer.openInput
+                val secret = composer.openSecret
                 // The panel replaces the composer while the agent asks.
                 if (input != null) {
                     QuestionPanel(input) { answers -> runCatching { handle.respondInput(input.requestId, answers) } }
+                } else if (secret != null) {
+                    SecretPanel(secret) { values -> runCatching { handle.answerSecret(secret.requestId, values) }.isSuccess }
                 } else {
                     Composer(model, core, handle, composer, row, transcript, draft, openModelPicker = openPicker)
                 }
