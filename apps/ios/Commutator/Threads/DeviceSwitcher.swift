@@ -69,12 +69,18 @@ final class DeviceSwitcher: UIView {
             p.projectIds[p.main.id].flatMap { ProjectArt.tile(spaceId: $0, side: side) }
                 ?? ProjectTile.image(name: p.name, colorIndex: p.colorIndex, side: side)
         }
-        var c = Self.pill(current?.name ?? "All projects", image: image?.withRenderingMode(.alwaysOriginal) ?? UIImage(systemName: "square.stack"), active: current != nil)
+        let none = app.activityProject == AppModel.noProjectFilter
+        let name = current?.name ?? (none ? "No project" : "All projects")
+        var c = Self.pill(name, image: image?.withRenderingMode(.alwaysOriginal) ?? UIImage(systemName: none ? "tray" : "square.stack"), active: current != nil || none)
         c.imageColorTransformer = nil
         project.configuration = c
         let picks: [UIMenuElement] = [
-            UIAction(title: "All Projects", image: UIImage(systemName: "square.stack"), state: current == nil ? .on : .off) { [weak self] _ in
+            UIAction(title: "All Projects", image: UIImage(systemName: "square.stack"), state: current == nil && !none ? .on : .off) { [weak self] _ in
                 self?.app.activityProject = nil
+            },
+            // As New chat's picker: chats outside any project.
+            UIAction(title: "No Project", image: UIImage(systemName: "tray"), state: none ? .on : .off) { [weak self] _ in
+                self?.app.activityProject = AppModel.noProjectFilter
             },
         ] + projects.map { p in
             let art = p.projectIds[p.main.id].flatMap { ProjectArt.tile(spaceId: $0, side: 20) }
@@ -89,7 +95,7 @@ final class DeviceSwitcher: UIView {
             },
         ])
         project.menu = UIMenu(title: "Project", children: picks + [create])
-        project.accessibilityLabel = "Project: \(current?.name ?? "All projects")"
+        project.accessibilityLabel = "Project: \(name)"
         return true
     }
 

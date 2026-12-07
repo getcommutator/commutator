@@ -684,12 +684,14 @@ class SessionsViewController: SessionListController {
         let owner = app.projectByChat()
         // A filter on a project that's gone shows everything.
         let filter = app.activityProject.flatMap { id in app.frontPage.projects.first { $0.id == id } }
+        let noProject = app.activityProject == AppModel.noProjectFilter
         // The device switcher keeps the chats of the devices that are on;
         // the list keeps its shape (Pinned, Activity, the shelves).
         let on = Set(app.shownDevices.map(\.id))
         let switching = app.switcherHosts.count >= 2
         func keep(_ vm: SessionRowVM) -> Bool {
             if switching, !on.contains(vm.deviceId) { return false }
+            if noProject { return !vm.hasProject }
             guard let filter else { return true }
             if let tree = owner[vm.id] { return tree.id == filter.id }
             // Archived chats sit in no checkout's list: by their project's name.

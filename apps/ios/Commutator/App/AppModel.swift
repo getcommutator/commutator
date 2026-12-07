@@ -103,7 +103,10 @@ final class AppModel {
         return Self.projectTree(rawProjects.filter { $0.deviceId == deviceId }, worktrees: gitWorktrees, names: worktreeNames, sectionSessions: &sections)
     }
 
-    /// Activity's project filter (a `ProjectTreeVM.id`, t3code's): nil, every project.
+    /// The project filter's No Project: chats outside any project.
+    static let noProjectFilter = "-none"
+
+    /// Activity's project filter (a `ProjectTreeVM.id`, t3code's, or `noProjectFilter`): nil, every project.
     var activityProject: String? {
         get { UserDefaults.standard.string(forKey: "activity.project") }
         set {

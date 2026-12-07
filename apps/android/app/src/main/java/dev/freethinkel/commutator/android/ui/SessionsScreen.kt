@@ -267,6 +267,8 @@ fun SessionsScreen(
     val owner = remember(trees) { projectByChat(trees) }
     // A filter on a project that's gone shows everything.
     val filterTree = trees.firstOrNull { it.id == activityProject }
+    // The filter's No project (iOS's sentinel): chats outside any project.
+    val noProject = activityProject == NO_PROJECT_FILTER
     // The device switcher over the list: one device on filters to it, more
     // group the list by device.
     val hidden by model.hiddenDevices.collectAsState()
@@ -277,7 +279,7 @@ fun SessionsScreen(
     // Projects gives each device on its own card when several are.
     val byDevice = switcher && shown.size >= 2
     val keep: (SessionRow) -> Boolean = { row ->
-        (filterTree == null || owner[row.id]?.id == filterTree.id) && (!switcher || row.deviceId in shown)
+        (if (noProject) row.project == null else filterTree == null || owner[row.id]?.id == filterTree.id) && (!switcher || row.deviceId in shown)
     }
     val connectivity by model.connectivity.collectAsState()
     val groupByProject by model.groupByProject.collectAsState()
@@ -424,14 +426,15 @@ fun SessionsScreen(
                                 var open by remember { mutableStateOf(false) }
                                 // Filled while it filters; the project's artwork.
                                 Box {
-                                    FilterPill(filterTree?.name ?: "All projects", filterTree != null, onClick = { open = true }) {
+                                    FilterPill(filterTree?.name ?: if (noProject) "No project" else "All projects", filterTree != null || noProject, onClick = { open = true }) {
                                         if (filterTree != null) ProjectIcon(filterTree, 20.dp)
-                                        else ZIcon(ZIcons.Companions, null, Modifier.size(18.dp))
+                                        else ZIcon(if (noProject) ZIcons.Home else ZIcons.Companions, null, Modifier.size(18.dp))
                                     }
                                     ChoiceMenu(
                                         open, { open = false },
                                         listOf(MenuSection("Project", listOf(
-                                            MenuChoice("All Projects", filterTree == null, leading = { ZIcon(ZIcons.Companions, null, Modifier.size(20.dp)) }) { model.setActivityProject(null) },
+                                            MenuChoice("All Projects", filterTree == null && !noProject, leading = { ZIcon(ZIcons.Companions, null, Modifier.size(20.dp)) }) { model.setActivityProject(null) },
+                                            MenuChoice("No project", noProject, leading = { ZIcon(ZIcons.Home, null, Modifier.size(20.dp)) }) { model.setActivityProject(NO_PROJECT_FILTER) },
                                         ) + trees.map { t ->
                                             MenuChoice(t.name, filterTree?.id == t.id, leading = { ProjectIcon(t, 20.dp) }) { model.setActivityProject(t.id) }
                                         }),
@@ -952,3 +955,6 @@ private fun EmptyState(filter: Filter) {
         )
     }
 }
+
+/** The Chats project filter's No project: chats outside any project. */
+const val NO_PROJECT_FILTER = "-none"
