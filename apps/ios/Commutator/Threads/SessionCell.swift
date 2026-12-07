@@ -116,6 +116,7 @@ final class SessionCell: UICollectionViewListCell {
         title.textColor = Palette.text
         time.textAlignment = .right
         harness.contentMode = .scaleAspectFit
+        placeTile.contentMode = .scaleAspectFit
         harness.tintColor = Palette.text
         for v in [harness, placeTile, place, title, meta, time, status, prBadge] as [UIView] { contentView.addSubview(v) }
         var bg = UIBackgroundConfiguration.listCell()
@@ -193,7 +194,10 @@ final class SessionCell: UICollectionViewListCell {
         let metaFont = Self.placeFont
         let tileSide = Self.tileSide
         let art = vm.projectId.flatMap { ProjectArt.tile(spaceId: $0, side: tileSide) }
-        placeTile.image = art ?? ProjectTile.image(name: vm.hasProject ? vm.projectName : "Home", colorIndex: vm.colorIndex, side: tileSide)
+        // No project: the picker's tray, not a monogram.
+        placeTile.image = vm.hasProject
+            ? art ?? ProjectTile.image(name: vm.projectName, colorIndex: vm.colorIndex, side: tileSide)
+            : UIImage(systemName: "tray", withConfiguration: UIImage.SymbolConfiguration(pointSize: tileSide * 0.8))?.withTintColor(Palette.secondary, renderingMode: .alwaysOriginal)
         // Desktop line 1: the project tile + "project · device".
         let placeText = NSMutableAttributedString()
         if !hidesProject {

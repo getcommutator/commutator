@@ -825,8 +825,11 @@ private fun PlaceLine(row: SessionRow, drivenHost: String?) {
         val project = row.project
         if (project != null) {
             ChatProjectTile(project, 18.dp)
-            Spacer(Modifier.width(6.dp))
+        } else {
+            // The picker's No project icon.
+            ZIcon(ZIcons.Home, null, Modifier.size(18.dp), tint = muted)
         }
+        Spacer(Modifier.width(6.dp))
         Text(
             project?.name ?: row.deviceName ?: "No project",
             style = MaterialTheme.typography.bodyMedium,
