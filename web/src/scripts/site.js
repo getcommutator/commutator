@@ -131,18 +131,15 @@ document.fonts ? document.fonts.ready.then(draw) : draw()
 addEventListener('resize', draw)
 matchMedia('(prefers-color-scheme: light)').addEventListener('change', draw)
 
-// The hero film (playground/film), drawn through a shader as if filmed off a monitor: the lens's colour fringe widening
-// to the edges, the screen's RGB stripes and every other row a shade darker (each averaging out, so the picture keeps
-// its brightness), a soft dark band rolling down, and a fresh grain each frame. Without WebGL2 the plain video shows;
-// under reduced motion it holds its first frame.
-const film = document.querySelector('.film')
-if (film) filmShader(film)
-// The cards' films hold their poster under reduced motion too.
-if (matchMedia('(prefers-reduced-motion: reduce)').matches)
-  document.querySelectorAll('.reel video').forEach(video => { video.removeAttribute('autoplay'); video.pause() })
+// The films and stills (playground/film), drawn through a shader as if filmed off a monitor: the lens's colour fringe
+// widening to the edges, the screen's RGB stripes and every other row a shade darker (each averaging out, so the picture
+// keeps its brightness), a soft dark band rolling down, and a fresh grain each frame. Without WebGL2 the plain video or
+// image shows; under reduced motion a film holds its first frame and a still stays plain.
+document.querySelectorAll('.film').forEach(filmShader)
 function filmShader(box) {
-  const video = box.querySelector('video'), canvas = box.querySelector('canvas')
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { video.removeAttribute('autoplay'); video.pause(); return }
+  const media = box.querySelector('video, img'), canvas = box.querySelector('canvas')
+  const video = media.tagName === 'VIDEO' ? media : null
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { video?.removeAttribute('autoplay'); video?.pause(); return }
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false })
   if (!gl) return
   const shader = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s }
@@ -192,23 +189,24 @@ function filmShader(box) {
   let visible = false, last = 0
   new IntersectionObserver(([e]) => {
     visible = e.isIntersecting
-    visible ? video.play().catch(() => {}) : video.pause()
+    if (video) visible ? video.play().catch(() => {}) : video.pause()
     if (visible) requestAnimationFrame(frame)
   }).observe(box)
   function frame(now) {
     if (!visible) return
     requestAnimationFrame(frame)
-    if (now - last < 33 || video.readyState < 2) return
+    if (now - last < 33 || (video ? video.readyState < 2 : !media.naturalWidth)) return
     last = now
     const dpr = Math.min(devicePixelRatio || 1, 2)
     const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr)
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w; canvas.height = h; gl.viewport(0, 0, w, h)
       // the part of the frame the box shows, as CSS's object-fit: cover crops it
-      const r = (w / h) / (video.videoWidth / video.videoHeight)
+      const r = (w / h) / (video ? video.videoWidth / video.videoHeight : media.naturalWidth / media.naturalHeight)
       r > 1 ? gl.uniform2f(cover, 1, 1 / r) : gl.uniform2f(cover, r, 1)
     }
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video)
+    // a still is uploaded once; only the grain and the band move over it
+    if (video || !box.classList.contains('live')) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, media)
     gl.uniform1f(time, now / 1000)
     gl.uniform1f(seed, Math.random() * 100)
     gl.uniform1f(rows, h)

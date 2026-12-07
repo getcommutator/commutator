@@ -205,7 +205,10 @@ pub fn run_app(config: UiConfig) {
         appshots::set_enabled(ui_settings.appshots_enabled);
         terminal::panel::init(cx);
         app_menus::init(cx);
-        app_update::AppUpdate::init(data_dir.clone(), cx);
+        // The site's shots and films would show "Update available" for the build they're made from.
+        if !cfg!(feature = "appshots-fixture") {
+            app_update::AppUpdate::init(data_dir.clone(), cx);
+        }
         cx.register_url_scheme("commutator").detach();
 
         let state = cx.new(|cx| {

@@ -157,8 +157,8 @@ nav .links { margin-left: auto; display: flex; align-items: center; gap: 16px; }
    shader (site.js). The tile is at least the film's own 8:5, and as tall as the words beside it when they need more. */
 .shot { position: relative; aspect-ratio: 8 / 5; width: 100%; height: 100%; background: #fdfdfd; }
 .film { position: absolute; inset: 0; }
-.film video, .film canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
-.film video { object-fit: cover; }
+.film video, .film img, .film canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.film video, .film img { object-fit: cover; }
 .film canvas { opacity: 0; }
 .film.live canvas { opacity: 1; }
 .frame { padding: clamp(16px, 4vw, 56px) clamp(12px, 4vw, 56px) 0; }
@@ -175,9 +175,8 @@ nav .links { margin-left: auto; display: flex; align-items: center; gap: 16px; }
   position: relative; height: 300px; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 24px; overflow: hidden;
   background: var(--card); border: 1px solid var(--line); border-radius: 16px;
 }
-/* a card that plays a film (playground/film) edge to edge */
+/* a card that shows a film or a still (playground/film) edge to edge */
 .vig.reel { padding: 0; }
-.reel video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 
 .mock {
   position: relative; width: min(100%, 420px); background: var(--sunk); border: 1px solid var(--line); border-radius: 12px;
@@ -379,21 +378,6 @@ footer { padding-top: 120px; }
 .feature code, .dl-lead code { font: 12.5px var(--mono); color: var(--ink); }
 .term s { text-decoration: none; color: var(--red); }
 .term .comment { display: inline-block; margin-top: 8px; padding: 4px 10px; border-radius: 8px; background: var(--raise); color: var(--ink); font-family: var(--sans); }
-.mock.browser { width: min(100%, 420px); overflow: hidden; }
-/* a cut of the real app (pull-request fixture, its default dark or light theme by the page's); a tall one is cut at the bottom */
-.app-cut {
-  position: relative; width: min(100%, 540px); max-height: 252px; overflow: hidden; border: 1px solid var(--line); border-radius: 12px;
-  background: var(--sunk); box-shadow: 0 24px 48px var(--shadow);
-}
-.app-cut img { width: 100%; }
-.b-bar { display: flex; align-items: center; gap: 6px; padding: 9px 12px; border-bottom: 1px solid var(--line-soft); }
-.b-bar i { width: 9px; height: 9px; border-radius: 50%; background: var(--line); }
-.b-bar span { margin-left: 8px; font: 11px var(--mono); color: var(--faint); }
-.b-page { position: relative; height: 150px; padding: 18px; display: grid; gap: 10px; align-content: start; }
-.b-block { height: 44px; border-radius: 8px; background: var(--raise); }
-.b-block.short { width: 60%; height: 26px; }
-.b-ring { position: absolute; left: 10px; top: 10px; width: 62%; height: 62px; border: 2px dashed var(--blocked); border-radius: 12px; }
-.b-note { position: absolute; right: 16px; bottom: 14px; padding: 4px 10px; border-radius: 8px; background: var(--ink); color: var(--on-ink); font-size: 12px; }
 @media (max-width: 980px) { .w6 { grid-column: span 12; } }
 
 /* ── after Paseo's landing: the agents under the hero's buttons, the facts under its capture, the agent grid,

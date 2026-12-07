@@ -9,44 +9,40 @@
     </div>
     <div class="bento">
       <div class="card feature w6">
-        <div class="vig reel">
+        <div class="vig reel"><div class="film">
           <video muted loop playsinline autoplay preload="metadata" poster="assets/film-diff-poster.webp" width="1600" height="832" aria-label="The Diffs pane opens beside a chat; a comment is left on a changed line and lands on the composer.">
             <source src="assets/film-diff.av1.mp4" type='video/mp4; codecs="av01.0.12M.10"'>
             <source src="assets/film-diff.h264.mp4" type="video/mp4">
           </video>
-        </div>
+          <canvas aria-hidden="true"></canvas>
+        </div></div>
         <h3>Diffs and review</h3>
         <p>See what each turn changed, split or unified. Leave a comment on a line and it goes to the agent with your next message: code review, for an agent.</p>
       </div>
       <div class="card feature w6">
-        <div class="vig" aria-hidden="true">
-          <canvas class="dither"></canvas>
-          <picture class="app-cut">
-            <source media="(prefers-color-scheme: light)" srcset="assets/pr-light.webp">
-            <img src="assets/pr-dark.webp" width="1278" height="525" alt="" loading="lazy">
-          </picture>
-        </div>
+        <div class="vig reel"><div class="film">
+          <img src="assets/pr.webp" width="1600" height="832" loading="lazy" alt="A pull request open beside the board: its title, branch, checks and description.">
+          <canvas aria-hidden="true"></canvas>
+        </div></div>
         <h3>Pull requests</h3>
         <p>Every pull request of the repos you work in, on one page, each with its description, checks and code. A chat’s branch shows its PR in the sidebar.</p>
       </div>
       <div class="card feature w6">
-        <div class="vig" aria-hidden="true">
-          <canvas class="dither"></canvas>
-          <div class="mock browser">
-            <div class="b-bar"><i></i><i></i><i></i><span>localhost:5173/dashboard</span></div>
-            <div class="b-page"><div class="b-block"></div><div class="b-block short"></div><div class="b-ring"></div><div class="b-note">Too much padding here</div></div>
-          </div>
-        </div>
+        <div class="vig reel"><div class="film">
+          <img src="assets/browser.webp" width="1600" height="832" loading="lazy" alt="A chat with the browser pane beside it, open on a dev server at localhost.">
+          <canvas aria-hidden="true"></canvas>
+        </div></div>
         <h3>A browser next to the chat <span class="soon">Annotations soon</span></h3>
         <p>The dev server the agent started opens beside it. Soon: circle a spot on the page, write what’s wrong and send it to the agent.</p>
       </div>
       <div class="card feature w6">
-        <div class="vig reel">
+        <div class="vig reel"><div class="film">
           <video muted loop playsinline autoplay preload="metadata" poster="assets/film-automations-poster.webp" width="1600" height="832" aria-label="Settings, Automations: a new automation gets its prompt, a daily time and an agent, and joins the list.">
             <source src="assets/film-automations.av1.mp4" type='video/mp4; codecs="av01.0.12M.10"'>
             <source src="assets/film-automations.h264.mp4" type="video/mp4">
           </video>
-        </div>
+          <canvas aria-hidden="true"></canvas>
+        </div></div>
         <h3>Automations</h3>
         <p>Prompts on a schedule, on the machine you pick. Each run becomes its own chat, so you read it like any other.</p>
       </div>
