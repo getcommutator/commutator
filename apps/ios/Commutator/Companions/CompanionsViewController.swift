@@ -453,6 +453,8 @@ final class CompanionCell: UICollectionViewListCell {
     private let title = FadingLabel()
     private let detail = FadingLabel()
     private let trailing = UILabel()
+    /// The review row's size, as Pull Requests' rows show it.
+    private let pill = SizePill()
     private let chevron = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
     private var accent = false
 
@@ -464,7 +466,7 @@ final class CompanionCell: UICollectionViewListCell {
         chevron.tintColor = Palette.tertiary
         chevron.contentMode = .center
         trailing.textAlignment = .right
-        for v in [tile, title, detail, trailing, chevron] as [UIView] { contentView.addSubview(v) }
+        for v in [tile, title, detail, trailing, pill, chevron] as [UIView] { contentView.addSubview(v) }
         tile.addSubview(icon)
         tile.addSubview(glyph)
         var bg = UIBackgroundConfiguration.listCell()
@@ -489,6 +491,7 @@ final class CompanionCell: UICollectionViewListCell {
 
     private func styleText(titleColor: UIColor = Palette.text) {
         contentView.alpha = 1
+        pill.isHidden = true
         title.font = Fonts.ui(.sansMedium, TypeScale.size(16))
         title.textColor = titleColor
         detail.font = Fonts.ui(.sans, TypeScale.size(13.5))
@@ -580,7 +583,7 @@ final class CompanionCell: UICollectionViewListCell {
         setNeedsLayout()
     }
 
-    /// The checkout's branch and its uncommitted size, `+868 −56 ~22`.
+    /// The checkout's branch and its uncommitted size, the `◔ +868 −56 ~22` pill.
     func configure(branch: String?, stats: (UInt64, UInt64, UInt64)?) {
         accent = false
         styleText()
@@ -593,11 +596,7 @@ final class CompanionCell: UICollectionViewListCell {
         trailing.text = nil
         if case let (add, del, files)? = stats, add + del > 0 {
             detail.text = "Uncommitted changes"
-            let text = NSMutableAttributedString(string: "+\(SizePill.short(add))", attributes: [.foregroundColor: Palette.success])
-            text.append(NSAttributedString(string: " −\(SizePill.short(del))", attributes: [.foregroundColor: Palette.danger]))
-            if files > 0 { text.append(NSAttributedString(string: " ~\(SizePill.short(files))", attributes: [.foregroundColor: Palette.warning])) }
-            text.addAttribute(.font, value: Fonts.ui(.mono, TypeScale.size(13)), range: NSRange(location: 0, length: text.length))
-            trailing.attributedText = text
+            pill.set(additions: add, deletions: del, files: files)
         } else {
             detail.text = stats == nil ? "Review changes" : "No uncommitted changes"
         }
@@ -641,9 +640,11 @@ final class CompanionCell: UICollectionViewListCell {
         glyph.frame = CGRect(x: (side - 12) / 2, y: (side - 12) / 2, width: 12, height: 12)
         let textX = left + side + 12
         let chevronW: CGFloat = chevron.isHidden ? 0 : 18
-        let trailingW = ceil(trailing.intrinsicContentSize.width)
+        let pillSize = pill.isHidden ? .zero : pill.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        let trailingW = pill.isHidden ? ceil(trailing.intrinsicContentSize.width) : ceil(pillSize.width)
         let right = b.width - 20 - chevronW - (trailingW > 0 ? trailingW + 10 : 0)
         chevron.frame = CGRect(x: b.width - 20 - 12, y: (b.height - 16) / 2, width: 12, height: 16)
+        pill.frame = CGRect(x: right + 10, y: (b.height - pillSize.height) / 2, width: pillSize.width, height: pillSize.height)
         trailing.frame = CGRect(x: right + 10, y: 0, width: trailingW, height: b.height)
         if detail.text?.isEmpty ?? true {
             title.frame = CGRect(x: textX, y: 0, width: max(0, right - textX), height: b.height)
