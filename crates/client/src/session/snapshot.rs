@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use commutator_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
-use commutator_proto::{ChatIndicator, ContextUsage, UserInputQuestion};
+use commutator_proto::{ChatIndicator, ContextUsage, SecretField, UserInputQuestion};
 
 use crate::connectivity::SendState;
 
@@ -230,6 +230,20 @@ pub struct InputRequest {
     pub questions: Vec<UserInputQuestion>,
 }
 
+/// The pending secret request the composer should answer: the agent asked
+/// for a credential, and the answer is sealed to `host_key` before it leaves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretRequest {
+    pub entry_id: String,
+    pub request_id: String,
+    pub label: String,
+    pub reason: String,
+    pub url: Option<String>,
+    pub fields: Vec<SecretField>,
+    /// The chat's host's public key (base64 X25519).
+    pub host_key: String,
+}
+
 /// Host-advertised features that gate composer affordances.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostCapabilities {
@@ -345,6 +359,9 @@ pub struct ComposerState {
     /// Attachment escort progress (0..1) while bytes are moving.
     pub transfer_progress: Option<f64>,
     pub open_input: Option<InputRequest>,
+    /// A pending secret request. Set alongside `open_input` when both are
+    /// open; the platform picks the panel.
+    pub open_secret: Option<SecretRequest>,
     /// Last queue action failure (cleared on the next action).
     pub queue_error: Option<String>,
     /// The last message this device submitted (scroll-to-own-send target).

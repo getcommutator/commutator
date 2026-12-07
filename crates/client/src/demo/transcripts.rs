@@ -5,7 +5,7 @@
 //! for benchmarks, and the scripted streaming reply.
 
 use commutator_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry, ToolDiffStat};
-use commutator_proto::{TodoItem, TodoStatus, ToolCall, UserInputQuestion};
+use commutator_proto::{SecretField, TodoItem, TodoStatus, ToolCall, UserInputQuestion};
 
 pub(crate) const PHONE: &str = "ios-demo";
 
@@ -1084,6 +1084,13 @@ pub(crate) enum Step {
         run_ms: u64,
     },
     Question(Vec<UserInputQuestion>),
+    /// A secret request the person answers from the composer.
+    Secret {
+        label: String,
+        reason: String,
+        url: Option<String>,
+        fields: Vec<SecretField>,
+    },
 }
 
 const REPLY: &str = r#"Here's how the streamed reply renders on this device:
@@ -1161,5 +1168,22 @@ pub(crate) fn asking() -> Vec<Step> {
             multiline: false,
             multi_select: false,
         }]),
+    ]
+}
+
+/// A reply that ends by asking for a credential (prompts containing "?secret").
+pub(crate) fn asking_secret() -> Vec<Step> {
+    vec![
+        Step::Text("To push the branch I need a token:".into()),
+        Step::Secret {
+            label: "GitHub token".into(),
+            reason: "To push the fix branch and open the pull request.".into(),
+            url: Some("https://github.com/settings/tokens".into()),
+            fields: vec![SecretField {
+                name: "value".into(),
+                label: "Token".into(),
+                secret: true,
+            }],
+        },
     ]
 }

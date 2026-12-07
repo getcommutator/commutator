@@ -402,6 +402,41 @@ fn question_chip_reads_what_was_answered() {
     assert!(two_lines > one_line, "{two_lines} vs {one_line}");
 }
 
+/// A secret request's chip names what was asked for and where it stands,
+/// never a value.
+#[test]
+fn secret_chip_reads_its_status() {
+    let chip = |status: commutator_proto::SecretStatus| {
+        let mut w = worker(390.0);
+        w.input = TranscriptInput {
+            entries: vec![Arc::new(SessionMessageEntry {
+                id: "a".into(),
+                role: MessageRole::Assistant,
+                parts: vec![MessagePart::Secret {
+                    id: "sec-r1".into(),
+                    request_id: "r1".into(),
+                    label: "GitHub token".into(),
+                    reason: "To push the branch".into(),
+                    url: None,
+                    fields: vec![commutator_proto::SecretField { name: "value".into(), label: "Token".into(), secret: true }],
+                    host_key: "key".into(),
+                    status,
+                }],
+                created_at: 0,
+                device_id: String::new(),
+                status: Some(MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+            })],
+            ..Default::default()
+        };
+        let frame = w.pass();
+        frame.display(0).unwrap().copy_text
+    };
+    assert_eq!(chip(commutator_proto::SecretStatus::Saved), "Asked for GitHub token: saved");
+    assert_eq!(chip(commutator_proto::SecretStatus::Pending), "Asked for GitHub token: waiting");
+}
+
 #[test]
 fn stable_prefix_rows_are_reused_while_streaming() {
     let mut w = worker(390.0);

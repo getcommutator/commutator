@@ -2,6 +2,7 @@
 //! Transcript rows never cross here — the layout engine reads
 //! [`commutator_client::SessionSnapshot`] in Rust.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use commutator_client as zc;
@@ -214,6 +215,54 @@ pub struct InputRequest {
     pub questions: Vec<UserInputQuestion>,
 }
 
+/// One value a secret request asks for.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SecretField {
+    /// The key the value is sealed under.
+    pub name: String,
+    pub label: String,
+    /// Mask it while typed.
+    pub secret: bool,
+}
+
+/// A pending secret request: the agent asked for a credential. The answer is
+/// sealed to the chat's host on this device, so only the host can read it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SecretRequest {
+    pub entry_id: String,
+    pub request_id: String,
+    /// What is asked for ("GitHub token").
+    pub label: String,
+    /// Why the agent needs it.
+    pub reason: String,
+    /// Where to get it, if the agent said.
+    pub url: Option<String>,
+    pub fields: Vec<SecretField>,
+    pub host_key: String,
+}
+
+impl From<&zc::SecretRequest> for SecretRequest {
+    fn from(s: &zc::SecretRequest) -> Self {
+        Self {
+            entry_id: s.entry_id.clone(),
+            request_id: s.request_id.clone(),
+            label: s.label.clone(),
+            reason: s.reason.clone(),
+            url: s.url.clone(),
+            fields: s
+                .fields
+                .iter()
+                .map(|f| SecretField {
+                    name: f.name.clone(),
+                    label: f.label.clone(),
+                    secret: f.secret,
+                })
+                .collect(),
+            host_key: s.host_key.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RoomState {
     pub connected: bool,
@@ -278,6 +327,9 @@ pub struct ComposerState {
     pub transfer_progress: Option<f64>,
     /// Answer this instead of typing.
     pub open_input: Option<InputRequest>,
+    /// A pending secret request to answer (set alongside `open_input` when
+    /// both are open; the platform picks the panel).
+    pub open_secret: Option<SecretRequest>,
     /// Last queue action failure.
     pub queue_error: Option<String>,
     /// Scroll-to-own-send target.
@@ -377,6 +429,7 @@ impl From<&zc::ComposerState> for ComposerState {
                     })
                     .collect(),
             }),
+            open_secret: c.open_secret.as_ref().map(Into::into),
             queue_error: c.queue_error.clone(),
             last_submitted_message_id: c.last_submitted_message_id.clone(),
             context_usage: c.context_usage.map(|u| ContextUsage {
@@ -610,6 +663,18 @@ impl SessionHandle {
             })
             .collect();
         Ok(self.inner.respond_input(&request_id, answers)?)
+    }
+
+    /// Answer the open secret request: values by field name, sealed to the
+    /// chat's host before they leave; `None` declines. Errors when
+    /// `request_id` isn't the open request.
+    pub fn answer_secret(
+        &self,
+        request_id: String,
+        values: Option<HashMap<String, String>>,
+    ) -> CoreResult<()> {
+        let values = values.map(|v| v.into_iter().collect());
+        Ok(self.inner.answer_secret(&request_id, values)?)
     }
 
     /// Park a message on the shared queue directly. Returns the row id.

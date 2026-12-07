@@ -3546,6 +3546,13 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     func subagents()  -> [SubagentRow]
     
     /**
+     * Answer the open secret request: values by field name, sealed to the
+     * chat's host before they leave; `None` declines. Errors when
+     * `request_id` isn't the open request.
+     */
+    func answerSecret(requestId: String, values: [String: String]?) throws 
+    
+    /**
      * The tail of one background process's output; `None` once it isn't
      * listed.
      */
@@ -3700,6 +3707,21 @@ open func subagents() -> [SubagentRow]  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Answer the open secret request: values by field name, sealed to the
+     * chat's host before they leave; `None` declines. Errors when
+     * `request_id` isn't the open request.
+     */
+open func answerSecret(requestId: String, values: [String: String]?)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_commutator_mobile_fn_method_sessionhandle_answer_secret(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(requestId),
+        FfiConverterOptionDictionaryStringString.lower(values),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -6617,6 +6639,11 @@ public struct ComposerState: Equatable, Hashable {
      */
     public var openInput: InputRequest?
     /**
+     * A pending secret request to answer (set alongside `open_input` when
+     * both are open; the platform picks the panel).
+     */
+    public var openSecret: SecretRequest?
+    /**
      * Last queue action failure.
      */
     public var queueError: String?
@@ -6657,6 +6684,10 @@ public struct ComposerState: Equatable, Hashable {
          * Answer this instead of typing.
          */openInput: InputRequest?, 
         /**
+         * A pending secret request to answer (set alongside `open_input` when
+         * both are open; the platform picks the panel).
+         */openSecret: SecretRequest?, 
+        /**
          * Last queue action failure.
          */queueError: String?, 
         /**
@@ -6681,6 +6712,7 @@ public struct ComposerState: Equatable, Hashable {
         self.room = room
         self.transferProgress = transferProgress
         self.openInput = openInput
+        self.openSecret = openSecret
         self.queueError = queueError
         self.lastSubmittedMessageId = lastSubmittedMessageId
         self.contextUsage = contextUsage
@@ -6716,6 +6748,7 @@ public struct FfiConverterTypeComposerState: FfiConverterRustBuffer {
                 room: FfiConverterTypeRoomState.read(from: &buf), 
                 transferProgress: FfiConverterOptionDouble.read(from: &buf), 
                 openInput: FfiConverterOptionTypeInputRequest.read(from: &buf), 
+                openSecret: FfiConverterOptionTypeSecretRequest.read(from: &buf), 
                 queueError: FfiConverterOptionString.read(from: &buf), 
                 lastSubmittedMessageId: FfiConverterOptionString.read(from: &buf), 
                 contextUsage: FfiConverterOptionTypeContextUsage.read(from: &buf), 
@@ -6737,6 +6770,7 @@ public struct FfiConverterTypeComposerState: FfiConverterRustBuffer {
         FfiConverterTypeRoomState.write(value.room, into: &buf)
         FfiConverterOptionDouble.write(value.transferProgress, into: &buf)
         FfiConverterOptionTypeInputRequest.write(value.openInput, into: &buf)
+        FfiConverterOptionTypeSecretRequest.write(value.openSecret, into: &buf)
         FfiConverterOptionString.write(value.queueError, into: &buf)
         FfiConverterOptionString.write(value.lastSubmittedMessageId, into: &buf)
         FfiConverterOptionTypeContextUsage.write(value.contextUsage, into: &buf)
@@ -12106,6 +12140,175 @@ public func FfiConverterTypeSearchHit_lift(_ buf: RustBuffer) throws -> SearchHi
 #endif
 public func FfiConverterTypeSearchHit_lower(_ value: SearchHit) -> RustBuffer {
     return FfiConverterTypeSearchHit.lower(value)
+}
+
+
+/**
+ * One value a secret request asks for.
+ */
+public struct SecretField: Equatable, Hashable {
+    /**
+     * The key the value is sealed under.
+     */
+    public var name: String
+    public var label: String
+    /**
+     * Mask it while typed.
+     */
+    public var secret: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The key the value is sealed under.
+         */name: String, label: String, 
+        /**
+         * Mask it while typed.
+         */secret: Bool) {
+        self.name = name
+        self.label = label
+        self.secret = secret
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SecretField: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSecretField: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SecretField {
+        return
+            try SecretField(
+                name: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                secret: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SecretField, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.secret, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSecretField_lift(_ buf: RustBuffer) throws -> SecretField {
+    return try FfiConverterTypeSecretField.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSecretField_lower(_ value: SecretField) -> RustBuffer {
+    return FfiConverterTypeSecretField.lower(value)
+}
+
+
+/**
+ * A pending secret request: the agent asked for a credential. The answer is
+ * sealed to the chat's host on this device, so only the host can read it.
+ */
+public struct SecretRequest: Equatable, Hashable {
+    public var entryId: String
+    public var requestId: String
+    /**
+     * What is asked for ("GitHub token").
+     */
+    public var label: String
+    /**
+     * Why the agent needs it.
+     */
+    public var reason: String
+    /**
+     * Where to get it, if the agent said.
+     */
+    public var url: String?
+    public var fields: [SecretField]
+    public var hostKey: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(entryId: String, requestId: String, 
+        /**
+         * What is asked for ("GitHub token").
+         */label: String, 
+        /**
+         * Why the agent needs it.
+         */reason: String, 
+        /**
+         * Where to get it, if the agent said.
+         */url: String?, fields: [SecretField], hostKey: String) {
+        self.entryId = entryId
+        self.requestId = requestId
+        self.label = label
+        self.reason = reason
+        self.url = url
+        self.fields = fields
+        self.hostKey = hostKey
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SecretRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSecretRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SecretRequest {
+        return
+            try SecretRequest(
+                entryId: FfiConverterString.read(from: &buf), 
+                requestId: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                reason: FfiConverterString.read(from: &buf), 
+                url: FfiConverterOptionString.read(from: &buf), 
+                fields: FfiConverterSequenceTypeSecretField.read(from: &buf), 
+                hostKey: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SecretRequest, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.entryId, into: &buf)
+        FfiConverterString.write(value.requestId, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterString.write(value.reason, into: &buf)
+        FfiConverterOptionString.write(value.url, into: &buf)
+        FfiConverterSequenceTypeSecretField.write(value.fields, into: &buf)
+        FfiConverterString.write(value.hostKey, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSecretRequest_lift(_ buf: RustBuffer) throws -> SecretRequest {
+    return try FfiConverterTypeSecretRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSecretRequest_lower(_ value: SecretRequest) -> RustBuffer {
+    return FfiConverterTypeSecretRequest.lower(value)
 }
 
 
@@ -21130,6 +21333,30 @@ fileprivate struct FfiConverterOptionTypeRowPlacement: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeSecretRequest: FfiConverterRustBuffer {
+    typealias SwiftType = SecretRequest?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSecretRequest.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSecretRequest.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeSessionRow: FfiConverterRustBuffer {
     typealias SwiftType = SessionRow?
 
@@ -21338,6 +21565,30 @@ fileprivate struct FfiConverterOptionTypeSendState: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeSendState.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionDictionaryStringString: FfiConverterRustBuffer {
+    typealias SwiftType = [String: String]?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterDictionaryStringString.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterDictionaryStringString.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -22363,6 +22614,31 @@ fileprivate struct FfiConverterSequenceTypeSearchHit: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeSearchHit.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSecretField: FfiConverterRustBuffer {
+    typealias SwiftType = [SecretField]
+
+    public static func write(_ value: [SecretField], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSecretField.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SecretField] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SecretField]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSecretField.read(from: &buf))
         }
         return seq
     }
@@ -23839,6 +24115,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_sessionhandle_subagents() != 26004) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_sessionhandle_answer_secret() != 10138) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_sessionhandle_background_task_output() != 55873) {

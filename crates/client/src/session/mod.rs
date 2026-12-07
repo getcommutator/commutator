@@ -12,7 +12,7 @@
 mod snapshot;
 pub(crate) mod transcript;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
@@ -23,13 +23,14 @@ use commutator_doc::{
     SessionMessageEntry,
 };
 use commutator_proto::{
-    ChatIndicator, ContextUsage, RunRequest, SandboxLevel, UserInputAnswer, WorktreeSpec,
+    ChatIndicator, ContextUsage, RunRequest, SandboxLevel, SecretStatus, UserInputAnswer,
+    WorktreeSpec,
 };
 
 pub use snapshot::{
     AppendHint, ComposerState, Entry, HostCapabilities, HostInfo, InputRequest, LiveStatus,
-    LocalEcho, PendingKind, PendingSend, QueueGate, QueueItem, RoomState, SessionSnapshot,
-    SnapshotDelta, TranscriptLoad,
+    LocalEcho, PendingKind, PendingSend, QueueGate, QueueItem, RoomState, SecretRequest,
+    SessionSnapshot, SnapshotDelta, TranscriptLoad,
 };
 use transcript::{Dirty, Tracker};
 
@@ -458,6 +459,7 @@ impl SessionCore {
             room,
             transfer_progress: st.transfer_progress,
             open_input: open_input(st.tracker.entries()),
+            open_secret: open_secret(st.tracker.entries()),
             queue_error: st.queue_error.clone(),
             last_submitted_message_id: st.last_submitted.clone(),
             context_usage: st.context_usage,
@@ -650,6 +652,7 @@ fn empty_composer(chat_id: &str) -> ComposerState {
         room: RoomState::default(),
         transfer_progress: None,
         open_input: None,
+        open_secret: None,
         queue_error: None,
         last_submitted_message_id: None,
         context_usage: None,
@@ -720,6 +723,35 @@ fn open_input(entries: &[Arc<Entry>]) -> Option<InputRequest> {
         }
     }
     None
+}
+
+/// The newest pending secret request on the last assistant entry.
+fn open_secret(entries: &[Arc<Entry>]) -> Option<SecretRequest> {
+    let entry = entries
+        .iter()
+        .rev()
+        .find(|e| e.message.role == MessageRole::Assistant)?;
+    entry.message.parts.iter().rev().find_map(|part| match part {
+        MessagePart::Secret {
+            request_id,
+            label,
+            reason,
+            url,
+            fields,
+            host_key,
+            status: SecretStatus::Pending,
+            ..
+        } => Some(SecretRequest {
+            entry_id: entry.id.clone(),
+            request_id: request_id.clone(),
+            label: label.clone(),
+            reason: reason.clone(),
+            url: url.clone(),
+            fields: fields.clone(),
+            host_key: host_key.clone(),
+        }),
+        _ => None,
+    })
 }
 
 /// Own run/steer commands whose message hasn't landed = pending echoes.
@@ -1144,6 +1176,52 @@ impl SessionHandle {
         )?;
         client.after_command(&self.core);
         Ok(())
+    }
+
+    /// Answer the open secret request: `Some` seals the values to the chat's
+    /// host (only it can open them), `None` declines. Fails, sending nothing,
+    /// when `request_id` isn't the open request.
+    pub fn answer_secret(
+        &self,
+        request_id: &str,
+        values: Option<BTreeMap<String, String>>,
+    ) -> Result<()> {
+        let open = self
+            .core
+            .composer()
+            .open_secret
+            .clone()
+            .filter(|s| s.request_id == request_id)
+            .ok_or_else(|| ClientError::NotFound(format!("secret request {request_id}")))?;
+        let sealed = match values {
+            Some(values) => Some(
+                commutator_rpc::secret_box::seal(
+                    &open.host_key,
+                    &self.core.chat_id,
+                    &open.request_id,
+                    &values,
+                )
+                .map_err(|err| ClientError::Internal(err.to_string()))?,
+            ),
+            None => None,
+        };
+        let client = self.core.client()?;
+        self.core.queue_command(
+            &client.config.device_id,
+            SessionCommandPayload::AnswerSecret {
+                request_id: open.request_id,
+                sealed,
+            },
+        )?;
+        client.after_command(&self.core);
+        Ok(())
+    }
+
+    /// The command ledger as JSON, for tests that check what left the device.
+    #[doc(hidden)]
+    pub fn command_ledger_json(&self) -> String {
+        let commands = self.core.doc().read_commands().unwrap_or_default();
+        serde_json::to_string(&commands).unwrap_or_default()
     }
 
     fn enqueue_inner(

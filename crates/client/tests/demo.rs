@@ -264,6 +264,64 @@ fn questions_answer_through_respond_input() {
     assert!(format!("{:?}", last.message.parts).contains("iOS only"));
 }
 
+#[test]
+fn a_secret_request_answers_through_answer_secret() {
+    let (client, _dir) = demo(fast());
+    let session = client.open_session("chat-deploy").unwrap();
+    session
+        .send(SendRequest::text("please ?secret first"))
+        .unwrap();
+    wait_for("secret request", Duration::from_secs(10), || {
+        session.composer().open_secret.is_some()
+    });
+    wait_for("awaiting input", Duration::from_secs(5), || {
+        client.workspace().session("chat-deploy").unwrap().indicator == ChatIndicator::AwaitingInput
+    });
+    let secret = session.composer().open_secret.clone().unwrap();
+    assert_eq!(secret.label, "GitHub token");
+    assert_eq!(secret.fields[0].name, "value");
+    assert!(!secret.host_key.is_empty());
+    // Only the open request can be answered.
+    assert!(session.answer_secret("not-the-request", None).is_err());
+
+    let values = std::collections::BTreeMap::from([("value".to_owned(), "x".to_owned())]);
+    session
+        .answer_secret(&secret.request_id, Some(values))
+        .unwrap();
+    wait_for("answered", Duration::from_secs(10), || {
+        session.composer().open_secret.is_none() && !session.snapshot().working
+    });
+    let parts = format!("{:?}", session.snapshot().transcript().last().unwrap().message.parts);
+    assert!(parts.contains("Saved"), "{parts}");
+    // The ledger carries the sealed answer, never the value.
+    let ledger = session.command_ledger_json();
+    assert!(ledger.contains("answerSecret"), "{ledger}");
+    assert!(ledger.contains("ciphertext"), "{ledger}");
+    assert!(!ledger.contains("\"x\""), "{ledger}");
+}
+
+#[test]
+fn declining_a_secret_request_settles_it_declined() {
+    let (client, _dir) = demo(fast());
+    let session = client.open_session("chat-deploy").unwrap();
+    session
+        .send(SendRequest::text("please ?secret first"))
+        .unwrap();
+    wait_for("secret request", Duration::from_secs(10), || {
+        session.composer().open_secret.is_some()
+    });
+    wait_for("awaiting input", Duration::from_secs(5), || {
+        client.workspace().session("chat-deploy").unwrap().indicator == ChatIndicator::AwaitingInput
+    });
+    let secret = session.composer().open_secret.clone().unwrap();
+    session.answer_secret(&secret.request_id, None).unwrap();
+    wait_for("declined", Duration::from_secs(10), || {
+        session.composer().open_secret.is_none() && !session.snapshot().working
+    });
+    let parts = format!("{:?}", session.snapshot().transcript().last().unwrap().message.parts);
+    assert!(parts.contains("Declined"), "{parts}");
+}
+
 fn commutator_proto_answer(question_id: &str, label: &str) -> commutator_client::UserInputAnswer {
     commutator_client::UserInputAnswer {
         question_id: question_id.into(),

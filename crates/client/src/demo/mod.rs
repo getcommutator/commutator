@@ -27,7 +27,9 @@ use commutator_doc::{
     MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, SegmentWriter,
     SessionCommandPayload, SessionCommandStatus, SessionDoc,
 };
-use commutator_proto::{FolderEntry, FolderListing, RepoRef, Session, SessionStatus};
+use commutator_proto::{
+    FolderEntry, FolderListing, RepoRef, SecretStatus, Session, SessionStatus,
+};
 
 use crate::catalog::{self, HarnessInfo, ModelInfo};
 use crate::client::ClientInner;
@@ -373,8 +375,16 @@ impl DemoHost {
                         self.set_status(&client, chat_id, SessionStatus::Idle, None);
                     }
                 }
-                // The demo has no secret requests.
-                SessionCommandPayload::AnswerSecret { .. } => {}
+                // The demo keeps no private key: a sealed answer counts as saved.
+                SessionCommandPayload::AnswerSecret { request_id, sealed } => {
+                    let status = if sealed.is_some() {
+                        SecretStatus::Saved
+                    } else {
+                        SecretStatus::Declined
+                    };
+                    let _ = core.write(|doc| doc.settle_secret(&request_id, status));
+                    self.set_status(&client, chat_id, SessionStatus::Idle, None);
+                }
                 SessionCommandPayload::RespondInput {
                     request_id,
                     answers,
@@ -404,6 +414,8 @@ impl DemoHost {
     fn reply_for(&self, prompt: &str) -> Vec<Step> {
         if prompt.contains("?ask") {
             transcripts::asking()
+        } else if prompt.contains("?secret") {
+            transcripts::asking_secret()
         } else {
             transcripts::reply(prompt, self.options.long_reply)
         }
@@ -724,6 +736,30 @@ impl DemoHost {
                         questions,
                         resolved: false,
                         answers: None,
+                    });
+                    sync(&parts, &mut written, &mut index);
+                    awaiting = true;
+                }
+                Step::Secret {
+                    label,
+                    reason,
+                    url,
+                    fields,
+                } => {
+                    // A real key, so a client can seal to it (the demo never opens it).
+                    let Ok(key) = commutator_rpc::secret_box::HostKey::new() else {
+                        continue;
+                    };
+                    let request_id = crate::new_id();
+                    parts.push(MessagePart::Secret {
+                        id: format!("sec-{request_id}"),
+                        request_id,
+                        label,
+                        reason,
+                        url,
+                        fields,
+                        host_key: key.public().to_owned(),
+                        status: SecretStatus::Pending,
                     });
                     sync(&parts, &mut written, &mut index);
                     awaiting = true;

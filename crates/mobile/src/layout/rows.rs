@@ -528,6 +528,11 @@ impl RowBuilder {
                             let gap = gap_for(&rows, false);
                             rows.push(Placed { core: Arc::new(chip_row(ctx, &entry.id, id, "questionmark.bubble", ColorRole::Accent, &text, white_space)), gap });
                         }
+                        MessagePart::Secret { id, label, status, .. } => {
+                            let gap = gap_for(&rows, false);
+                            let text = commutator_proto::view::secret_outcome(label, *status);
+                            rows.push(Placed { core: Arc::new(chip_row(ctx, &entry.id, id, "key", ColorRole::Accent, &text, WhiteSpace::Normal)), gap });
+                        }
                         MessagePart::Error { id, message } => {
                             let gap = gap_for(&rows, false);
                             rows.push(Placed { core: Arc::new(notice_row(ctx, &entry.id, id, message)), gap });
