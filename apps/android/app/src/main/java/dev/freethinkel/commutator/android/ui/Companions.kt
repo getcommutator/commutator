@@ -575,8 +575,7 @@ private fun SideChatRow(row: SessionRow, index: Int, count: Int, onClick: () -> 
         shapes = segmentedShapes(index, count),
         colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
         supportingContent = { Text(row.preview ?: "No messages yet", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingContent = { HarnessTile(row) },
-        trailingContent = { StatusLabel(row) },
+        trailingContent = { HarnessTrailing(row, top = { StatusLabel(row) }) },
     ) {
         Text(
             if (row.hasTitle) row.title else "Side chat",
