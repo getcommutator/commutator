@@ -324,6 +324,11 @@ fn capture_main_window_from_env(window: gpui::WindowHandle<shell::Shell>, cx: &m
                 .timer(std::time::Duration::from_millis(800))
                 .await;
         }
+        if let Some(dir) = std::env::var_os("COMMUTATOR_CAPTURE_FRAMES") {
+            record_frames(window, dir.into(), cx).await;
+            let _ = cx.update(|cx| cx.quit());
+            return;
+        }
         let saved = window.update(cx, |_, window, cx| -> anyhow::Result<()> {
             window.draw(cx).clear();
             window.render_to_image()?.save(&path)?;
@@ -337,6 +342,115 @@ fn capture_main_window_from_env(window: gpui::WindowHandle<shell::Shell>, cx: &m
         let _ = cx.update(|cx| cx.quit());
     })
     .detach();
+}
+
+/// The site's films: with `COMMUTATOR_CAPTURE_FRAMES=<dir>` the capture records frames instead of
+/// one shot, `f-<n>-<ms>.png`, while it replays `COMMUTATOR_CAPTURE_SCRIPT` (JSON):
+/// `{"length": ms, "fps": 30, "events": [{"at": ms, "move" | "down" | "up": [x, y]} | {"at": ms, "key": "a"}]}`,
+/// positions in window points. The OS draws the pointer, so the film draws its own from the script.
+#[cfg(feature = "appshots-fixture")]
+async fn record_frames(window: gpui::AnyWindowHandle, dir: PathBuf, cx: &mut gpui::AsyncApp) {
+    use gpui::{
+        Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+        PlatformInput, point,
+    };
+    let script: serde_json::Value = std::env::var("COMMUTATOR_CAPTURE_SCRIPT")
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let length = script["length"].as_u64().unwrap_or(5000);
+    let frame =
+        std::time::Duration::from_millis(1000 / script["fps"].as_u64().unwrap_or(30).max(1));
+    let mut events = script["events"].as_array().cloned().unwrap_or_default();
+    events.sort_by_key(|event| event["at"].as_u64().unwrap_or(0));
+    let mut events = events.into_iter().peekable();
+    let _ = std::fs::create_dir_all(&dir);
+    // Encoding a PNG takes longer than a frame, so a thread writes them.
+    let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, image::RgbaImage)>();
+    let writer = std::thread::spawn(move || {
+        for (path, image) in rx {
+            let _ = image.save(path);
+        }
+    });
+    let start = std::time::Instant::now();
+    let mut n = 0;
+    loop {
+        let ms = start.elapsed().as_millis() as u64;
+        if ms > length {
+            break;
+        }
+        let _ = window.update(cx, |_, window, cx| {
+            while let Some(event) = events.next_if(|event| event["at"].as_u64().unwrap_or(0) <= ms)
+            {
+                let at = |key: &str| {
+                    let p = event[key].as_array()?;
+                    Some(point(
+                        px(p.first()?.as_f64()? as f32),
+                        px(p.get(1)?.as_f64()? as f32),
+                    ))
+                };
+                let modifiers = Modifiers::default();
+                if let Some(position) = at("move") {
+                    window.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position,
+                            pressed_button: None,
+                            modifiers,
+                        }),
+                        cx,
+                    );
+                }
+                if let Some(position) = at("down") {
+                    window.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            button: MouseButton::Left,
+                            position,
+                            modifiers,
+                            click_count: 1,
+                            first_mouse: false,
+                        }),
+                        cx,
+                    );
+                }
+                if let Some(position) = at("up") {
+                    window.dispatch_event(
+                        PlatformInput::MouseUp(MouseUpEvent {
+                            button: MouseButton::Left,
+                            position,
+                            modifiers,
+                            click_count: 1,
+                        }),
+                        cx,
+                    );
+                }
+                if let Some(text) = event["key"].as_str() {
+                    let key = match text {
+                        " " => "space".to_string(),
+                        text => text.to_lowercase(),
+                    };
+                    let shift = text != key && text != " ";
+                    window.dispatch_keystroke(
+                        Keystroke {
+                            modifiers: Modifiers { shift, ..modifiers },
+                            key,
+                            key_char: Some(text.to_string()),
+                        },
+                        cx,
+                    );
+                }
+            }
+            window.draw(cx).clear();
+            if let Ok(image) = window.render_to_image() {
+                let _ = tx.send((dir.join(format!("f-{n:05}-{ms:06}.png")), image));
+            }
+        });
+        n += 1;
+        cx.background_executor().timer(frame).await;
+    }
+    drop(tx);
+    let _ = writer.join();
+    eprintln!("captured {n} frames to {}", dir.to_string_lossy());
 }
 
 /// Bring Commutator forward, reopening the main window first if ⌘W closed it.
