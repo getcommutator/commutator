@@ -10424,14 +10424,22 @@ impl Shell {
         cx.notify();
     }
 
-    /// The space context menu's card, drawn in its own window or in-window.
-    fn space_menu_card(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Space context menu + rename dialog + delete confirm (appended to the
+    /// shell's overlay list).
+    pub(super) fn render_space_overlays(
+        &mut self,
+        viewport: gpui::Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let theme = Theme::of(cx).for_popup();
-        let (space_id, _) = self.space_menu.get().cloned()?;
-        let rename_id = space_id.clone();
-        let delete_id = space_id.clone();
-        Some(
-            popover::popover_card(&theme)
+        let mut overlays: Vec<AnyElement> = Vec::new();
+
+        if let Some((space_id, position)) = self.space_menu.get().cloned() {
+            let closing = self.space_menu.closing_since();
+            let rename_id = space_id.clone();
+            let delete_id = space_id.clone();
+            let menu = popover::popover_card(&theme)
                 .w(px(170.0))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.close_space_menu(cx);
@@ -10464,40 +10472,7 @@ impl Shell {
                         )
                         .child(SharedString::from("Remove…")),
                 )
-                .into_any_element(),
-        )
-    }
-
-    /// Space context menu + rename dialog + delete confirm (appended to the
-    /// shell's overlay list).
-    pub(super) fn render_space_overlays(
-        &mut self,
-        viewport: gpui::Size<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let theme = Theme::of(cx).for_popup();
-        let mut overlays: Vec<AnyElement> = Vec::new();
-
-        let native_at = self
-            .space_menu
-            .is_open()
-            .then(|| self.space_menu.get().map(|(_, position)| *position))
-            .flatten();
-        let native = self.space_native_menu.sync(
-            native_at,
-            window,
-            cx,
-            |shell: &mut Self| &mut shell.space_native_menu,
-            Self::space_menu_card,
-            Self::close_space_menu,
-        );
-        if let Some(dismiss_layer) = native {
-            overlays.push(dismiss_layer);
-        } else if let Some((_, position)) = self.space_menu.get().cloned()
-            && let Some(menu) = self.space_menu_card(window, cx)
-        {
-            let closing = self.space_menu.closing_since();
+                .into_any_element();
             overlays.push(popover::menu_at(
                 "space-context-menu",
                 position,

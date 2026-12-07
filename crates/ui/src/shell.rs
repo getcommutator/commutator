@@ -2131,8 +2131,6 @@ pub struct Shell {
     discard_working_tree_task: Option<Task<()>>,
     /// Space-row context menu (dropdown rows): (space id, window position).
     space_menu: popover::Popup<(String, Point<Pixels>)>,
-    /// The space menu's own window, where the platform has native popups.
-    space_native_menu: popover::NativeMenu,
     rename_space_dialog: Option<RenameSpaceDialog>,
     /// Space id awaiting delete confirmation (hard delete + session cascade).
     delete_space_confirm: Option<String>,
@@ -2651,7 +2649,6 @@ impl Shell {
             discard_working_tree: None,
             discard_working_tree_task: None,
             space_menu: popover::Popup::default(),
-            space_native_menu: popover::NativeMenu::default(),
             rename_space_dialog: None,
             delete_space_confirm: None,
             add_space: None,
