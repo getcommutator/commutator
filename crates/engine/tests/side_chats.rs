@@ -531,6 +531,90 @@ async fn a_fork_settles_the_running_subagent_chips_it_copies() {
     core.shutdown().await;
 }
 
+/// A secret request still pending in the source can't be answered into the
+/// fork (no turn there asked it): its copy settles `cancelled`, a settled
+/// one keeps its status, and the source keeps both as they are.
+#[tokio::test]
+async fn a_fork_cancels_the_pending_secret_requests_it_copies() {
+    use commutator_proto::SecretStatus;
+    let dir = tempfile::tempdir().unwrap();
+    let core = EngineCore::assemble(
+        dir.path(),
+        Arc::new(HarnessRegistry::new()),
+        HarnessId::Mock,
+    )
+    .unwrap();
+    core.workspace
+        .create_chat("main", None, Some(&core.device_id), None, None)
+        .unwrap();
+    let secret = |request_id: &str, status| MessagePart::Secret {
+        id: format!("sec-{request_id}"),
+        request_id: request_id.into(),
+        label: "GitHub token".into(),
+        reason: "to push".into(),
+        url: None,
+        fields: vec![commutator_proto::SecretField {
+            name: "value".into(),
+            label: "GitHub token".into(),
+            secret: true,
+        }],
+        host_key: "hk".into(),
+        status,
+    };
+    core.doc_host
+        .open("main")
+        .unwrap()
+        .doc()
+        .push_message(&SessionMessageEntry {
+            parts: vec![
+                secret("open", SecretStatus::Pending),
+                secret("done", SecretStatus::Saved),
+            ],
+            ..message("a1", MessageRole::Assistant, "", MessageStatus::Complete)
+        })
+        .unwrap();
+    let client = commutator_rpc::memory_client(core.rpc_service());
+    client
+        .call(
+            methods::FORK_SIDE_CHAT,
+            serde_json::json!({ "chatId": "side", "sourceChatId": "main" }),
+        )
+        .await
+        .unwrap();
+    let statuses = |chat: &str| -> Vec<(String, SecretStatus)> {
+        core.doc_host
+            .open(chat)
+            .unwrap()
+            .doc()
+            .read_entries()
+            .unwrap()
+            .into_iter()
+            .flat_map(|e| e.parts)
+            .filter_map(|p| match p {
+                MessagePart::Secret {
+                    request_id, status, ..
+                } => Some((request_id, status)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        statuses("side"),
+        [
+            ("open".to_owned(), SecretStatus::Cancelled),
+            ("done".to_owned(), SecretStatus::Saved),
+        ]
+    );
+    assert_eq!(
+        statuses("main"),
+        [
+            ("open".to_owned(), SecretStatus::Pending),
+            ("done".to_owned(), SecretStatus::Saved),
+        ]
+    );
+    core.shutdown().await;
+}
+
 /// One turn through the engine; returns the request the provider received.
 async fn side_turn(
     core: &EngineCore,

@@ -15,7 +15,8 @@
 //! - What it writes into a chat carries Commutator's header naming the sending
 //!   chat, built here; a header in the text can't claim another chat.
 //! - A secret request (`answerSecret`) is the person's to answer or decline:
-//!   no agent settles one, its own chat's or another's.
+//!   no agent settles one, its own chat's or another's. An agent asks for
+//!   and reads one in its own chat only.
 //! - A command it runs (`RunCommand`, on this device or any other of the
 //!   person's) runs as the person, unconfined: only an agent whose own chat
 //!   runs with full access may. That is what full access already means to
@@ -82,6 +83,14 @@ impl EngineRpc {
         if method == methods::AWAIT_BACKGROUND {
             let Some(chat) = chat else {
                 return Err(refused("Only an agent running in a Commutator chat waits on its work"));
+            };
+            params["chatId"] = json!(chat);
+            return Ok(params);
+        }
+        // So is what it asks the person for, and reads back.
+        if matches!(method, methods::REQUEST_SECRET | methods::GET_SECRET_REQUEST) {
+            let Some(chat) = chat else {
+                return Err(refused("Only an agent running in a Commutator chat asks for a secret"));
             };
             params["chatId"] = json!(chat);
             return Ok(params);
@@ -643,6 +652,46 @@ mod tests {
         })
         .await;
         assert!(sleep.is_err(), "sleep is the person's to set");
+        core.sessions.shutdown().await;
+    }
+
+    /// An agent asks for, and reads, secrets in its own chat only: whatever
+    /// chat it names, the call is pinned to the one its MCP server runs in;
+    /// one that runs in none can't ask.
+    #[tokio::test]
+    async fn an_agent_asks_for_secrets_in_its_own_chat_only() {
+        let (_temp, core) = core().await;
+        let rpc = core.rpc_service();
+        for (method, params) in [
+            (
+                methods::REQUEST_SECRET,
+                json!({"chatId":"someone-elses", "label":"Token", "reason":"to push"}),
+            ),
+            (
+                methods::GET_SECRET_REQUEST,
+                json!({"chatId":"someone-elses", "id":"r1"}),
+            ),
+        ] {
+            let gated = with_caller(agent("mine"), async {
+                rpc.agent_gate(method, params.clone())
+            })
+            .await
+            .unwrap();
+            assert_eq!(gated["chatId"], "mine", "{method}");
+            let mut unnamed = params.clone();
+            unnamed.as_object_mut().unwrap().remove("chatId");
+            let gated = with_caller(agent("mine"), async { rpc.agent_gate(method, unnamed) })
+                .await
+                .unwrap();
+            assert_eq!(gated["chatId"], "mine", "{method}");
+            let refused = with_caller(Caller::Agent { chat: None }, async {
+                rpc.agent_gate(method, params.clone())
+            })
+            .await;
+            assert!(refused.is_err(), "{method}: {refused:?}");
+            // The person's own call is untouched.
+            assert_eq!(rpc.agent_gate(method, params.clone()).unwrap(), params);
+        }
         core.sessions.shutdown().await;
     }
 

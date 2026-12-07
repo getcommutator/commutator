@@ -4360,3 +4360,171 @@ async fn a_secret_answered_after_a_restart_cancels_its_part() {
         );
     }
 }
+
+/// The answer is saved (its file written, its part stamped `saved`) and the
+/// turn's Done is folded before the SecretResolved the answer injected: the
+/// part still reads saved, not cancelled.
+#[tokio::test]
+async fn a_secret_saved_as_its_turn_ends_stays_saved() {
+    use commutator_proto::SecretStatus;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(
+        dir.path(),
+        Arc::new(HoldsTurn {
+            events: std::sync::Mutex::new(Some(rx)),
+        }),
+    );
+    let client = commutator_rpc::memory_client(core.rpc_service());
+    core.sessions
+        .dispatch(CHAT, HarnessId::Mock, run_request("push it"), None)
+        .await
+        .unwrap();
+    tx.send(mock_script()[0].clone()).unwrap();
+    wait_for(|| core.sessions.turn_in_flight(CHAT), "turn starts").await;
+    let id = client
+        .call(
+            commutator_rpc::methods::REQUEST_SECRET,
+            serde_json::json!({"chatId": CHAT, "label": "GitHub token", "reason": "to push"}),
+        )
+        .await
+        .expect("RequestSecret")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait_for(|| secret_part(&core, &id).is_some(), "the request in the chat").await;
+    let Some(MessagePart::Secret { host_key, .. }) = secret_part(&core, &id) else {
+        unreachable!()
+    };
+    // What the host's answerSecret does, with the SecretResolved it injects
+    // not yet folded.
+    let values = std::collections::BTreeMap::from([("value".to_string(), "hunter2".to_string())]);
+    let sealed = commutator_rpc::secret_box::seal(&host_key, CHAT, &id, &values).unwrap();
+    assert_eq!(
+        core.sessions.secrets().answer(CHAT, &id, Some(&sealed)),
+        Ok(SecretStatus::Saved)
+    );
+    core.doc_host
+        .open(CHAT)
+        .unwrap()
+        .doc()
+        .settle_secret(&id, SecretStatus::Saved)
+        .unwrap();
+    tx.send(done(DoneStatus::Completed)).unwrap();
+    wait_for(
+        || {
+            entries_now(&core).iter().any(|e| {
+                e.status == Some(MessageStatus::Complete)
+                    && e.parts.iter().any(|p| p.id() == format!("sec-{id}"))
+            })
+        },
+        "the turn's entry to finish",
+    )
+    .await;
+    assert_eq!(secret_status(&core, &id), Some(SecretStatus::Saved));
+    core.shutdown().await;
+}
+
+/// The person answers a request the store still holds open after its turn
+/// is over (a parked run keeps its channel between turns): nothing is
+/// written, the command is refused, and the part settles cancelled.
+#[tokio::test]
+async fn a_secret_answered_after_its_turn_writes_nothing() {
+    use commutator_proto::SecretStatus;
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(
+        dir.path(),
+        Arc::new(MockHarness {
+            script: mock_script(),
+        }),
+    );
+    let asked = core
+        .sessions
+        .secrets()
+        .start(
+            CHAT,
+            commutator_engine::secrets::SecretAsk {
+                label: "GitHub token".into(),
+                reason: "to push".into(),
+                url: None,
+                fields: Vec::new(),
+                timeout: Duration::from_secs(600),
+            },
+        )
+        .unwrap();
+    let AgentEvent::SecretRequested {
+        request_id,
+        label,
+        reason,
+        url,
+        fields,
+        host_key,
+    } = asked
+    else {
+        unreachable!()
+    };
+    let handle = core.doc_host.open(CHAT).unwrap();
+    handle
+        .doc()
+        .push_message(&SessionMessageEntry {
+            id: "old-assistant".into(),
+            role: MessageRole::Assistant,
+            parts: vec![MessagePart::Secret {
+                id: format!("sec-{request_id}"),
+                request_id: request_id.clone(),
+                label,
+                reason,
+                url,
+                fields,
+                host_key: host_key.clone(),
+                status: SecretStatus::Pending,
+            }],
+            created_at: 1,
+            device_id: core.device_id.clone(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })
+        .unwrap();
+    let values = std::collections::BTreeMap::from([("value".to_string(), "hunter2".to_string())]);
+    let sealed =
+        commutator_rpc::secret_box::seal(&host_key, CHAT, &request_id, &values).unwrap();
+    queue_as_viewer(
+        handle.doc(),
+        "cmd-after-turn",
+        SessionCommandPayload::AnswerSecret {
+            request_id: request_id.clone(),
+            sealed: Some(sealed),
+        },
+    );
+    wait_for(
+        || {
+            command_status(&core, "cmd-after-turn")
+                .is_some_and(|(s, _)| s != SessionCommandStatus::Pending)
+        },
+        "the answer to settle",
+    )
+    .await;
+    assert_eq!(
+        command_status(&core, "cmd-after-turn").map(|(s, _)| s),
+        Some(SessionCommandStatus::Rejected)
+    );
+    assert_eq!(
+        secret_status(&core, &request_id),
+        Some(SecretStatus::Cancelled)
+    );
+    assert_eq!(
+        core.sessions.secrets().get(CHAT, &request_id).unwrap().status,
+        SecretStatus::Cancelled
+    );
+    core.shutdown().await;
+    let mut files = Vec::new();
+    files_under(dir.path(), false, &mut files);
+    for (path, bytes) in files {
+        assert!(
+            !bytes.windows(7).any(|w| w == b"hunter2"),
+            "{} holds the value",
+            path.display()
+        );
+    }
+}

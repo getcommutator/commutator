@@ -6293,12 +6293,27 @@ async fn drive_run(
             }
             // Nor a secret request: its answer can't reach the agent now, so
             // the store refuses a late one and the chat shows it cancelled.
-            inner.secrets().cancel_chat(&chat_id);
+            // One answered just before (saved, its SecretResolved not folded
+            // yet) reads as the store has it: the fold must not write
+            // `cancelled` over the `saved` the answer stamped.
+            let secrets = inner.secrets();
+            let cancelled = secrets.cancel_chat(&chat_id);
+            let settled = |request_id: &str| {
+                if cancelled.iter().any(|id| id == request_id) {
+                    return commutator_proto::SecretStatus::Cancelled;
+                }
+                secrets
+                    .status(&chat_id, request_id)
+                    .filter(|s| *s != commutator_proto::SecretStatus::Pending)
+                    .unwrap_or(commutator_proto::SecretStatus::Cancelled)
+            };
             for part in folded.iter_mut() {
-                if let MessagePart::Secret { status, .. } = part
+                if let MessagePart::Secret {
+                    request_id, status, ..
+                } = part
                     && *status == commutator_proto::SecretStatus::Pending
                 {
-                    *status = commutator_proto::SecretStatus::Cancelled;
+                    *status = settled(request_id);
                 }
             }
             // A Done landing on a PARKED session with nothing streamed (the
@@ -6321,9 +6336,7 @@ async fn drive_run(
             }
             // (Only a part still pending is stamped.)
             for request_id in asked_secrets.drain(..) {
-                if let Err(err) =
-                    doc_ref.settle_secret(&request_id, commutator_proto::SecretStatus::Cancelled)
-                {
+                if let Err(err) = doc_ref.settle_secret(&request_id, settled(&request_id)) {
                     tracing::warn!(chat = %chat_id, error = %err, "secret request settle failed");
                 }
             }

@@ -38,6 +38,9 @@ pub struct SecretReport {
     /// The `secret = false` fields' values (`saved` only).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub values: BTreeMap<String, String>,
+    /// This read is the first to see it `timedOut` (the chat is told once).
+    #[serde(skip)]
+    pub newly_timed_out: bool,
 }
 
 /// Never carries a value, an envelope or a path.
@@ -75,6 +78,8 @@ struct Request {
     settled_at: Option<Instant>,
     files: BTreeMap<String, String>,
     values: BTreeMap<String, String>,
+    /// A read already reported it `TimedOut`.
+    timeout_reported: bool,
 }
 
 impl Request {
@@ -161,6 +166,12 @@ impl SecretRequests {
         if fields.len() > MAX_FIELDS {
             return Err(SecretError::Invalid("a request takes 1 to 8 fields"));
         }
+        for field in &mut fields {
+            field.label = field.label.trim().to_owned();
+            if field.label.is_empty() || field.label.chars().count() > MAX_LABEL_CHARS {
+                return Err(SecretError::Invalid("field labels must be 1 to 80 characters"));
+            }
+        }
         let valid_name = |name: &str| {
             (1..=MAX_NAME_CHARS).contains(&name.len())
                 && name
@@ -200,6 +211,7 @@ impl SecretRequests {
                 settled_at: None,
                 files: BTreeMap::new(),
                 values: BTreeMap::new(),
+                timeout_reported: false,
             },
         );
         Ok(AgentEvent::SecretRequested {
@@ -282,11 +294,26 @@ impl SecretRequests {
             .filter(|r| r.chat_id == chat_id)
             .ok_or(SecretError::Unknown)?;
         request.expire(now);
+        let timed_out = request.status == SecretStatus::TimedOut;
+        let newly_timed_out = timed_out && !request.timeout_reported;
+        request.timeout_reported |= timed_out;
         Ok(SecretReport {
             status: request.status,
             files: request.files.clone(),
             values: request.values.clone(),
+            newly_timed_out,
         })
+    }
+
+    /// Only the request's status (`None`: unknown, or forgotten).
+    pub fn status(&self, chat_id: &str, request_id: &str) -> Option<SecretStatus> {
+        let now = Instant::now();
+        let mut requests = lock(&self.requests);
+        let request = requests
+            .get_mut(request_id)
+            .filter(|r| r.chat_id == chat_id)?;
+        request.expire(now);
+        Some(request.status)
     }
 
     /// Cancel the chat's pending requests (its turn ended): the ids cancelled.
@@ -371,8 +398,11 @@ fn sweep_dir(dir: &Path, older_than: Duration) -> std::io::Result<usize> {
     Ok(removed)
 }
 
+/// Time out what's past its deadline (its key dropped), and forget what
+/// settled long enough ago.
 fn forget_settled(requests: &mut HashMap<String, Request>, now: Instant) {
     requests.retain(|_, r| {
+        r.expire(now);
         r.settled_at
             .is_none_or(|at| now.duration_since(at) < FORGET_AFTER)
     });
@@ -635,6 +665,55 @@ mod tests {
         );
     }
 
+    /// The agent's poll is told once that its request timed out, so the
+    /// chat hears it once.
+    #[test]
+    fn a_timeout_is_reported_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SecretRequests::new(temp.path().join("secrets"));
+        let mut quick = ask(Vec::new());
+        quick.timeout = Duration::ZERO;
+        let (id, _) = started(&store, "c1", quick);
+        let first = store.get("c1", &id).unwrap();
+        assert_eq!(first.status, SecretStatus::TimedOut);
+        assert!(first.newly_timed_out);
+        let again = store.get("c1", &id).unwrap();
+        assert_eq!(again.status, SecretStatus::TimedOut);
+        assert!(!again.newly_timed_out);
+        // Timed out by another call first (an answer too late): still told once.
+        let mut quick = ask(Vec::new());
+        quick.timeout = Duration::ZERO;
+        let (late, _) = started(&store, "c1", quick);
+        assert_eq!(
+            store.answer("c1", &late, None),
+            Err(SecretError::NotPending(SecretStatus::TimedOut))
+        );
+        assert!(store.get("c1", &late).unwrap().newly_timed_out);
+        assert!(!store.get("c1", &late).unwrap().newly_timed_out);
+        // Never on the wire.
+        let json = serde_json::to_value(store.get("c1", &late).unwrap()).unwrap();
+        assert_eq!(json, serde_json::json!({ "status": "timedOut" }));
+    }
+
+    /// A request nobody polls any more still times out, drops its key, and
+    /// is forgotten in time.
+    #[test]
+    fn an_abandoned_request_times_out_and_is_forgotten() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SecretRequests::new(temp.path().join("secrets"));
+        let mut quick = ask(Vec::new());
+        quick.timeout = Duration::ZERO;
+        let (id, _) = started(&store, "c1", quick);
+        let later = Instant::now() + Duration::from_secs(1);
+        let mut requests = lock(&store.requests);
+        forget_settled(&mut requests, later);
+        let request = &requests[&id];
+        assert_eq!(request.status, SecretStatus::TimedOut);
+        assert!(request.key.is_none());
+        forget_settled(&mut requests, later + FORGET_AFTER);
+        assert!(!requests.contains_key(&id));
+    }
+
     #[test]
     fn cancel_chat_cancels_only_that_chat() {
         let temp = tempfile::tempdir().unwrap();
@@ -702,6 +781,16 @@ mod tests {
             reason: String::new(),
             ..ask(Vec::new())
         });
+        // A field's label is shown to the person, like the request's.
+        let labeled = |label: &str| SecretField {
+            label: label.into(),
+            ..field("token", true)
+        };
+        refused(ask(vec![labeled(" ")]));
+        refused(ask(vec![labeled(&"x".repeat(81))]));
+        store
+            .start("c1", ask(vec![labeled(&"x".repeat(80))]))
+            .unwrap();
         // Eight is fine, and no fields means one named `value`.
         store
             .start(

@@ -3516,6 +3516,13 @@ impl RpcService for EngineRpc {
                                 }
                                 *resolved = true;
                             }
+                            // A secret request open in the source can't be
+                            // answered into the fork: no turn here asked it.
+                            commutator_doc::MessagePart::Secret { status, .. }
+                                if *status == commutator_proto::SecretStatus::Pending =>
+                            {
+                                *status = commutator_proto::SecretStatus::Cancelled;
+                            }
                             commutator_doc::MessagePart::Tool {
                                 subagent_status, ..
                             } if *subagent_status == Some(commutator_doc::SubagentStatus::Running) => {
@@ -6001,7 +6008,8 @@ impl RpcService for EngineRpc {
                         secrets.cancel_chat(&p.chat_id);
                         report.status = SecretStatus::Cancelled;
                     }
-                    SecretStatus::TimedOut => {
+                    // Told once, as it times out; not on every poll after.
+                    SecretStatus::TimedOut if report.newly_timed_out => {
                         self.sessions.inject_event(
                             &p.chat_id,
                             AgentEvent::SecretResolved {

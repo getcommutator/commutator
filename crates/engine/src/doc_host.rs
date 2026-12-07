@@ -4405,9 +4405,22 @@ impl DocHost {
             SessionCommandPayload::AnswerSecret { request_id, sealed } => {
                 use crate::secrets::SecretError;
                 use commutator_proto::SecretStatus;
-                let answered = sessions
-                    .secrets()
-                    .answer(chat_id, request_id, sealed.as_ref());
+                let secrets = sessions.secrets();
+                // Its turn is over (a stop that hadn't settled, a lost run;
+                // a parked run's channel outlives its turn): nothing may be
+                // written for an agent that can't read it.
+                if !sessions.turn_in_flight(chat_id) {
+                    secrets.cancel_chat(chat_id);
+                    let status = secrets
+                        .status(chat_id, request_id)
+                        .unwrap_or(SecretStatus::Cancelled);
+                    if let Err(err) = handle.doc.settle_secret(request_id, status) {
+                        tracing::warn!(chat = %chat_id, error = %err, "secret request settle failed");
+                    }
+                    let refused = SecretError::NotPending(status).to_string();
+                    return Ok((SessionCommandStatus::Rejected, Some(refused)));
+                }
+                let answered = secrets.answer(chat_id, request_id, sealed.as_ref());
                 let (settled, outcome) = match answered {
                     Ok(status) => {
                         sessions.inject_event(
