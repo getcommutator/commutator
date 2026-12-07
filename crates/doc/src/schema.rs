@@ -1526,8 +1526,9 @@ impl SessionDoc {
 
     /// Stamp the secret part for `request_id` with `status`, wherever it
     /// lives (the part id is `sec-{request_id}`). For a request whose run
-    /// already died: no fold owns the entry anymore. Returns `false` when no
-    /// such part exists.
+    /// already died: no fold owns the entry anymore. Only a still-pending
+    /// part is stamped (a request settles once). Returns `false` when no such
+    /// pending part exists.
     pub fn settle_secret(
         &self,
         request_id: &str,
@@ -1567,6 +1568,11 @@ impl SessionDoc {
                     Some(loro::ValueOrContainer::Value(v)) => serde_json::Value::from(v),
                     _ => continue,
                 };
+                let recorded: commutator_proto::SecretStatus =
+                    serde_json::from_value(meta["status"].clone()).unwrap_or_default();
+                if recorded != commutator_proto::SecretStatus::Pending {
+                    return Ok(false);
+                }
                 meta["status"] = serde_json::to_value(status)?;
                 part.insert("secret", loro_value_from_json(&meta))?;
                 self.commit();
@@ -3425,6 +3431,15 @@ mod tests {
         assert!(matches!(
             &entries[0].parts[1],
             MessagePart::Secret { status: commutator_proto::SecretStatus::Pending, .. }
+        ));
+        // Settled once: a later stamp (a turn ending after the answer) keeps it.
+        assert!(
+            !doc.settle_secret("s1", commutator_proto::SecretStatus::Cancelled)
+                .unwrap()
+        );
+        assert!(matches!(
+            &doc.read_entries().unwrap()[0].parts[0],
+            MessagePart::Secret { status: commutator_proto::SecretStatus::TimedOut, .. }
         ));
     }
 

@@ -417,6 +417,13 @@ pub mod methods {
     /// Store an image file an agent shows and fold it into that chat's live
     /// turn as an image part (`show_image`). Local only, like `PublishVisual`.
     pub const PUBLISH_IMAGE: &str = "PublishImage";
+    /// An agent asks the person for a credential in its chat's live turn
+    /// (`request_secret`): `{chatId, label, reason, url?, fields?,
+    /// timeoutSecs?}` → `{id}`. The answer, sealed to this device, comes
+    /// through the chat's command ledger (`answerSecret`).
+    pub const REQUEST_SECRET: &str = "RequestSecret";
+    /// `{chatId, id}` → `{status, files?, values?}`: what the agent polls.
+    pub const GET_SECRET_REQUEST: &str = "GetSecretRequest";
     /// An agent's call on its chat's browser tabs (`{chatId, request}` →
     /// the app's answer): the engine hands it to the app watching
     /// [`WATCH_BROWSER_REQUESTS`] and waits for its [`BROWSER_REPLY`].
@@ -496,6 +503,10 @@ pub fn local_only(method: &str) -> bool {
             | methods::POLL_MCP_AUTH
             | methods::CANCEL_MCP_AUTH
             | methods::DISCONNECT_MCP_AUTH
+            // A secret request's answer is opened, and its files read, on
+            // the chat's host alone.
+            | methods::REQUEST_SECRET
+            | methods::GET_SECRET_REQUEST
             // What an agent asks for is this device's to answer, here.
             | methods::REQUEST_MCP_CHANGE
             | methods::GET_MCP_REQUEST
@@ -565,6 +576,11 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_MCP_SERVERS
             | methods::REQUEST_MCP_CHANGE
             | methods::GET_MCP_REQUEST
+            // Asking the person for a credential in the calling chat, and
+            // reading how it went (the person answers: `answerSecret` is
+            // refused to agents by the engine's agent gate).
+            | methods::REQUEST_SECRET
+            | methods::GET_SECRET_REQUEST
     )
 }
 
@@ -1143,6 +1159,17 @@ mod tests {
         assert!(local_only(methods::RESOLVE_MCP_REQUEST));
         assert!(peer_refused(methods::RESOLVE_MCP_REQUEST, &serde_json::Value::Null));
         assert!(!agent_allowed(methods::RESOLVE_MCP_REQUEST));
+    }
+
+    /// An agent asks for a secret and reads how it went, on the device its
+    /// chat runs on; the person answers through the chat's command ledger.
+    #[test]
+    fn secret_requests_are_an_agents_to_make_here_alone() {
+        for method in [methods::REQUEST_SECRET, methods::GET_SECRET_REQUEST] {
+            assert!(agent_allowed(method), "{method}");
+            assert!(local_only(method), "{method}");
+            assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
+        }
     }
 
     #[test]

@@ -241,10 +241,12 @@ pub(crate) struct AgentGuard {
 
 /// Methods that act on the calling chat, named by `chatId`: for a pinned
 /// agent ([`agent_service`]), only its own.
-const CALLING_CHAT_METHODS: [&str; 3] = [
+const CALLING_CHAT_METHODS: [&str; 5] = [
     crate::methods::PUBLISH_VISUAL,
     crate::methods::PUBLISH_IMAGE,
     crate::methods::AWAIT_BACKGROUND,
+    crate::methods::REQUEST_SECRET,
+    crate::methods::GET_SECRET_REQUEST,
 ];
 
 /// The service as one run's agent reaches it: only [`crate::agent_allowed`]
@@ -417,6 +419,51 @@ mod tests {
     fn seen(recorder: &Recorder, terminal: &str) -> Vec<u64> {
         let calls = recorder.0.lock().unwrap();
         calls.iter().filter(|(t, _)| t == terminal).map(|(_, n)| *n).collect()
+    }
+
+    /// Answers every call with the method and chat it was asked for.
+    struct Echo;
+
+    #[async_trait::async_trait]
+    impl RpcService for Echo {
+        async fn handle(
+            &self,
+            method: &str,
+            params: serde_json::Value,
+        ) -> Result<RpcReply, RpcError> {
+            Ok(RpcReply::Value(
+                serde_json::json!({ "method": method, "chatId": params["chatId"] }),
+            ))
+        }
+    }
+
+    /// A run's agent asks for secrets in its own chat and reads only its
+    /// own chat's requests: another chat's never reaches the engine.
+    #[tokio::test]
+    async fn a_pinned_agent_reads_only_its_own_secret_requests() {
+        let agent = agent_service(Arc::new(Echo), "chat-a".into());
+        for method in [
+            crate::methods::REQUEST_SECRET,
+            crate::methods::GET_SECRET_REQUEST,
+        ] {
+            let refused = agent
+                .handle(method, serde_json::json!({ "chatId": "chat-b", "id": "r" }))
+                .await;
+            assert!(
+                matches!(&refused, Err(RpcError::Failed(m)) if m.contains("calling chat only")),
+                "{method}: {:?}",
+                refused.as_ref().err()
+            );
+            let missing = agent.handle(method, serde_json::json!({ "id": "r" })).await;
+            assert!(missing.is_err(), "{method}");
+            let Ok(RpcReply::Value(own)) = agent
+                .handle(method, serde_json::json!({ "chatId": "chat-a", "id": "r" }))
+                .await
+            else {
+                panic!("{method}: its own chat's call was refused");
+            };
+            assert_eq!(own["chatId"], "chat-a");
+        }
     }
 
     /// A terminal's input and size reach the service in the order sent,
