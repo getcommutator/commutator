@@ -45,6 +45,9 @@ import uniffi.commutator_core.SecretRequest
 fun SecretPanel(request: SecretRequest, onAnswer: (Map<String, String>?) -> Boolean) {
     val values = remember(request.requestId) { mutableStateMapOf<String, String>() }
     var failed by remember(request.requestId) { mutableStateOf(false) }
+    // One answer per request: once the core took one, the buttons stay off
+    // until the request settles and the panel goes (as on iOS).
+    var answered by remember(request.requestId) { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     // Only https links open; the button shows the parsed host.
     val link = request.url?.let { runCatching { Uri.parse(it) }.getOrNull() }
@@ -53,9 +56,11 @@ fun SecretPanel(request: SecretRequest, onAnswer: (Map<String, String>?) -> Bool
     val ready = request.fields.all { values[it.name].orEmpty().isNotEmpty() }
 
     fun answer(v: Map<String, String>?) {
+        if (answered) return
         val ok = onAnswer(v)
         // Values never stay in the panel, sent or not.
         values.clear()
+        answered = ok
         failed = !ok
     }
 
@@ -101,9 +106,9 @@ fun SecretPanel(request: SecretRequest, onAnswer: (Map<String, String>?) -> Bool
             }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { answer(null) }, modifier = Modifier.testTag("secret-decline")) { Text("Decline") }
+                TextButton(onClick = { answer(null) }, enabled = !answered, modifier = Modifier.testTag("secret-decline")) { Text("Decline") }
                 Spacer(Modifier.weight(1f))
-                Button(onClick = { answer(values.toMap()) }, enabled = ready, modifier = Modifier.testTag("secret-save")) {
+                Button(onClick = { answer(values.toMap()) }, enabled = ready && !answered, modifier = Modifier.testTag("secret-save")) {
                     Text("Save securely")
                 }
             }
