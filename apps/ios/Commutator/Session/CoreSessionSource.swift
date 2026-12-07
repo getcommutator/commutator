@@ -206,8 +206,8 @@ final class CoreSessionSource: SessionSource {
         try? handle.respondInput(requestId: requestId, answers: answers.map { UserInputAnswer(questionId: $0.questionId, labels: $0.labels) })
     }
 
-    func answerSecret(requestId: String, values: [String: String]?) {
-        try? handle.answerSecret(requestId: requestId, values: values)
+    func answerSecret(requestId: String, values: [String: String]?) -> Bool {
+        (try? handle.answerSecret(requestId: requestId, values: values)) != nil
     }
 
     func queueAction(_ id: String, _ action: QueueAction) {

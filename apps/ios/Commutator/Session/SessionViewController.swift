@@ -141,8 +141,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         questions.onHeightChange = { [weak self] in self?.view.setNeedsLayout() }
         secretPanel.onAnswer = { [weak self] values in
-            guard let self, let id = self.shown.secret?.requestId else { return }
-            self.source.answerSecret(requestId: id, values: values)
+            guard let self, let id = self.shown.secret?.requestId else { return false }
+            return self.source.answerSecret(requestId: id, values: values)
         }
         secretPanel.onHeightChange = { [weak self] in self?.view.setNeedsLayout() }
         queue.onAction = { [weak self] id, action in

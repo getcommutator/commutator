@@ -106,8 +106,8 @@ protocol SessionSource: AnyObject {
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool
     func stop()
     func answer(requestId: String, answers: [(questionId: String, labels: [String])])
-    /// nil declines.
-    func answerSecret(requestId: String, values: [String: String]?)
+    /// nil declines. False when the core did not take it.
+    func answerSecret(requestId: String, values: [String: String]?) -> Bool
     func queueAction(_ id: String, _ action: QueueAction)
     func retryDelivery()
     /// Lease a queued message for editing; returns its text when acquired.
@@ -235,7 +235,7 @@ final class FixtureSessionSource: SessionSource {
         update { $0.questions = nil }
     }
 
-    func answerSecret(requestId: String, values: [String: String]?) {}
+    func answerSecret(requestId: String, values: [String: String]?) -> Bool { true }
 
     func queueAction(_ id: String, _ action: QueueAction) {
         update { chrome in

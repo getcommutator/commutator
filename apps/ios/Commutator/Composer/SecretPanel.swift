@@ -6,8 +6,8 @@ import UIKit
 /// values go to the core, which seals them to the chat's host; nothing is
 /// kept here after the answer.
 final class SecretPanel: UIView, UITextFieldDelegate {
-    /// nil declines.
-    var onAnswer: (([String: String]?) -> Void)?
+    /// nil declines. Returns whether the core took the answer.
+    var onAnswer: (([String: String]?) -> Bool)?
     var onHeightChange: (() -> Void)?
 
     private let card = Glass.surface(radius: 26)
@@ -18,6 +18,7 @@ final class SecretPanel: UIView, UITextFieldDelegate {
     private let decline = UIButton(type: .system)
     private let save = UIButton(type: .system)
     private let note = UILabel()
+    private let failure = UILabel()
     private var prompt: SessionChrome.SecretPrompt?
     private var inputs: [(name: String, field: UITextField)] = []
     private var answered = false
@@ -67,14 +68,20 @@ final class SecretPanel: UIView, UITextFieldDelegate {
         save.accessibilityIdentifier = "secret-save"
         save.addAction(UIAction { [weak self] _ in self?.finish(save: true) }, for: .touchUpInside)
 
-        note.text = "Sealed to this chat's host. It never appears in the transcript."
+        note.text = "Sent encrypted to the device this chat runs on, where commands can read it from a private file for 24 hours. The agent never sees it."
         note.font = Fonts.ui(.sans, 12)
         note.textColor = Palette.tertiary
         note.numberOfLines = 0
 
+        failure.text = "Not sent. Try again."
+        failure.font = Fonts.ui(.sansMedium, 13)
+        failure.textColor = .systemRed
+        failure.isHidden = true
+        failure.accessibilityIdentifier = "secret-error"
+
         let buttons = UIStackView(arrangedSubviews: [decline, UIView(), save])
         buttons.axis = .horizontal
-        let stack = UIStackView(arrangedSubviews: [header, reason, fieldsStack, openButton, buttons, note])
+        let stack = UIStackView(arrangedSubviews: [header, reason, fieldsStack, openButton, failure, buttons, note])
         stack.axis = .vertical
         stack.spacing = 10
         stack.setCustomSpacing(14, after: reason)
@@ -104,6 +111,7 @@ final class SecretPanel: UIView, UITextFieldDelegate {
         guard request != prompt else { return }
         prompt = request
         answered = false
+        failure.isHidden = true
         header.text = request.label.isEmpty ? "Secret requested" : request.label
         reason.text = request.reason
         reason.isHidden = request.reason.isEmpty
@@ -171,8 +179,14 @@ final class SecretPanel: UIView, UITextFieldDelegate {
             values = v
         }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        onAnswer?(values)
+        let sent = onAnswer?(values) ?? false
         values = nil
+        if !sent {
+            // Not delivered: the request is still open, so let them retry.
+            answered = false
+            failure.isHidden = false
+            onHeightChange?()
+        }
         inputs.forEach { $0.field.text = nil }
         endEditing(true)
         refreshSave()
