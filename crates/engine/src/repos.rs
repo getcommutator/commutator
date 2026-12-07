@@ -2048,17 +2048,24 @@ fn linux_drives(mounts: &str) -> Vec<DriveEntry> {
     drives
 }
 
-/// Probe the drive letters. `exists` on a wedged network letter can hang —
-/// covered by the caller's disposable-worker timeout.
+/// The drive letters Windows has assigned, from `GetLogicalDrives`' bitmask:
+/// no I/O, so a disconnected network letter or an empty optical drive can't
+/// stall the listing past its timeout (probing each letter did, and the
+/// picker then offered Home alone).
 #[cfg(windows)]
 fn windows_drives() -> Vec<DriveEntry> {
+    let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    drives_from_mask(mask)
+}
+
+#[cfg(any(windows, test))]
+fn drives_from_mask(mask: u32) -> Vec<DriveEntry> {
     ('A'..='Z')
-        .filter_map(|letter| {
-            let path = format!("{letter}:\\");
-            std::path::Path::new(&path).exists().then(|| DriveEntry {
-                name: format!("{letter}:"),
-                path,
-            })
+        .zip(0..)
+        .filter(|(_, bit)| mask & (1 << bit) != 0)
+        .map(|(letter, _)| DriveEntry {
+            name: format!("{letter}:"),
+            path: format!("{letter}:\\"),
         })
         .collect()
 }
@@ -3324,6 +3331,15 @@ tmpfs /run tmpfs rw 0 0
         assert_eq!(unescape_mount_point("/media/tab\\011x"), "/media/tab\tx");
         assert_eq!(unescape_mount_point("/media/plain"), "/media/plain");
         assert_eq!(unescape_mount_point("/media/tail\\"), "/media/tail\\");
+    }
+
+    #[test]
+    fn windows_drive_letters_come_from_the_logical_drive_mask() {
+        let paths: Vec<String> = super::drives_from_mask(0b1000_0000_0000_0000_0000_1100)
+            .into_iter()
+            .map(|d| d.path)
+            .collect();
+        assert_eq!(paths, vec![r"C:\", r"D:\", r"X:\"]);
     }
 
     #[tokio::test]
