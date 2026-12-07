@@ -1353,7 +1353,14 @@ impl SessionsEngine {
             return Ok(String::new());
         }
         tracing::debug!(target: "first_word", chat = %chat_id, "dispatch: fresh run");
-        let harness = self.inner.registry.resolve(harness_id)?;
+        // The site's films (`record_frames` in commutator-ui): `COMMUTATOR_MOCK_RUNS` sends every
+        // run to the mock, whose scripted reply streams with no agent installed and no project
+        // on disk; `COMMUTATOR_MOCK_DELAY_MS` paces it.
+        let harness = if std::env::var_os("COMMUTATOR_MOCK_RUNS").is_some() {
+            self.inner.registry.resolve(HarnessId::Mock)?
+        } else {
+            self.inner.registry.resolve(harness_id)?
+        };
         let handle = self.doc_handle(chat_id)?;
         let user_id = message_id.unwrap_or_else(new_id);
         let revival = {

@@ -325,7 +325,7 @@ fn capture_main_window_from_env(window: gpui::WindowHandle<shell::Shell>, cx: &m
                 .await;
         }
         if let Some(dir) = std::env::var_os("COMMUTATOR_CAPTURE_FRAMES") {
-            record_frames(window, dir.into(), cx).await;
+            record_frames(window, dir.into(), capture_size, cx).await;
             let _ = cx.update(|cx| cx.quit());
             return;
         }
@@ -349,7 +349,12 @@ fn capture_main_window_from_env(window: gpui::WindowHandle<shell::Shell>, cx: &m
 /// `{"length": ms, "fps": 30, "events": [{"at": ms, "move" | "down" | "up": [x, y]} | {"at": ms, "key": "a"}]}`,
 /// positions in window points. The OS draws the pointer, so the film draws its own from the script.
 #[cfg(feature = "appshots-fixture")]
-async fn record_frames(window: gpui::AnyWindowHandle, dir: PathBuf, cx: &mut gpui::AsyncApp) {
+async fn record_frames(
+    window: gpui::AnyWindowHandle,
+    dir: PathBuf,
+    size: Option<gpui::Size<gpui::Pixels>>,
+    cx: &mut gpui::AsyncApp,
+) {
     use gpui::{
         Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
         PlatformInput, point,
@@ -375,6 +380,8 @@ async fn record_frames(window: gpui::AnyWindowHandle, dir: PathBuf, cx: &mut gpu
     });
     let start = std::time::Instant::now();
     let mut n = 0;
+    // A move while the button is down drags; one without the button cancels a click.
+    let mut pressed = false;
     loop {
         let ms = start.elapsed().as_millis() as u64;
         if ms > length {
@@ -395,13 +402,14 @@ async fn record_frames(window: gpui::AnyWindowHandle, dir: PathBuf, cx: &mut gpu
                     window.dispatch_event(
                         PlatformInput::MouseMove(MouseMoveEvent {
                             position,
-                            pressed_button: None,
+                            pressed_button: pressed.then_some(MouseButton::Left),
                             modifiers,
                         }),
                         cx,
                     );
                 }
                 if let Some(position) = at("down") {
+                    pressed = true;
                     window.dispatch_event(
                         PlatformInput::MouseDown(MouseDownEvent {
                             button: MouseButton::Left,
@@ -414,6 +422,7 @@ async fn record_frames(window: gpui::AnyWindowHandle, dir: PathBuf, cx: &mut gpu
                     );
                 }
                 if let Some(position) = at("up") {
+                    pressed = false;
                     window.dispatch_event(
                         PlatformInput::MouseUp(MouseUpEvent {
                             button: MouseButton::Left,
@@ -424,21 +433,36 @@ async fn record_frames(window: gpui::AnyWindowHandle, dir: PathBuf, cx: &mut gpu
                         cx,
                     );
                 }
+                // A character types itself; a longer name ("enter", "escape") presses that key.
                 if let Some(text) = event["key"].as_str() {
-                    let key = match text {
-                        " " => "space".to_string(),
-                        text => text.to_lowercase(),
-                    };
-                    let shift = text != key && text != " ";
-                    window.dispatch_keystroke(
+                    let keystroke = if text.chars().count() > 1 {
                         Keystroke {
-                            modifiers: Modifiers { shift, ..modifiers },
+                            modifiers,
+                            key: text.to_string(),
+                            key_char: None,
+                        }
+                    } else {
+                        let key = match text {
+                            " " => "space".to_string(),
+                            text => text.to_lowercase(),
+                        };
+                        Keystroke {
+                            modifiers: Modifiers {
+                                shift: text != key && text != " ",
+                                ..modifiers
+                            },
                             key,
                             key_char: Some(text.to_string()),
-                        },
-                        cx,
-                    );
+                        }
+                    };
+                    window.dispatch_keystroke(keystroke, cx);
                 }
+            }
+            // A tiling window manager may stretch the window again mid-film.
+            if let Some(size) = size
+                && window.viewport_size() != size
+            {
+                window.resize(size);
             }
             window.draw(cx).clear();
             if let Ok(image) = window.render_to_image() {
