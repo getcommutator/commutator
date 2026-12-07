@@ -23,6 +23,8 @@ const MAX_TIMEOUT_SECS: u64 = 3600;
 const POLL: Duration = Duration::from_secs(1);
 /// Grace past the request's own timeout, for the engine to settle it.
 const GRACE_SECS: u64 = 5;
+/// The engine's refusal for a request it doesn't hold.
+const UNKNOWN_REQUEST: &str = "No such secret request";
 
 pub(super) fn catalog() -> Vec<ToolDef> {
     vec![ToolDef {
@@ -104,12 +106,27 @@ fn shape(report: Value, fields: &[SecretField]) -> Value {
             .or_else(|| files.as_object().and_then(|f| f.values().next()));
         out.insert("file".into(), file.cloned().unwrap_or(Value::Null));
     } else {
-        out.insert("files".into(), files);
+        // Only plain fields: no files to name.
+        if files.as_object().is_some_and(|f| !f.is_empty()) {
+            out.insert("files".into(), files);
+        }
         if let Some(values) = values {
             out.insert("values".into(), Value::Object(values.clone()));
         }
     }
     Value::Object(out)
+}
+
+/// What the agent sees for one poll of the request. One the engine no
+/// longer knows (it restarted mid-wait) was never answered.
+fn polled(report: Result<Value, RpcError>, fields: &[SecretField]) -> Result<Value, String> {
+    let report = match report {
+        Err(error) if error.to_string().contains(UNKNOWN_REQUEST) => {
+            json!({ "status": "cancelled" })
+        }
+        report => report.map_err(plain)?,
+    };
+    Ok(shape(report, fields))
 }
 
 fn plain(error: RpcError) -> String {
@@ -174,10 +191,10 @@ impl Tools {
                     methods::GET_SECRET_REQUEST,
                     json!({ "chatId": chat_id, "id": id }),
                 )
-                .await
-                .map_err(plain)?;
-            if report["status"] != "pending" || Instant::now() >= until {
-                return Ok(shape(report, &args.fields));
+                .await;
+            let shown = polled(report, &args.fields)?;
+            if shown["status"] != "pending" || Instant::now() >= until {
+                return Ok(shown);
             }
             tokio::time::sleep(POLL).await;
         }
@@ -225,6 +242,45 @@ mod tests {
         assert_eq!(
             shape(report, &fields),
             json!({ "status": "saved", "files": { "key": "/k" }, "values": { "user": "me" } })
+        );
+    }
+
+    #[test]
+    fn only_plain_fields_come_back_without_files() {
+        // The engine leaves an empty `files` out.
+        let report = json!({ "status": "saved", "values": { "user": "me", "org": "acme" } });
+        let fields = [field("user", false), field("org", false)];
+        assert_eq!(
+            shape(report, &fields),
+            json!({ "status": "saved", "values": { "user": "me", "org": "acme" } })
+        );
+        let report = json!({ "status": "saved", "values": { "user": "me" } });
+        assert_eq!(
+            shape(report, &[field("user", false)]),
+            json!({ "status": "saved", "values": { "user": "me" } })
+        );
+    }
+
+    /// The engine forgot the request mid-wait (it restarted): not answered.
+    #[test]
+    fn a_forgotten_request_reads_cancelled() {
+        // In process, and as it reads over the wire.
+        for error in [
+            RpcError::BadParams("No such secret request".into()),
+            RpcError::Failed("bad params: No such secret request".into()),
+        ] {
+            assert_eq!(
+                polled(Err(error), &[]),
+                Ok(json!({ "status": "cancelled", "note": "Not answered" }))
+            );
+        }
+        assert_eq!(
+            polled(Err(RpcError::Failed("boom".into())), &[]),
+            Err("boom".to_owned())
+        );
+        assert_eq!(
+            polled(Ok(json!({ "status": "declined" })), &[]),
+            Ok(json!({ "status": "declined", "note": "The person declined" }))
         );
     }
 
