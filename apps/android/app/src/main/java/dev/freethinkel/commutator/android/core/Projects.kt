@@ -188,6 +188,29 @@ fun activityGroups(rows: List<SessionRow>, owner: Map<String, ProjectTree>): Lis
  * monogram until the next try, five minutes on. Main thread only.
  */
 object ProjectArt {
+    /** The artwork without its transparent margin, squared (iOS's): icons padded inside
+     *  their canvas drew smaller than the monograms beside them. */
+    private fun trimmed(bitmap: android.graphics.Bitmap): android.graphics.Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        val px = IntArray(w * h)
+        bitmap.getPixels(px, 0, w, 0, 0, w, h)
+        var minX = w; var minY = h; var maxX = -1; var maxY = -1
+        for (y in 0 until h) for (x in 0 until w) {
+            if ((px[y * w + x] ushr 24) > 8) {
+                if (x < minX) minX = x; if (x > maxX) maxX = x
+                if (y < minY) minY = y; if (y > maxY) maxY = y
+            }
+        }
+        if (maxX < minX) return bitmap
+        // Square around the opaque part's centre, kept inside the canvas.
+        val side = minOf(maxOf(maxX - minX, maxY - minY) + 1, minOf(w, h))
+        val x = ((minX + maxX + 1 - side) / 2).coerceIn(0, w - side)
+        val y = ((minY + maxY + 1 - side) / 2).coerceIn(0, h - side)
+        if (side == minOf(w, h) && x == 0 && y == 0) return bitmap
+        return android.graphics.Bitmap.createBitmap(bitmap, x, y, side, side)
+    }
+
     // ponytail: no SVG (BitmapFactory can't decode it); add a renderer when a project needs one.
     private val paths = listOf(
         "public/apple-touch-icon.png", "apple-touch-icon.png", "public/favicon.png",
@@ -221,7 +244,7 @@ object ProjectArt {
                 val bytes = runCatching { client.readAttachment(tree.deviceId, tree.path + "/" + p) }.getOrNull() ?: continue
                 // As the desktop: the first file found decides, even a corrupt one.
                 val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@launch
-                art[key] = bitmap.asImageBitmap()
+                art[key] = trimmed(bitmap).asImageBitmap()
                 tried.remove(key)
                 return@launch
             }
