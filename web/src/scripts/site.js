@@ -130,3 +130,80 @@ function draw() { drawHero(); drawFields(); drawMark() }
 document.fonts ? document.fonts.ready.then(draw) : draw()
 addEventListener('resize', draw)
 matchMedia('(prefers-color-scheme: light)').addEventListener('change', draw)
+
+// The hero film (scripts/film), drawn through a shader as if filmed off a monitor: the lens's colour fringe widening
+// to the edges, the screen's RGB stripes and every other row a shade darker (each averaging out, so the picture keeps
+// its brightness), a soft dark band rolling down, and a fresh grain each frame. Without WebGL2 the plain video shows;
+// under reduced motion it holds its first frame.
+const film = document.querySelector('.film')
+if (film) filmShader(film)
+function filmShader(box) {
+  const video = box.querySelector('video'), canvas = box.querySelector('canvas')
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { video.removeAttribute('autoplay'); video.pause(); return }
+  const gl = canvas.getContext('webgl2', { alpha: false, antialias: false })
+  if (!gl) return
+  const shader = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s }
+  const prog = gl.createProgram()
+  gl.attachShader(prog, shader(gl.VERTEX_SHADER, `#version 300 es
+    in vec2 pos; out vec2 uv;
+    void main() { uv = pos * vec2(0.5, -0.5) + 0.5; gl_Position = vec4(pos, 0.0, 1.0); }`))
+  gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, `#version 300 es
+    precision highp float;
+    in vec2 uv; out vec4 color;
+    uniform sampler2D frame;
+    uniform float time, seed, rows;
+    float grain(vec2 p) {
+      p = fract(p * vec2(0.1031, 0.1030));
+      p += dot(p, p.yx + 33.33);
+      return fract((p.x + p.y) * p.x);
+    }
+    void main() {
+      vec2 spread = (uv - 0.5) * 0.002;
+      vec3 c = vec3(texture(frame, uv + spread).r, texture(frame, uv).g, texture(frame, uv - spread).b);
+      vec2 px = floor(gl_FragCoord.xy);
+      float col = mod(px.x, 3.0);
+      c *= mix(vec3(1.0), 3.0 * vec3(col == 0.0, col == 1.0, col == 2.0), 0.06);
+      c *= 1.0 + 0.03 * (0.5 - mod(px.y, 2.0));
+      float y = fract(1.0 - gl_FragCoord.y / rows - time / 8.0);
+      c *= 1.0 - 0.04 * exp(-pow((y - 0.5) * 5.0, 2.0));
+      vec2 q = px + seed * vec2(97.3, 61.1);
+      c += (grain(q) + grain(q + vec2(41.7, 23.9)) - 1.0) * 0.045;
+      color = vec4(c, 1.0);
+    }`))
+  gl.linkProgram(prog)
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return
+  gl.useProgram(prog)
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW)
+  const pos = gl.getAttribLocation(prog, 'pos')
+  gl.enableVertexAttribArray(pos)
+  gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0)
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]])
+    gl.texParameteri(gl.TEXTURE_2D, k, v)
+  const u = n => gl.getUniformLocation(prog, n)
+  const [time, seed, rows] = [u('time'), u('seed'), u('rows')]
+
+  // drawn only while on screen, at most 30 times a second
+  let visible = false, last = 0
+  new IntersectionObserver(([e]) => {
+    visible = e.isIntersecting
+    visible ? video.play().catch(() => {}) : video.pause()
+    if (visible) requestAnimationFrame(frame)
+  }).observe(box)
+  function frame(now) {
+    if (!visible) return
+    requestAnimationFrame(frame)
+    if (now - last < 33 || video.readyState < 2) return
+    last = now
+    const dpr = Math.min(devicePixelRatio || 1, 2)
+    const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr)
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; gl.viewport(0, 0, w, h) }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video)
+    gl.uniform1f(time, now / 1000)
+    gl.uniform1f(seed, Math.random() * 100)
+    gl.uniform1f(rows, h)
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+    box.classList.add('live')
+  }
+}

@@ -150,7 +150,11 @@ nav .links { margin-left: auto; display: flex; align-items: center; gap: 16px; }
   background: var(--card); border: 1px solid var(--line); border-right: 0; border-radius: 18px 0 0 18px;
   box-shadow: 0 40px 120px -40px var(--shadow);
 }
-.shot img { width: 100%; max-width: 1400px; border-radius: 10px 0 0 10px; }
+/* the hero film: the video, and over it a canvas that draws it through the monitor shader (site.js) */
+.film { position: relative; max-width: 1400px; aspect-ratio: 8 / 5; overflow: hidden; border-radius: 10px 0 0 10px; background: #fdfdfd; }
+.film video, .film canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.film canvas { opacity: 0; }
+.film.live canvas { opacity: 1; }
 .frame { padding: clamp(16px, 4vw, 56px) clamp(12px, 4vw, 56px) 0; }
 .frame img { position: relative; width: 100%; }
 

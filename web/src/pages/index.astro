@@ -1,0 +1,38 @@
+---
+import Base from '../layouts/Base.astro'
+import Nav from '../components/Nav.astro'
+import Hero from '../components/Hero.astro'
+import Shot from '../components/Shot.astro'
+import Features from '../components/Features.astro'
+import Tools from '../components/Tools.astro'
+import Agents from '../components/Agents.astro'
+import Automation from '../components/Automation.astro'
+import Phone from '../components/Phone.astro'
+import Downloads from '../components/Downloads.astro'
+import Faq from '../components/Faq.astro'
+import Footer from '../components/Footer.astro'
+import '../styles/style.css'
+---
+<Base
+  title="The open-source workspace for coding agents"
+  description="Commutator is an open-source workspace for coding agents. Run the Claude Code, Codex or Cursor you already pay for on your own machines, and drive them from the desktop or your phone. No VPN, no terminal scraping, no extra tokens."
+  ogDescription="An open-source workspace for Claude Code, Codex, Cursor and more. Agents run on your machines; you drive them from the desk or the phone."
+>
+  <Fragment slot="head">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Geist+Mono&display=swap">
+  </Fragment>
+  <Nav />
+  <Hero />
+  <Shot />
+  <Features />
+  <Tools />
+  <Agents />
+  <Automation />
+  <Phone />
+  <Downloads />
+  <Faq />
+  <Footer />
+  <script>import '../scripts/site.js'</script>
+</Base>

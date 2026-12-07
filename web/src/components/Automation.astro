@@ -1,0 +1,37 @@
+<section class="sect" id="automation">
+  <div class="wrap">
+    <p class="eyebrow"><span>04</span>Automation</p>
+    <div class="head">
+      <h2><span>Agents run agents.</span> On any of your machines.</h2>
+      <div class="head-side">
+        <p>Every agent Commutator starts gets its MCP server: it can open chats on your other machines, message them, wait for their turns and run commands there. Outside the app, <code>commutator mcp</code> serves the same tools to any agent.</p>
+      </div>
+    </div>
+    <div class="bento">
+      <div class="card feature w6">
+        <div class="vig" aria-hidden="true">
+          <canvas class="dither"></canvas>
+          <div class="mock agents">
+            <div class="m-row"><i class="dot done"></i><b>create_chat</b><span>mac-studio · Claude Code · iOS build</span><em>started</em></div>
+            <div class="m-row"><i class="dot done"></i><b>create_chat</b><span>build-box · Codex · Android APK</span><em>started</em></div>
+            <div class="m-row"><i class="dot working"></i><b>wait_for_turn</b><span>2 chats</span><em class="run">waiting</em></div>
+            <div class="m-row"><i class="dot"></i><b>read_chat</b><span>build-box · last turn</span><em>next</em></div>
+          </div>
+        </div>
+        <h3>From another agent</h3>
+        <p>Ask one chat to split the work, and it starts the others where they belong, each in its own worktree, then reads what they did.</p>
+      </div>
+      <div class="card feature w6">
+        <div class="vig" aria-hidden="true">
+          <canvas class="dither"></canvas>
+          <pre class="mock term"><b>$</b> commutator daemon install
+<i>Installed and started commutator.service</i>
+<b>$</b> claude mcp add commutator -- commutator mcp
+<b>$</b> <span class="caret"></span></pre>
+        </div>
+        <h3>From the terminal</h3>
+        <p>Keep the engine running as a service without the window, and hand the same tools to an agent you run in a terminal.</p>
+      </div>
+    </div>
+  </div>
+</section>

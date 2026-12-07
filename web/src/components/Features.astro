@@ -1,0 +1,104 @@
+<section class="sect" id="features">
+  <div class="wrap">
+    <p class="eyebrow"><span>01</span>Why</p>
+    <div class="head">
+      <h2><span>Not another agent.</span> A better way to run yours.</h2>
+      <div class="head-side">
+        <p>The agent stays the one you chose, with your plan, your logins and your config. Commutator changes how you reach it: structured, native, from any device.</p>
+      </div>
+    </div>
+    <div class="bento">
+      <div class="card feature w4">
+        <div class="vig" aria-hidden="true">
+          <canvas class="dither"></canvas>
+          <div class="mock agents">
+            <div class="m-row"><i class="dot"></i><b>thinking</b><span>Two sources for the catalog…</span><em>4s</em></div>
+            <div class="m-row"><i class="dot done"></i><b>read</b><span>crates/client/src/catalog.rs</span><em>1 file</em></div>
+            <div class="m-row"><i class="dot done"></i><b>edit</b><span>crates/ui/src/markdown/veil.rs</span><em><u>+31</u> <s>−4</s></em></div>
+            <div class="m-row"><i class="dot working"></i><b>run</b><span>cargo test -p commutator-ui veil</span><em class="run">running</em></div>
+            <div class="m-row"><i class="dot blocked"></i><b>ask</b><span>Which device serves the catalog?</span><em class="warn">3 options</em></div>
+          </div>
+        </div>
+        <h3>Real protocols, not a scraped terminal</h3>
+        <p>Commutator talks to agents over ACP and Claude Code’s and Codex’s own protocols, so every turn arrives as structure: reasoning, tool calls, diffs, questions with buttons. No ANSI noise, no TUI squeezed onto a phone screen.</p>
+      </div>
+      <div class="card feature w4">
+        <div class="vig" aria-hidden="true">
+          <canvas class="dither"></canvas>
+          <div class="mock tree">
+            <div class="m-row"><b>iPhone</b><em>LTE, any network</em></div>
+            <div class="m-row sub"><span>↓ relay</span><em>outbound only</em></div>
+            <div class="m-row"><b>mac-studio</b><em>home Wi-Fi</em></div>
+            <div class="m-row sub"><span>open ports</span><em><u>none</u></em></div>
+            <div class="m-row sub"><span>VPN, Tailscale</span><em><u>not needed</u></em></div>
+          </div>
+        </div>
+        <h3>No Tailscale, no VPN, no open ports</h3>
+        <p>Each machine and each phone connects out to the relay and finds the others through your Google account. It works from any network, with nothing to forward and no SSH keys to carry around.</p>
+      </div>
+      <div class="card feature w4">
+        <div class="vig" aria-hidden="true">
+          <canvas class="dither"></canvas>
+          <div class="mock tree">
+            <div class="m-row"><b>Claude Code</b><em>the same CLI</em></div>
+            <div class="m-row sub"><span>plan</span><em>Claude Max</em></div>
+            <div class="m-row sub"><span>API key</span><em><u>not needed</u></em></div>
+            <div class="m-row sub"><span>model, context, limits</span><em>as in the TUI</em></div>
+            <div class="m-row"><b>Codex</b><em>ChatGPT Plus</em></div>
+          </div>
+        </div>
+        <h3>Same agent, same tokens</h3>
+        <p>It runs the very Claude Code or Codex you’d run in a terminal, on the plan you already pay for. No wrapper model and no extra requests: a turn costs what it costs in the TUI.</p>
+      </div>
+      <div class="card feature w4">
+        <div class="vig" aria-hidden="true">
+          <canvas class="dither"></canvas>
+          <div class="stack">
+            <span class="tile big" style="--x: 50%; --y: 50%; --r: -3deg; --c: var(--ink); --ic: url(/assets/tech/rust.svg); --d: 0.00s"><i></i>Rust core</span>
+            <span class="tile" style="--x: 18%; --y: 22%; --r: -7deg; --c: #4f8ef7; --ic: url(/assets/tech/zedindustries.svg); --d: 0.35s"><i></i>GPUI</span>
+            <span class="tile" style="--x: 49%; --y: 12%; --r: 4deg; --c: var(--ink); --ic: url(/assets/tech/apple.svg); --d: 0.70s"><i></i>macOS</span>
+            <span class="tile" style="--x: 82%; --y: 20%; --r: 7deg; --c: var(--ink); --ic: url(/assets/tech/linux.svg); --d: 1.05s"><i></i>Linux</span>
+            <span class="tile" style="--x: 15%; --y: 60%; --r: 5deg; --c: #f05138; --ic: url(/assets/tech/swift.svg); --d: 1.40s"><i></i>Swift · UIKit</span>
+            <span class="tile" style="--x: 85%; --y: 56%; --r: -6deg; --c: #7f52ff; --ic: url(/assets/tech/kotlin.svg); --d: 1.75s"><i></i>Kotlin</span>
+            <span class="tile" style="--x: 27%; --y: 81%; --r: -4deg; --c: #34a853; --ic: url(/assets/tech/android.svg); --d: 2.10s"><i></i>Android</span>
+            <span class="tile" style="--x: 72%; --y: 80%; --r: 4deg; --c: #4285f4; --ic: url(/assets/tech/jetpackcompose.svg); --d: 2.45s"><i></i>Compose</span>
+            <span class="tile no" style="--x: 30%; --y: 38%; --r: 6deg; --c: var(--faint); --ic: url(/assets/tech/electron.svg); --d: .9s" title="No Electron"><i></i><s>Electron</s></span>
+            <span class="chip" style="--x: 71%; --y: 36%; --r: -5deg; --d: 1.6s">no web view</span>
+          </div>
+        </div>
+        <h3>Native everywhere, Rust underneath</h3>
+        <p>No web view anywhere. The desktop is drawn on the GPU with GPUI, Zed’s framework; the phones are UIKit and Compose over a shared Rust core that lays out the transcript. A chat hundreds of turns long scrolls as smoothly as a short one.</p>
+      </div>
+      <div class="card feature w4">
+        <div class="vig" aria-hidden="true">
+          <canvas class="dither"></canvas>
+          <div class="mock agents">
+            <div class="m-row"><i class="dot"></i><b>MacBook Pro</b><span>lid closed</span><em>asleep</em></div>
+            <div class="m-row"><i class="dot working"></i><b>mac-studio</b><span>2 running · Claude, Codex</span><em class="run">working</em></div>
+            <div class="m-row"><i class="dot working"></i><b>build-box</b><span>Linux · systemd service</span><em class="run">working</em></div>
+            <div class="m-row"><i class="dot blocked"></i><b>iPhone</b><span>Claude Code is waiting</span><em class="warn">push</em></div>
+          </div>
+        </div>
+        <h3>Close the laptop, the agent keeps going</h3>
+        <p>The engine runs as a background service, on a Mac at home or a Linux server. Start a task at your desk and follow it from the train; your phone gets a push when it finishes or needs you.</p>
+      </div>
+      <div class="card feature w4">
+        <div class="vig" aria-hidden="true">
+          <canvas class="dither"></canvas>
+          <div class="mock tree">
+            <div class="m-row"><b>your code</b><em>stays on your machine</em></div>
+            <div class="m-row sub"><span>the agent</span><em>runs there too</em></div>
+            <div class="m-row sub"><span>the relay</span><em>passes traffic</em></div>
+            <div class="m-row"><b>license</b><em>MIT</em></div>
+          </div>
+        </div>
+        <h3>Your code stays yours</h3>
+        <p>Agents and repositories never leave your machines; the server only signs devices in and relays between them.</p>
+      </div>
+    </div>
+    <ul class="also">
+      <li>A git checkpoint on every turn</li>
+      <li>Worktrees named after the chat</li>
+    </ul>
+  </div>
+</section>

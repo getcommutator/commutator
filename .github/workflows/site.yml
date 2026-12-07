@@ -1,0 +1,39 @@
+# The landing: web/ (Astro) builds into site/, which kuzyo pulls from main every minute and serves as is.
+# A push that changes web/ builds it and commits site/ back to main.
+name: site
+
+on:
+  push:
+    branches: [main]
+    paths: ['web/**', '.github/workflows/site.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: site
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - name: Commit the build
+        run: |
+          git add -A site
+          if git diff --cached --quiet; then echo "site/ unchanged"; exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Site: build of ${GITHUB_SHA::7}"
+          git pull --rebase origin main
+          git push origin HEAD:main

@@ -1,0 +1,13 @@
+<section class="sect" id="faq">
+  <div class="wrap faq">
+    <div class="head"><p class="eyebrow"><span>07</span>Questions</p><h2><span>Questions,</span> answered.</h2></div>
+    <div class="faq-list">
+        <details><summary>Is it free?</summary><p>Yes. Commutator is open source under MIT, with nothing to buy. The agents bill as they always do: your Claude or ChatGPT plan, or your API key.</p></details>
+        <details><summary>Does it use my plan or an API key?</summary><p>Whatever the agent’s CLI is signed in with. Commutator runs the official Claude Code, Codex or Cursor CLI on your machine, so a Claude Max or ChatGPT plan works as it does in a terminal.</p></details>
+        <details><summary>Does my code leave my machines?</summary><p>Agents and repositories stay where they run. The relay forwards the app’s traffic between your devices over TLS; it isn’t end-to-end encrypted. A dev server’s preview goes peer to peer over WebRTC and never passes through the relay.</p></details>
+        <details><summary>Do I need Tailscale, a VPN or open ports?</summary><p>No. Every machine and every phone connects out to the relay and finds the others through your Google account.</p></details>
+        <details><summary>Can it run without the desktop app?</summary><p>Yes. <code>commutator daemon install</code> runs the engine as a launchd service on a Mac or a systemd user service on Linux, with no window. Your phone and your other machines reach it through the relay.</p></details>
+        <details><summary>Which agents does it support?</summary><p>Claude Code, Codex, Cursor, Devin, Grok, Hermes, Pi, OpenCode, Antigravity, Muse Code and fx, plus any agent in the Agent Client Protocol registry.</p></details>
+    </div>
+  </div>
+</section>

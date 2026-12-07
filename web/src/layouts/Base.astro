@@ -1,0 +1,33 @@
+---
+// Every page's <head>: title, description and the Open Graph card (generated at build, src/pages/assets/og.png.ts).
+interface Props {
+  title: string
+  description?: string
+  ogTitle?: string
+  ogDescription?: string
+}
+const { title, description, ogTitle = title, ogDescription = description } = Astro.props
+const ogImage = new URL('/assets/og.png', Astro.site).href
+---
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+{description && <meta name="description" content={description}>}
+<meta name="color-scheme" content="dark light">
+<meta property="og:title" content={ogTitle}>
+{ogDescription && <meta property="og:description" content={ogDescription}>}
+<meta property="og:image" content={ogImage}>
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/assets/icon.png">
+<link rel="apple-touch-icon" href="/assets/icon.png">
+<slot name="head" />
+</head>
+<body>
+<slot />
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "name": "commutator-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@fontsource/inter": "5.3.1",
+    "astro": "7.4.14",
+    "satori": "0.64.3",
+    "sharp": "^0.34.0"
+  }
+}
