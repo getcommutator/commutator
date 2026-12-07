@@ -292,25 +292,30 @@ impl Render for NativeMenuView {
             a: 1.0,
             ..Theme::of(cx).bg
         };
+        // The root always fills the window, so it can't say how big the card
+        // is; an absolute child sizes to its content, and the window follows.
         div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .rounded(px(super::CARD_RADIUS))
-            .bg(backing)
-            .child(card)
+            .size_full()
             .child(
-                // The card sizes itself; the window follows.
-                canvas(
-                    |_, _, _| (),
-                    |bounds, _, window, _| {
-                        if bounds.size != window.viewport_size() {
-                            window.resize(bounds.size);
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0(),
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .rounded(px(super::CARD_RADIUS))
+                    .bg(backing)
+                    .child(card)
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            |bounds, _, window, _| {
+                                if bounds.size != window.viewport_size() {
+                                    window.resize(bounds.size);
+                                }
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    ),
             )
             .into_any_element()
     }
@@ -367,6 +372,10 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(windows(cx), 2, "the menu opens in a window of its own");
         assert!(menu.is_active());
+        let popup = menu.0.borrow().window.expect("the menu's window");
+        // The test platform resizes without a resize callback: read its bounds.
+        let fitted = cx.update(|_, cx| popup.update(cx, |_, window, _| window.bounds().size));
+        assert_eq!(fitted.ok(), Some(size(px(120.), px(80.))), "the window fits the card");
 
         // A press in the app window dismisses it, and its window goes.
         cx.simulate_mouse_down(point(px(5.), px(5.)), gpui::MouseButton::Left, Default::default());
