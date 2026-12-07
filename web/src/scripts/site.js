@@ -139,6 +139,11 @@ document.querySelectorAll('.film').forEach(filmShader)
 function filmShader(box) {
   const media = box.querySelector('video, img'), canvas = box.querySelector('canvas')
   const video = media.tagName === 'VIDEO' ? media : null
+  // a film recorded in both schemes: <source media> picks the video, this its poster. ponytail: picked once on
+  // load, so a scheme switch mid-visit keeps the film it started with until a reload
+  if (video?.dataset.posterDark && matchMedia('(prefers-color-scheme: dark)').matches) video.poster = video.dataset.posterDark
+  // a <picture> swaps its image when the scheme changes: upload the new one
+  if (!video) media.addEventListener('load', () => box.classList.remove('live'))
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) { video?.removeAttribute('autoplay'); video?.pause(); return }
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false })
   if (!gl) return

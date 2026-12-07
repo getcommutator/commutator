@@ -380,6 +380,7 @@ footer { padding-top: 120px; }
 .peek p { margin: 10px 0 32px; padding-right: 36px; max-width: 48ch; font-size: 15.5px; line-height: 1.6; color: var(--dim); }
 .peek .shot {
   position: relative; margin-top: auto; aspect-ratio: 1280 / 800; overflow: hidden; border-top-left-radius: 10px;
+  border: solid var(--line); border-width: 1px 0 0 1px;
 }
 @media (max-width: 600px) { .card.peek { padding: 24px 0 0 24px; } .peek h3, .peek p { padding-right: 24px; } }
 .facts { margin-top: 56px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px 32px; padding-top: 28px; border-top: 1px solid var(--line-soft); }

@@ -2,25 +2,29 @@
 # The landing's stills (web/public/assets/<scene>.webp): one shot of the app, its window's chrome drawn in (comp.py)
 # and laid on the desk under the films' lens (render.py). Needs what make.sh needs, and Google Chrome and Node for `browser`.
 #
-#   playground/film/still.sh [browser|pr|turn]
+#   [THEME=dark] playground/film/still.sh [browser|pr|turn]
+#
+# THEME=dark shoots the app dark into <scene>-dark.webp (the demo's stills; pr stays the fixture's light shot).
 set -eu
 scene=$1
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-out="$root/target/film/still-$scene"
+theme=${THEME:-light}
+sfx=; [ "$theme" = light ] || sfx="-$theme"
+out="$root/target/film/still-$scene$sfx"
 cd "$root"
 rm -rf "$out"
 mkdir -p "$out/frames"
 shot="$out/frames/f-00000-000000.png"
 
-# The demo workspace (light, opaque, no holiday dressing) recorded in site-shot while script.json plays.
+# The demo workspace ($theme, opaque, no holiday dressing) recorded in site-shot while script.json plays.
 demo() {
   cargo run -q -p commutator-client --example seed_desktop_demo -- "$out/demo"
-  python3 - "$out/demo/ui-settings.json" <<'EOF'
+  python3 - "$out/demo/ui-settings.json" "$theme" <<'EOF'
 import json, sys
 path = sys.argv[1]
 settings = json.load(open(path))
-settings.update(appearance="light", surface="opaque", holidayTree=False, garland=False)
+settings.update(appearance=sys.argv[2], surface="opaque", holidayTree=False, garland=False)
 json.dump(settings, open(path, "w"), indent=2)
 EOF
   cargo build -q -p commutator-ui --features appshots-fixture --example site-shot
@@ -90,9 +94,9 @@ json.dump([[el, az, dist, *plane(fx, fy), *plane(ax, ay)]], open(f"{out}/camera.
 EOF
 python3 "$here/comp.py" "$out"
 if [ -n "$flat" ]; then
-  magick "$out/comp/c-0001.png" -crop "$flat" +repage -resize 1280x -quality 86 "$root/web/public/assets/$scene.webp"
+  magick "$out/comp/c-0001.png" -crop "$flat" +repage -resize 1280x -quality 86 "$root/web/public/assets/$scene$sfx.webp"
 else
   FILM_SIZE=1600x832 blender -b -P "$here/render.py" -- "$out/comp" "$out"
-  magick "$out/f-0001.png" -quality 82 "$root/web/public/assets/$scene.webp"
+  magick "$out/f-0001.png" -quality 82 "$root/web/public/assets/$scene$sfx.webp"
 fi
-ls -l "$root/web/public/assets/$scene.webp"
+ls -l "$root/web/public/assets/$scene$sfx.webp"

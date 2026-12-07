@@ -4,14 +4,17 @@
 # then shot lying on a desk by a long lens in Blender (render.py). Needs Blender, ffmpeg (with libsvtav1),
 # ImageMagick and Python with Pillow.
 #
-#   playground/film/make.sh [hero|automations|diff|agents]
+#   [THEME=dark] playground/film/make.sh [hero|automations|diff|agents]
 #
+# THEME=dark records the app dark into <name>-dark.*, for the landing's dark scheme.
 # A scene holds its beats, pointer targets and camera shots; the look (desk, lens, focus) is render.py's.
 set -eu
 scene=${1:-hero}
+theme=${THEME:-light}
+sfx=; [ "$theme" = light ] || sfx="-$theme"
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-out="$root/target/film/$scene"
+out="$root/target/film/$scene$sfx"
 demo="$out/demo"
 # what the app opens on, the rendered size, the file it becomes, and how slowly the mock agent replies; flat is
 # the part of the window (capture pixels, WxH+X+Y) shown as is, no desk, left to bleed off its card
@@ -26,17 +29,18 @@ case $scene in
   agents) open="COMMUTATOR_OPEN_CHAT=chat-veil" size=1600x832 name=film-agents delay=600 flat=1280x800+0+690 ;;
   *) echo "unknown scene: $scene" >&2; exit 1 ;;
 esac
+name=$name$sfx
 cd "$root"
 rm -rf "$out"
 mkdir -p "$out"
 
-# The demo workspace, light and opaque, no holiday dressing.
+# The demo workspace in $theme, opaque, no holiday dressing.
 cargo run -q -p commutator-client --example seed_desktop_demo -- "$demo"
-python3 - "$demo/ui-settings.json" <<'EOF'
+python3 - "$demo/ui-settings.json" "$theme" <<'EOF'
 import json, sys
 path = sys.argv[1]
 settings = json.load(open(path))
-settings.update(appearance="light", surface="opaque", holidayTree=False, garland=False)
+settings.update(appearance=sys.argv[2], surface="opaque", holidayTree=False, garland=False)
 json.dump(settings, open(path, "w"), indent=2)
 EOF
 

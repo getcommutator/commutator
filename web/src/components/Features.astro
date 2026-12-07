@@ -9,7 +9,9 @@
         <h3>Every chat at a glance</h3>
         <p>Which chats are working, which finished and which wait on you, on every machine. The engine keeps them running as a service; your phone gets a push when one needs you.</p>
         <div class="shot"><div class="film">
-          <video muted loop playsinline autoplay preload="metadata" poster="assets/film-agents-poster.webp" width="1280" height="800" aria-label="Three chats get a message each from the sidebar; two run and finish, the third stops on a question and waits.">
+          <video muted loop playsinline autoplay preload="metadata" poster="assets/film-agents-poster.webp" data-poster-dark="assets/film-agents-dark-poster.webp" width="1280" height="800" aria-label="Three chats get a message each from the sidebar; two run and finish, the third stops on a question and waits.">
+            <source media="(prefers-color-scheme: dark)" src="assets/film-agents-dark.av1.mp4" type='video/mp4; codecs="av01.0.12M.10"'>
+            <source media="(prefers-color-scheme: dark)" src="assets/film-agents-dark.h264.mp4" type="video/mp4">
             <source src="assets/film-agents.av1.mp4" type='video/mp4; codecs="av01.0.12M.10"'>
             <source src="assets/film-agents.h264.mp4" type="video/mp4">
           </video>
@@ -20,7 +22,10 @@
         <h3>Turns as structure</h3>
         <p>Commutator speaks ACP and Claude Code’s and Codex’s own protocols, so a turn arrives as commands, diffs and questions you answer with a click.</p>
         <div class="shot"><div class="film">
-          <img src="assets/turn.webp" width="1280" height="800" loading="lazy" alt="A turn: the command the agent ran, opened, then its plan with checkboxes and the shell and JSON blocks.">
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="assets/turn-dark.webp">
+            <img src="assets/turn.webp" width="1280" height="800" loading="lazy" alt="A turn: the command the agent ran, opened, then its plan with checkboxes and the shell and JSON blocks.">
+          </picture>
           <canvas aria-hidden="true"></canvas>
         </div></div>
       </div>
