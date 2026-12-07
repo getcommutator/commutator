@@ -231,6 +231,8 @@ pub(super) enum NativeEvent {
     Favicon { page: String, url: String },
     /// A click landed in the page: GPUI's focus follows it there.
     Clicked,
+    /// A click landed on GPUI while the page still held AppKit's keyboard.
+    ClickedOutside,
     /// The Web Store's Add button asked for extension `id`.
     InstallExtension(String),
 }
@@ -508,6 +510,11 @@ impl NativePage {
                     .and_then(|content| content.hitTest(e.locationInWindow()));
                 if hit.is_some_and(|v| v.isDescendantOf(&monitor_view)) {
                     let _ = monitor_tx.try_send(NativeEvent::Clicked);
+                } else if has_focus(&monitor_view) {
+                    // GPUI hands the keyboard back only when its focus leaves
+                    // the page. A click on an input GPUI already had focused
+                    // changes nothing there, and the keys kept going here.
+                    let _ = monitor_tx.try_send(NativeEvent::ClickedOutside);
                 }
                 return event.as_ptr();
             }
