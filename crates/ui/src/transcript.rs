@@ -1103,6 +1103,14 @@ pub enum RowKind {
         header: SharedString,
         resolved: bool,
     },
+    /// An agent's request for a credential: one line naming it and where it
+    /// stands. The panel to answer it lives in the composer.
+    SecretChip {
+        /// `secret_outcome`: "Asked for <label>: waiting" / "saved" / ….
+        text: SharedString,
+        /// No longer pending.
+        settled: bool,
+    },
     ErrorChip {
         message: SharedString,
     },
@@ -1730,8 +1738,28 @@ pub fn rows_for_entry(
                             compact_fold: None,
                         });
                     }
-                    // Task 6 renders the secret request.
-                    MessagePart::Secret { .. } => {}
+                    MessagePart::Secret {
+                        id: part_id,
+                        label,
+                        status,
+                        ..
+                    } => {
+                        let text: SharedString = single_line(
+                            &commutator_proto::view::secret_outcome(label, *status),
+                        )
+                        .into();
+                        let settled = *status != commutator_proto::SecretStatus::Pending;
+                        rows.push(Row {
+                            id: format!("{}#{}", entry.id, part_id).into(),
+                            version: fnv1a(text.as_bytes()) << 1 | settled as u64,
+                            turn_start: false,
+                            kind: RowKind::SecretChip { text, settled },
+                            entry_id: entry_id.clone(),
+                            timestamp: None,
+                            copy_text: None,
+                            compact_fold: None,
+                        });
+                    }
                     MessagePart::Error {
                         id: part_id,
                         message,
@@ -8605,6 +8633,7 @@ impl Transcript {
             RowKind::InputChip { header, resolved } => {
                 input_chip(header.clone(), *resolved, &theme)
             }
+            RowKind::SecretChip { text, settled } => secret_chip(text.clone(), *settled, &theme),
             RowKind::GeneratedImage {
                 owner,
                 path,
@@ -10433,6 +10462,66 @@ fn switch_marker(
                         .text_color(theme.text_muted.opacity(0.7)),
                 )
                 .child(provider(to, to_harness)),
+        )
+        .into_any_element()
+}
+
+/// A passive one-line chip marking a credential the agent asked for, built
+/// like [`input_chip`]: a key tile, the medium "Secret" label, then the
+/// outcome line. Values never reach the transcript, so there is nothing more
+/// to show; the waiting line reads a step quieter than a settled one.
+fn secret_chip(text: SharedString, settled: bool, theme: &Theme) -> AnyElement {
+    div()
+        .py(px(4.0))
+        .w_full()
+        .child(
+            div()
+                .h(px(34.0))
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .overflow_hidden()
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(crate::theme::hairline(0.08))
+                .bg(crate::theme::ink(0.045))
+                .px(px(8.0))
+                .text_size(px(12.0))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(20.0))
+                        .rounded(px(6.0))
+                        .bg(crate::theme::ink(0.09))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            crate::icons::icon(crate::icons::KEY_MINIMALISTIC)
+                                .size(px(12.0))
+                                .text_color(theme.text_muted),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from("Secret")),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_color(if settled {
+                            theme.text.opacity(0.9)
+                        } else {
+                            theme.text_muted
+                        })
+                        .child(text),
+                ),
         )
         .into_any_element()
 }
@@ -14358,6 +14447,41 @@ mod tests {
         assert_eq!(visible.len(), 2);
         assert!(matches!(visible[0].kind, RowKind::ToolGroup { .. }));
         assert!(matches!(visible[1].kind, RowKind::Markdown { .. }));
+    }
+
+    #[test]
+    fn a_secret_request_is_one_chip_reading_its_status() {
+        use commutator_proto::SecretStatus;
+        let entry = |status| {
+            assistant(
+                "a1",
+                MessageStatus::Streaming,
+                vec![MessagePart::Secret {
+                    id: "sec-r1".into(),
+                    request_id: "r1".into(),
+                    label: "GitHub token".into(),
+                    reason: "To push".into(),
+                    url: None,
+                    fields: vec![],
+                    host_key: "key".into(),
+                    status,
+                }],
+            )
+        };
+        let pending = rows_for_entry(&entry(SecretStatus::Pending), false, false, &mut parse);
+        assert_eq!(pending.len(), 1);
+        let RowKind::SecretChip { text, settled } = &pending[0].kind else {
+            panic!("expected a secret chip");
+        };
+        assert_eq!(text.as_ref(), "Asked for GitHub token: waiting");
+        assert!(!settled);
+        let saved = rows_for_entry(&entry(SecretStatus::Saved), false, false, &mut parse);
+        let RowKind::SecretChip { text, settled } = &saved[0].kind else {
+            panic!("expected a secret chip");
+        };
+        assert_eq!(text.as_ref(), "Asked for GitHub token: saved");
+        assert!(settled);
+        assert_ne!(pending[0].version, saved[0].version, "the chip repaints");
     }
 
     #[test]

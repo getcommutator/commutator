@@ -7,7 +7,7 @@
 //! pending-input detection) lives in free functions/structs with unit tests;
 //! the gpui element only feeds them measurements.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -26,8 +26,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use commutator_doc::{MessagePart, MessageRole, SessionCommandPayload, SessionMessageEntry};
 use commutator_proto::{
-    FileSearchMatch, HarnessId, RunRequest, SandboxLevel, SlashCommand, UserInputAnswer,
-    UserInputQuestion, capabilities,
+    FileSearchMatch, HarnessId, RunRequest, SandboxLevel, SecretField, SecretStatus, SlashCommand,
+    UserInputAnswer, UserInputQuestion, capabilities,
 };
 use commutator_rpc::{RpcError, methods};
 
@@ -699,6 +699,103 @@ pub fn input_request_resolved(transcript: &[SessionMessageEntry], request_id: &s
             )
         })
     })
+}
+
+/// A credential an agent asked for, as the secret panel shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingSecret {
+    pub request_id: String,
+    pub label: String,
+    pub reason: String,
+    pub url: Option<String>,
+    pub fields: Vec<SecretField>,
+    /// The chat host's one-time public key the answer is sealed to.
+    pub host_key: String,
+}
+
+/// The pending secret request on the LAST assistant entry, as
+/// [`pending_input_request`] finds questions: a newer assistant entry
+/// supersedes it, and entries appended behind it (a steer) don't.
+pub fn pending_secret_request(transcript: &[SessionMessageEntry]) -> Option<PendingSecret> {
+    let entry = transcript
+        .iter()
+        .rev()
+        .find(|entry| entry.role == MessageRole::Assistant)?;
+    entry.parts.iter().rev().find_map(|part| match part {
+        MessagePart::Secret {
+            request_id,
+            label,
+            reason,
+            url,
+            fields,
+            host_key,
+            status: SecretStatus::Pending,
+            ..
+        } => Some(PendingSecret {
+            request_id: request_id.clone(),
+            label: label.clone(),
+            reason: reason.clone(),
+            url: url.clone(),
+            fields: fields.clone(),
+            host_key: host_key.clone(),
+        }),
+        _ => None,
+    })
+}
+
+/// Whether the transcript shows `request_id` settled (here or on another
+/// device) — the secret panel's release condition.
+fn secret_request_settled(transcript: &[SessionMessageEntry], request_id: &str) -> bool {
+    transcript.iter().any(|entry| {
+        entry.parts.iter().any(|part| {
+            matches!(
+                part,
+                MessagePart::Secret { request_id: rid, status, .. }
+                    if rid == request_id && *status != SecretStatus::Pending
+            )
+        })
+    })
+}
+
+/// The host an "Open …" button names. Only `https` links get the button.
+fn secret_url_host(url: &str) -> Option<String> {
+    let url = url::Url::parse(url).ok()?;
+    if url.scheme() != "https" {
+        return None;
+    }
+    url.host_str().map(str::to_owned)
+}
+
+/// The panel that stands in for the composer while an agent waits for a
+/// credential. Each field has its own input, masked when the field is secret.
+struct SecretPanel {
+    request: PendingSecret,
+    inputs: Vec<(SecretField, Entity<ComposerInput>)>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SecretPanel {
+    /// Every field's value by name, or `None` while any field is empty.
+    fn values(&self, cx: &App) -> Option<BTreeMap<String, String>> {
+        self.inputs
+            .iter()
+            .map(|(field, input)| {
+                let text = input.read(cx).text();
+                (!text.is_empty()).then(|| (field.name.clone(), text.to_owned()))
+            })
+            .collect()
+    }
+
+    /// Whether every field has a value (Save securely is live).
+    fn filled(&self, cx: &App) -> bool {
+        self.inputs.iter().all(|(_, input)| !input.read(cx).is_empty())
+    }
+
+    fn clear(&self, cx: &mut App) {
+        for (_, input) in &self.inputs {
+            input.update(cx, |input, cx| input.set_text("", cx));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -6077,6 +6174,9 @@ pub struct Composer {
     failure_key: Option<String>,
     wizard: Option<Wizard>,
     wizard_focus: FocusHandle,
+    /// The pending secret request's panel. A pending question outranks it:
+    /// it shows only while `wizard` is `None`.
+    secret: Option<SecretPanel>,
     /// Requests already answered locally (suppresses the panel until the doc
     /// frame marks them resolved).
     answered_requests: HashSet<String>,
@@ -6354,6 +6454,7 @@ impl Composer {
             failure: None,
             wizard: None,
             wizard_focus: cx.focus_handle(),
+            secret: None,
             answered_requests: HashSet::new(),
             failure_key: None,
             action_task: None,
@@ -6458,7 +6559,7 @@ impl Composer {
     }
 
     pub(crate) fn can_edit_queue_in_composer(&self) -> bool {
-        !self.sending && self.wizard.is_none()
+        !self.sending && self.wizard.is_none() && self.secret.is_none()
     }
 
     // ---- attachment staging (use-attachments.ts) ----
@@ -8577,6 +8678,8 @@ impl Composer {
             // so switching away and back must not erase the one visible
             // trace of a failed send.
             self.wizard = None;
+            // Typed values never follow the person to another chat.
+            self.secret = None;
             // Attachments stay stashed under their chat key (the map swap IS
             // the navigation); only the transient chrome resets.
             self.preview = None;
@@ -8678,6 +8781,7 @@ impl Composer {
                 }
             }
         }
+        self.sync_secret_panel(cx);
         let input_context = message_input_context(self.wizard.is_some());
         self.input
             .update(cx, |input, cx| input.set_key_context(input_context, cx));
@@ -9883,6 +9987,168 @@ impl Composer {
         cx.notify();
     }
 
+    /// Secret panel lifecycle, by the wizard's rules: it opens for a pending
+    /// request not answered here, and holds through a sync blip until the
+    /// request settles (here or on another device) or a non-empty transcript
+    /// shows it superseded.
+    fn sync_secret_panel(&mut self, cx: &mut Context<Self>) {
+        let pending = pending_secret_request(&self.state.read(cx).transcript);
+        match pending {
+            Some(request) if !self.answered_requests.contains(&request.request_id) => {
+                let same = self
+                    .secret
+                    .as_ref()
+                    .is_some_and(|panel| panel.request.request_id == request.request_id);
+                if !same {
+                    self.secret = Some(self.secret_panel(request, cx));
+                }
+            }
+            _ => {
+                let Some(panel) = self.secret.as_ref() else {
+                    return;
+                };
+                let id = &panel.request.request_id;
+                let transcript = &self.state.read(cx).transcript;
+                let released = secret_request_settled(transcript, id)
+                    || (!transcript.is_empty() && !self.answered_requests.contains(id));
+                if released {
+                    self.secret = None;
+                }
+            }
+        }
+    }
+
+    fn secret_panel(&mut self, request: PendingSecret, cx: &mut Context<Self>) -> SecretPanel {
+        let mut inputs = Vec::with_capacity(request.fields.len());
+        let mut subscriptions = Vec::with_capacity(request.fields.len());
+        for field in &request.fields {
+            let placeholder = SharedString::from(field.label.clone());
+            let input = cx.new(|cx| {
+                let input = ComposerInput::new(placeholder, cx)
+                    .with_single_line()
+                    .with_tab_stop();
+                if field.secret { input.with_masked() } else { input }
+            });
+            subscriptions.push(cx.subscribe(&input, |this: &mut Self, _, event, cx| {
+                match event {
+                    ComposerInputEvent::Submitted => this.secret_save(cx),
+                    ComposerInputEvent::Edited => cx.notify(),
+                    _ => {}
+                }
+            }));
+            inputs.push((field.clone(), input));
+        }
+        SecretPanel {
+            request,
+            inputs,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The secret panel is drawn: a pending question goes first.
+    fn secret_panel_shown(&self) -> bool {
+        self.wizard.is_none() && self.secret.is_some()
+    }
+
+    /// Save securely: only once every field has a value.
+    fn secret_save(&mut self, cx: &mut Context<Self>) {
+        if !self.secret_panel_shown() {
+            return;
+        }
+        let Some(values) = self.secret.as_ref().and_then(|panel| panel.values(cx)) else {
+            return;
+        };
+        self.secret_finish(Some(values), cx);
+    }
+
+    /// Seal `values` to the chat's host (`None` declines), send AnswerSecret
+    /// and retire the panel. The inputs are cleared as soon as the values are
+    /// sealed: a failed send means retyping, never a retry from kept
+    /// plaintext. Failures name no value.
+    fn secret_finish(&mut self, values: Option<BTreeMap<String, String>>, cx: &mut Context<Self>) {
+        let Some(panel) = self.secret.as_ref() else {
+            return;
+        };
+        let request = panel.request.clone();
+        let Some(chat_id) = self.state.read(cx).selected_chat.clone() else {
+            return;
+        };
+        let sealed = values.map(|values| {
+            commutator_rpc::secret_box::seal(
+                &request.host_key,
+                &chat_id,
+                &request.request_id,
+                &values,
+            )
+        });
+        panel.clear(cx);
+        let sealed = match sealed.transpose() {
+            Ok(sealed) => sealed,
+            Err(err) => {
+                // SealError's text is fixed ("bad key", "could not seal").
+                self.failure = Some(format!("Couldn't seal the secret: {err}").into());
+                self.failure_key = Some(chat_id);
+                cx.notify();
+                return;
+            }
+        };
+        self.secret = None;
+        let request_id = request.request_id;
+        self.answered_requests.insert(request_id.clone());
+        let failure_chat = chat_id.clone();
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            self.failure = Some("Secret not sent: the engine isn't connected".into());
+            self.failure_key = Some(failure_chat);
+            // Put the panel back, empty.
+            self.answered_requests.remove(&request_id);
+            self.sync_secret_panel(cx);
+            cx.notify();
+            return;
+        };
+        let command = SessionCommandPayload::AnswerSecret {
+            request_id: request_id.clone(),
+            sealed,
+        };
+        let params = match serde_json::to_value(&command) {
+            Ok(value) => serde_json::json!({ "chatId": chat_id, "command": value }),
+            Err(_) => {
+                self.answered_requests.remove(&request_id);
+                return;
+            }
+        };
+        // `action_task`, NOT `send_task` — see `interrupt`.
+        self.action_task = Some(cx.spawn(async move |this, cx| {
+            let result = engine.client().call(methods::QUEUE_COMMAND, params).await;
+            if let Err(err) = result {
+                this.update(cx, |composer, cx| {
+                    composer.failure = Some(format!("Secret not sent: {err}").into());
+                    composer.failure_key = Some(failure_chat);
+                    // The answer never left this device — put the panel back,
+                    // empty.
+                    composer.answered_requests.remove(&request_id);
+                    composer.sync_secret_panel(cx);
+                    cx.notify();
+                })
+                .ok();
+                return;
+            }
+            // As `wizard_finish`: the host may still reject the queued
+            // command. If the same request is still pending once the settled
+            // status had ample time to sync back, bring the panel back.
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            this.update(cx, |composer, cx| {
+                let still_pending = pending_secret_request(&composer.state.read(cx).transcript)
+                    .is_some_and(|pending| pending.request_id == request_id);
+                if still_pending && composer.answered_requests.remove(&request_id) {
+                    composer.sync_secret_panel(cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
     fn on_wizard_key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         // Keys bubbling out of the free-text input must not double-handle:
         // digits select options only while the input is unfocused (a focused
@@ -10234,6 +10500,159 @@ impl Composer {
         crate::frost::frosted(COMPOSER_RADIUS, crate::frost::MENU_BLUR, panel).into_any_element()
     }
 
+    /// The agent-asked-for-a-credential panel, in the composer's place on the
+    /// question panel's frosted card: the key header with the request's
+    /// label, the agent's reason, an "Open <host>" link, one input per field
+    /// (masked for secret fields), the note on where the value goes, and
+    /// Decline / Save securely.
+    fn render_secret_panel(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = Theme::of(cx).clone();
+        let Some(panel) = self.secret.as_ref() else {
+            return gpui::Empty.into_any_element();
+        };
+        let request = panel.request.clone();
+        let can_save = panel.filled(cx);
+        let labelled = panel.inputs.len() > 1;
+        let fields: Vec<_> = panel
+            .inputs
+            .iter()
+            .map(|(field, input)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    // One field reads from its placeholder; several get a
+                    // caption, since bullets don't say which is which.
+                    .when(labelled, |el| {
+                        el.child(
+                            div()
+                                .text_size(crate::typography::ui_rems(11.5))
+                                .text_color(theme.text_muted)
+                                .child(SharedString::from(field.label.clone())),
+                        )
+                    })
+                    .child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(10.0))
+                            .border_1()
+                            .border_color(crate::theme::hairline(0.10))
+                            .bg(crate::theme::ink(0.03))
+                            .child(input.clone()),
+                    )
+            })
+            .collect();
+        let open = request
+            .url
+            .as_deref()
+            .and_then(|url| secret_url_host(url).map(|host| (url.to_owned(), host)));
+
+        let body = div()
+            .px(px(16.0))
+            .pt(px(16.0))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        crate::icons::icon(crate::icons::KEY_MINIMALISTIC)
+                            .flex_none()
+                            .size(px(14.0))
+                            .text_color(theme.text_muted),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(crate::typography::ui_rems(13.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(SharedString::from(request.label.clone())),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(6.0))
+                    .text_size(crate::typography::ui_rems(
+                        crate::markdown::render::MD_TEXT_SIZE,
+                    ))
+                    .line_height(crate::typography::ui_rems(
+                        crate::markdown::render::MD_LINE_HEIGHT,
+                    ))
+                    .text_color(theme.text)
+                    .child(SharedString::from(request.reason.clone())),
+            )
+            .when_some(open, |el, (url, host)| {
+                el.child(
+                    div().mt(px(6.0)).flex().flex_row().child(
+                        crate::popover::btn_ghost(&theme, &format!("Open {host}"), "secret-open")
+                            .id("secret-open")
+                            .ml(px(-12.0))
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    ),
+                )
+            })
+            .child(
+                div()
+                    .mt(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .children(fields),
+            )
+            .child(
+                div()
+                    .mt(px(10.0))
+                    .text_size(crate::typography::ui_rems(12.0))
+                    .text_color(theme.text_muted.opacity(0.75))
+                    .child(SharedString::from(
+                        "Sent encrypted to the device this chat runs on, where commands can read it from a private file for 24 hours. The agent never sees it.",
+                    )),
+            );
+
+        let footer = div()
+            .flex()
+            .flex_row()
+            .justify_between()
+            .items_center()
+            .px(px(16.0))
+            .pb(px(16.0))
+            .pt(px(12.0))
+            .child(
+                crate::popover::btn_ghost(&theme, "Decline", "secret-decline")
+                    .id("secret-decline")
+                    .on_click(cx.listener(|this, _, _, cx| this.secret_finish(None, cx))),
+            )
+            .child(
+                crate::popover::btn_primary(&theme, "Save securely")
+                    .id("secret-save")
+                    .px(px(16.0))
+                    .when(!can_save, |el| el.opacity(0.4).cursor_default())
+                    .when(can_save, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| this.secret_save(cx)))
+                    }),
+            );
+
+        let card = div()
+            .id("secret-panel")
+            .occlude()
+            .rounded(px(COMPOSER_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.composer_surface_bg())
+            .when(!theme.is_frost(), |el| el.shadow_lg())
+            .flex()
+            .flex_col()
+            .child(body)
+            .child(footer);
+        crate::frost::frosted(COMPOSER_RADIUS, crate::frost::MENU_BLUR, card).into_any_element()
+    }
+
     fn render_send_button(
         &mut self,
         mode: SendButtonMode,
@@ -10329,6 +10748,12 @@ impl crate::popover::ScrollRailHost for Composer {
 /// the focused terminal panel is hidden — route here).
 impl Focusable for Composer {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
+        // The secret panel hides the input: focus goes to its first field.
+        if self.secret_panel_shown()
+            && let Some((_, input)) = self.secret.as_ref().and_then(|p| p.inputs.first())
+        {
+            return input.focus_handle(cx);
+        }
         self.input.focus_handle(cx)
     }
 }
@@ -10337,7 +10762,8 @@ impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.focus_pending {
             self.focus_pending = false;
-            let focus = self.input.focus_handle(cx);
+            // The secret panel's first field, while it stands in for the input.
+            let focus = Focusable::focus_handle(self, cx);
             window.focus(&focus, cx);
         }
         let theme = Theme::of(cx).clone();
@@ -10581,6 +11007,10 @@ impl Render for Composer {
         if wizard_active {
             let wizard = self.render_wizard(cx);
             return container.child(motion::fade_quick("composer-wizard", div().child(wizard)));
+        }
+        if self.secret.is_some() {
+            let panel = self.render_secret_panel(cx);
+            return container.child(motion::fade_quick("composer-secret", div().child(panel)));
         }
 
         // What is waiting to be sent, stacked directly above the box it was
@@ -15898,6 +16328,246 @@ mod tests {
         let t = vec![entry(Some(MessageStatus::Streaming), vec![resolved])];
         assert!(input_request_resolved(&t, "r1"));
         assert!(!input_request_resolved(&t, "other"));
+    }
+
+    fn secret_part(
+        request_id: &str,
+        status: commutator_proto::SecretStatus,
+        host_key: &str,
+    ) -> MessagePart {
+        MessagePart::Secret {
+            id: format!("sec-{request_id}"),
+            request_id: request_id.into(),
+            label: "GitHub token".into(),
+            reason: "To push the branch".into(),
+            url: Some("https://github.com/settings/tokens".into()),
+            fields: vec![
+                commutator_proto::SecretField {
+                    name: "token".into(),
+                    label: "Token".into(),
+                    secret: true,
+                },
+                commutator_proto::SecretField {
+                    name: "user".into(),
+                    label: "Username".into(),
+                    secret: false,
+                },
+            ],
+            host_key: host_key.into(),
+            status,
+        }
+    }
+
+    fn assistant_with(id: &str, parts: Vec<MessagePart>) -> SessionMessageEntry {
+        SessionMessageEntry {
+            id: id.into(),
+            role: MessageRole::Assistant,
+            parts,
+            created_at: 0,
+            device_id: "device".into(),
+            status: Some(commutator_doc::MessageStatus::Streaming),
+            continuation_of: None,
+            duration_ms: None,
+        }
+    }
+
+    fn secret_transcript(
+        status: commutator_proto::SecretStatus,
+        host_key: &str,
+    ) -> Vec<SessionMessageEntry> {
+        vec![assistant_with(
+            "assistant",
+            vec![secret_part("r1", status, host_key)],
+        )]
+    }
+
+    fn secret_composer(
+        cx: &mut gpui::TestAppContext,
+        transcript: Vec<SessionMessageEntry>,
+    ) -> (Entity<AppState>, Entity<Composer>) {
+        let state = cx.new(|_| AppState::new());
+        let composer = cx.new(|cx| Composer::new(state.clone(), cx));
+        state.update(cx, |s, _| {
+            s.selected_chat = Some("chat-a".into());
+            s.transcript = transcript;
+        });
+        composer.update(cx, |c, cx| c.on_state_changed(cx));
+        (state, composer)
+    }
+
+    #[gpui::test]
+    fn a_pending_secret_opens_the_secret_panel(cx: &mut gpui::TestAppContext) {
+        use commutator_proto::SecretStatus;
+        let t = secret_transcript(SecretStatus::Pending, "key");
+        let pending = pending_secret_request(&t).expect("a pending request");
+        assert_eq!(pending.request_id, "r1");
+        assert_eq!(pending.label, "GitHub token");
+        assert_eq!(pending.reason, "To push the branch");
+        assert_eq!(
+            pending.url.as_deref(),
+            Some("https://github.com/settings/tokens")
+        );
+        assert_eq!(pending.host_key, "key");
+        assert_eq!(pending.fields.len(), 2);
+
+        let (_state, composer) = secret_composer(cx, t);
+        composer.update(cx, |c, _| {
+            let panel = c.secret.as_ref().expect("the panel opened");
+            assert_eq!(panel.request.request_id, "r1");
+            assert_eq!(panel.inputs.len(), 2);
+            assert!(c.secret_panel_shown());
+        });
+    }
+
+    #[gpui::test]
+    fn a_settled_secret_has_no_panel(cx: &mut gpui::TestAppContext) {
+        use commutator_proto::SecretStatus;
+        for status in [
+            SecretStatus::Saved,
+            SecretStatus::Declined,
+            SecretStatus::Cancelled,
+            SecretStatus::TimedOut,
+            SecretStatus::Failed,
+        ] {
+            assert!(pending_secret_request(&secret_transcript(status, "key")).is_none());
+        }
+        assert!(pending_secret_request(&[]).is_none());
+        // A newer assistant entry supersedes the request.
+        let mut t = secret_transcript(SecretStatus::Pending, "key");
+        t.push(assistant_with(
+            "later",
+            vec![MessagePart::Text {
+                id: "t".into(),
+                text: "moved on".into(),
+            }],
+        ));
+        assert!(pending_secret_request(&t).is_none());
+
+        // An open panel goes once the request settles (here or elsewhere).
+        let (state, composer) = secret_composer(cx, secret_transcript(SecretStatus::Pending, "key"));
+        composer.update(cx, |c, _| assert!(c.secret.is_some()));
+        state.update(cx, |s, _| {
+            s.transcript = secret_transcript(SecretStatus::Saved, "key")
+        });
+        composer.update(cx, |c, cx| {
+            c.on_state_changed(cx);
+            assert!(c.secret.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn secret_inputs_are_masked_only_for_secret_fields(cx: &mut gpui::TestAppContext) {
+        let (_state, composer) = secret_composer(
+            cx,
+            secret_transcript(commutator_proto::SecretStatus::Pending, "key"),
+        );
+        composer.update(cx, |c, cx| {
+            let panel = c.secret.as_ref().expect("the panel opened");
+            let masked: Vec<(String, bool)> = panel
+                .inputs
+                .iter()
+                .map(|(field, input)| (field.name.clone(), input.read(cx).masked))
+                .collect();
+            assert_eq!(
+                masked,
+                vec![("token".to_string(), true), ("user".to_string(), false)]
+            );
+            assert!(panel.inputs.iter().all(|(_, input)| input.read(cx).single_line));
+        });
+    }
+
+    #[gpui::test]
+    fn secret_save_waits_for_every_field(cx: &mut gpui::TestAppContext) {
+        let (_state, composer) = secret_composer(
+            cx,
+            secret_transcript(commutator_proto::SecretStatus::Pending, "key"),
+        );
+        composer.update(cx, |c, cx| {
+            let panel = c.secret.as_ref().unwrap();
+            assert!(panel.values(cx).is_none());
+            let (_, token) = &panel.inputs[0];
+            token.update(cx, |i, cx| i.set_text("ghp_x", cx));
+            assert!(panel.values(cx).is_none(), "the username is still empty");
+            let (_, user) = &panel.inputs[1];
+            user.update(cx, |i, cx| i.set_text("octo", cx));
+            let values = panel.values(cx).expect("every field filled");
+            assert_eq!(values.get("token").map(String::as_str), Some("ghp_x"));
+            assert_eq!(values.get("user").map(String::as_str), Some("octo"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_pending_question_outranks_the_secret_panel(cx: &mut gpui::TestAppContext) {
+        use commutator_proto::SecretStatus;
+        let both = |resolved: bool| {
+            vec![assistant_with(
+                "assistant",
+                vec![
+                    MessagePart::Input {
+                        answers: Default::default(),
+                        id: "in-q1".into(),
+                        request_id: "q1".into(),
+                        questions: vec![question("q", &["a"], false)],
+                        resolved,
+                    },
+                    secret_part("r1", SecretStatus::Pending, "key"),
+                ],
+            )]
+        };
+        let (state, composer) = secret_composer(cx, both(false));
+        composer.update(cx, |c, _| {
+            assert!(c.wizard.is_some());
+            assert!(!c.secret_panel_shown());
+        });
+        state.update(cx, |s, _| s.transcript = both(true));
+        composer.update(cx, |c, cx| {
+            c.on_state_changed(cx);
+            assert!(c.wizard.is_none());
+            assert!(c.secret_panel_shown(), "the secret panel follows the question");
+        });
+    }
+
+    #[gpui::test]
+    fn saving_a_secret_clears_its_inputs_even_when_sending_fails(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let key = commutator_rpc::secret_box::HostKey::new().unwrap();
+        let (_state, composer) = secret_composer(
+            cx,
+            secret_transcript(commutator_proto::SecretStatus::Pending, key.public()),
+        );
+        let inputs = composer.update(cx, |c, cx| {
+            let panel = c.secret.as_ref().unwrap();
+            for (_, input) in &panel.inputs {
+                input.update(cx, |i, cx| i.set_text("hunter2", cx));
+            }
+            let inputs: Vec<_> = panel.inputs.iter().map(|(_, i)| i.clone()).collect();
+            c.secret_save(cx);
+            inputs
+        });
+        composer.update(cx, |c, cx| {
+            for input in &inputs {
+                assert!(input.read(cx).text().is_empty(), "plaintext left in a field");
+            }
+            // No engine here: the send fails, and the failure names no value.
+            let failure = c.failure.clone().expect("the failure shows");
+            assert!(!failure.contains("hunter2"));
+            // The person retypes into a fresh panel.
+            c.on_state_changed(cx);
+            let panel = c.secret.as_ref().expect("the panel is back");
+            assert!(panel.inputs.iter().all(|(_, i)| i.read(cx).text().is_empty()));
+        });
+    }
+
+    #[test]
+    fn secret_url_shows_only_an_https_host() {
+        assert_eq!(
+            secret_url_host("https://github.com/settings/tokens").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(secret_url_host("http://github.com/x"), None);
+        assert_eq!(secret_url_host("file:///etc/passwd"), None);
+        assert_eq!(secret_url_host("not a url"), None);
     }
 }
 
