@@ -5776,23 +5776,6 @@ fn pasted_reference_tokens(text: &str, pasted: Range<usize>) -> Vec<(char, Menti
     tokens
 }
 
-/// Interpret the trigger before discovery so a disabled $ stays ordinary text.
-fn completion_trigger(
-    text: &str,
-    cursor: usize,
-    preferences: crate::settings::SkillCompletionSettings,
-) -> (Option<MentionToken>, bool, bool, bool) {
-    let skill_token = preferences
-        .dollar
-        .then(|| invocation_token(text, cursor, '$'))
-        .flatten();
-    let skill = skill_token.is_some();
-    let include_skills = skill || !preferences.separate_from_slash;
-    let token = skill_token.or_else(|| slash_token(text, cursor));
-    let commands_allowed = token.is_some() && !skill;
-    (token, skill, include_skills, commands_allowed)
-}
-
 /// Human-readable presentation only; invocation names and paths stay canonical.
 fn skill_display_name(name: &str) -> String {
     name.rsplit(':')
@@ -5936,12 +5919,7 @@ struct SlashState {
     active: Option<usize>,
     /// Harness the popup is showing commands for (cache key).
     harness: Option<HarnessId>,
-    /// Shared identity for the command and skill catalogs. Switching trigger
-    /// characters should not invalidate another catalog for the same provider.
-    catalog_context: String,
     context: String,
-    skill: bool,
-    supported: bool,
     request: u64,
     loading: bool,
     error: Option<SharedString>,
@@ -6053,25 +6031,18 @@ fn invocation_candidates(
 fn merge_invocation_results(
     commands: Result<Vec<SlashCommand>, RpcError>,
     skills: Result<Option<Vec<commutator_proto::invocation::Skill>>, RpcError>,
-    skill_only: bool,
-) -> Result<(Vec<InvocationCandidate>, bool, Option<SharedString>), RpcError> {
+) -> Result<(Vec<InvocationCandidate>, Option<SharedString>), RpcError> {
     match (commands, skills) {
-        (Ok(commands), Ok(skills)) => {
-            let supported = !skill_only || skills.is_some();
-            Ok((
-                invocation_candidates(commands, skills.unwrap_or_default()),
-                supported,
-                None,
-            ))
-        }
-        (Ok(commands), Err(error)) if !skill_only && !commands.is_empty() => Ok((
+        (Ok(commands), Ok(skills)) => Ok((
+            invocation_candidates(commands, skills.unwrap_or_default()),
+            None,
+        )),
+        (Ok(commands), Err(error)) if !commands.is_empty() => Ok((
             invocation_candidates(commands, vec![]),
-            true,
             Some(slash_error_message(&error, true)),
         )),
         (Err(error), Ok(Some(skills))) if skills.iter().any(|skill| skill.enabled) => Ok((
             invocation_candidates(vec![], skills),
-            true,
             Some(slash_error_message(&error, false)),
         )),
         (Err(error), _) | (_, Err(error)) => Err(error),
@@ -7631,15 +7602,10 @@ impl Composer {
             return;
         }
         let harness = self.pickers.read(cx).resolved(cx).harness;
-        let preferences =
-            crate::settings::current(cx).skill_completion(harness.unwrap_or(HarnessId::Codex));
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
-        let context = format!(
-            "{}:{params}:{preferences:?}",
-            self.completion_connection_context(cx)
-        );
+        let context = format!("{}:{params}", self.completion_connection_context(cx));
         cx.spawn(async move |this, cx| {
             let mut candidates = Vec::new();
             if tokens.iter().any(|(prefix, _)| *prefix != '@') && harness.is_some() {
@@ -7704,14 +7670,13 @@ impl Composer {
                         );
                     }
                     files.get(&token.query).cloned().flatten()
-                } else if prefix == '$' && !preferences.dollar {
+                } else if prefix == '$' {
+                    // ponytail: $ is plain text; / names commands and skills alike.
                     None
                 } else {
                     let exact: Vec<_> = candidates
                         .iter()
-                        .filter(|candidate| {
-                            candidate.invocation.prefix() == prefix && candidate.name == token.query
-                        })
+                        .filter(|candidate| candidate.name == token.query)
                         .collect();
                     (exact.len() == 1).then(|| exact[0].invocation.link())
                 };
@@ -7723,11 +7688,8 @@ impl Composer {
                 return;
             }
             this.update(cx, |this, cx| {
-                let harness = this.pickers.read(cx).resolved(cx).harness;
-                let preferences = crate::settings::current(cx)
-                    .skill_completion(harness.unwrap_or(HarnessId::Codex));
                 let current = format!(
-                    "{}:{}:{preferences:?}",
+                    "{}:{}",
                     this.completion_connection_context(cx),
                     this.catalog_params(cx)
                 );
@@ -8138,28 +8100,18 @@ impl Composer {
     // ---- slash commands ---------------------------------------------------
 
     /// Track the `/` token on every edit: open/refresh the popup, fetch the
-    /// harness's command list on each open, filter locally per keystroke.
+    /// harness's commands and skills on each open, filter locally per keystroke.
     fn update_slash(&mut self, text: &str, cursor: usize, cx: &mut Context<Self>) {
         let harness = self.pickers.read(cx).resolved(cx).harness;
-        let preferences =
-            crate::settings::current(cx).skill_completion(harness.unwrap_or(HarnessId::Codex));
-        let (token, skill, include_skills, commands_allowed) =
-            completion_trigger(text, cursor, preferences);
+        let token = slash_token(text, cursor);
         if token.is_none() {
-            // Leaving a token must not replace the catalog identity with the
-            // idle (commands_allowed=false) context and evict the warm cache.
+            // Leaving a token must not replace the catalog identity and
+            // evict the warm cache.
             self.reset_slash(None, cx);
             return;
         }
         let params = self.catalog_params(cx);
-        let catalog_context = format!(
-            "{preferences:?}:{}:{params}",
-            self.completion_connection_context(cx),
-        );
-        let context = format!(
-            "{}:{include_skills}:{commands_allowed}:{catalog_context}",
-            if skill { "skill" } else { "command" },
-        );
+        let context = format!("{}:{params}", self.completion_connection_context(cx));
         let context_changed = self.slash.context != context;
         if !context_changed
             && token.as_ref().is_some_and(|token| {
@@ -8179,24 +8131,15 @@ impl Composer {
             self.slash.request = self.slash.request.wrapping_add(1);
             self.slash_task = None;
             self.slash.loading = false;
-            if self.slash.catalog_context != catalog_context {
-                self.slash_cache.clear();
-            } else if self.slash.error.is_some() || !self.slash.supported {
-                self.slash_cache.remove(&self.slash.context);
-            }
+            self.slash_cache.clear();
         }
-        self.slash.catalog_context = catalog_context;
         self.slash.context = context.clone();
         self.slash.harness = harness;
-        self.slash.skill = skill;
-        if context_changed {
-            self.slash.supported = true;
-        }
         self.slash.token = token;
         if context_changed {
             self.slash.error = None;
         }
-        if harness.is_none() && !skill && commands_allowed {
+        if harness.is_none() {
             self.slash_cache.insert(
                 context.clone(),
                 with_workspace_commands(vec![], self.state.read(cx).selected_chat.is_some()),
@@ -8210,14 +8153,12 @@ impl Composer {
             return;
         }
         let Some(engine) = self.state.read(cx).engine().cloned() else {
-            if !skill && commands_allowed {
-                self.slash_cache.insert(
-                    context,
-                    with_workspace_commands(vec![], self.state.read(cx).selected_chat.is_some()),
-                );
-                self.slash.error = Some("Agent command discovery requires a connection".into());
-                self.refilter_slash(cx);
-            }
+            self.slash_cache.insert(
+                context,
+                with_workspace_commands(vec![], self.state.read(cx).selected_chat.is_some()),
+            );
+            self.slash.error = Some("Agent command discovery requires a connection".into());
+            self.refilter_slash(cx);
             return;
         };
         self.slash.request = self.slash.request.wrapping_add(1);
@@ -8228,9 +8169,6 @@ impl Composer {
         self.slash_task = Some(cx.spawn(async move |this, cx| {
             let result = async {
                 let commands = async {
-                    if skill || !commands_allowed {
-                        return Ok(Vec::new());
-                    }
                     let value = engine
                         .client()
                         .call(methods::LIST_COMMANDS, params.clone())
@@ -8239,8 +8177,6 @@ impl Composer {
                         .map_err(|e| RpcError::Failed(e.to_string()))
                 };
                 let skills = async {
-                    // Even separated slash menus need this metadata to exclude
-                    // provider commands that are actually skill aliases.
                     let value = engine
                         .client()
                         .call(methods::LIST_SKILLS, params.clone())
@@ -8249,14 +8185,7 @@ impl Composer {
                         .map_err(|e| RpcError::Failed(e.to_string()))
                 };
                 let (commands, skills) = futures::join!(commands, skills);
-                merge_invocation_results(commands, skills, skill).map(
-                    |(mut rows, supported, warning)| {
-                        if !include_skills {
-                            rows.retain(|row| row.invocation.prefix() == '/');
-                        }
-                        (rows, supported, warning)
-                    },
-                )
+                merge_invocation_results(commands, skills)
             }
             .await;
             this.update(cx, |composer, cx| {
@@ -8264,35 +8193,27 @@ impl Composer {
                     return;
                 }
                 composer.slash.loading = false;
-                let decoded = result.map(|(candidates, supported, warning)| {
-                    composer.slash.supported = supported;
+                let decoded = result.map(|(candidates, warning)| {
                     composer.slash.error = warning;
                     candidates
                 });
                 match decoded {
                     Ok(candidates) => {
-                        let candidates = if !skill && commands_allowed {
-                            with_workspace_commands(
-                                candidates,
-                                composer.state.read(cx).selected_chat.is_some(),
-                            )
-                        } else {
-                            candidates
-                        };
+                        let candidates = with_workspace_commands(
+                            candidates,
+                            composer.state.read(cx).selected_chat.is_some(),
+                        );
                         composer.slash_cache.insert(context, candidates);
                     }
                     Err(err) => {
-                        composer.slash_cache.remove(&context);
-                        composer.slash.error = Some(slash_error_message(&err, skill));
-                        if !skill && commands_allowed {
-                            composer.slash_cache.insert(
-                                context,
-                                with_workspace_commands(
-                                    vec![],
-                                    composer.state.read(cx).selected_chat.is_some(),
-                                ),
-                            );
-                        }
+                        composer.slash.error = Some(slash_error_message(&err, false));
+                        composer.slash_cache.insert(
+                            context,
+                            with_workspace_commands(
+                                vec![],
+                                composer.state.read(cx).selected_chat.is_some(),
+                            ),
+                        );
                     }
                 }
                 composer.refilter_slash(cx);
@@ -8393,9 +8314,7 @@ impl Composer {
             request,
             dismissed,
             harness: self.slash.harness,
-            catalog_context: self.slash.catalog_context.clone(),
             context: self.slash.context.clone(),
-            supported: self.slash.supported,
             ..SlashState::default()
         };
         self.sync_mention_controls(cx);
@@ -8450,31 +8369,9 @@ impl Composer {
                     .text_size(crate::typography::ui_rems(12.0))
                     .text_color(theme.text_muted)
                     .child(if commands.is_empty() {
-                        if self.slash.skill {
-                            if self.slash.supported {
-                                "No skills available for this project"
-                            } else {
-                                "This agent does not advertise skills"
-                            }
-                        } else if !crate::settings::current(cx)
-                            .skill_completion(self.slash.harness.unwrap_or(HarnessId::Codex))
-                            .separate_from_slash
-                        {
-                            "No commands or skills available"
-                        } else {
-                            "No slash commands available in this integration"
-                        }
+                        "No commands or skills available"
                     } else {
-                        if self.slash.skill {
-                            "No matching skills"
-                        } else if !crate::settings::current(cx)
-                            .skill_completion(self.slash.harness.unwrap_or(HarnessId::Codex))
-                            .separate_from_slash
-                        {
-                            "No matching commands or skills"
-                        } else {
-                            "No matching commands"
-                        }
+                        "No matching commands or skills"
                     }),
             );
         } else {
@@ -13126,7 +13023,7 @@ mod tests {
                 ));
             });
             let composer = cx.new(|cx| Composer::new(state.clone(), cx));
-            let raw = "$review /compact @README.md";
+            let raw = "/review /compact @README.md";
             composer.update(cx, |composer, cx| {
                 assert!(composer.file_search_params("", cx).is_none());
                 composer
@@ -13249,10 +13146,7 @@ mod tests {
                 cx.notify();
             });
             cx.run_until_parked();
-            for trigger in ["/", "$", "@"] {
-                if trigger == "$" && harness != HarnessId::Codex {
-                    continue;
-                }
+            for trigger in ["/", "@"] {
                 composer.update(cx, |composer, cx| {
                     composer
                         .input
@@ -13301,7 +13195,6 @@ mod tests {
                 }
                 let expected = match trigger {
                     "/" => vec![methods::LIST_COMMANDS, methods::LIST_SKILLS],
-                    "$" => vec![methods::LIST_SKILLS],
                     _ => vec![methods::SEARCH_FILES],
                 };
                 discovery.sort();
@@ -13316,12 +13209,9 @@ mod tests {
                     } else {
                         assert!(!composer.slash.loading);
                         assert!(composer.slash.error.is_none());
-                        let expected = if trigger == "$" { "review" } else { "compact" };
-                        assert!(
-                            composer.slash_cache[&composer.slash.context]
-                                .iter()
-                                .any(|row| row.name == expected)
-                        );
+                        let rows = &composer.slash_cache[&composer.slash.context];
+                        assert!(rows.iter().any(|row| row.name == "compact"));
+                        assert!(rows.iter().any(|row| row.name == "review"));
                     }
                 });
                 assert!(side.read_with(cx, |state, _| state.side_chat_unsaved()));
@@ -14105,22 +13995,11 @@ mod tests {
             assert_eq!(batch.len(), 2, "catalog requests for {harness:?}");
             delayed.extend(batch);
         }
-        // Change the active checkout and slash separation while its original
-        // catalog is still in flight. The token itself remains unchanged.
+        // Change the active checkout while its original catalog is still in
+        // flight. The token itself remains unchanged.
         state.update(cx, |state, cx| {
             state.chats.last_mut().unwrap().cwd = Some("/current-checkout".into());
             cx.notify();
-        });
-        cx.update(|cx| {
-            crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |settings| {
-                settings.skill_completion_by_harness.insert(
-                    HarnessId::Opencode,
-                    crate::settings::SkillCompletionSettings {
-                        dollar: true,
-                        separate_from_slash: true,
-                    },
-                );
-            });
         });
         cx.run_until_parked();
         let mut current = Vec::new();
@@ -14171,8 +14050,8 @@ mod tests {
             let names = visible_names(composer);
             assert!(names.iter().any(|name| name == "current-command"));
             assert!(
-                !names.iter().any(|name| name.ends_with("-skill")),
-                "separated slash menu must exclude skills"
+                names.iter().any(|name| name == "current-command-skill"),
+                "the / menu offers skills too"
             );
             names
         });
@@ -14185,38 +14064,17 @@ mod tests {
             assert_eq!(composer.slash.harness, Some(HarnessId::Opencode));
         });
 
-        // Acceptance, ordinary prose and changing trigger characters must all
-        // retain catalogs scoped to this same device/harness/checkout.
-        composer.update(cx, |composer, cx| composer.update_slash("$", 1, cx));
-        cx.run_until_parked();
-        let mut skill_requests = Vec::new();
-        while let Ok(frame) = requests.try_recv() {
-            let frame: commutator_rpc::ClientFrame = serde_json::from_str(&frame).unwrap();
-            if matches!(
-                frame.method.as_deref(),
-                Some(methods::LIST_COMMANDS | methods::LIST_SKILLS)
-            ) {
-                assert_eq!(frame.method.as_deref(), Some(methods::LIST_SKILLS));
-                skill_requests.push(frame);
-            }
-        }
-        assert_eq!(skill_requests.len(), 1);
-        respond(skill_requests, "current");
-        cx.run_until_parked();
-        let mut names = ["current-skill".to_string(), "current-command".to_string()];
-        for (index, token) in ["$", "/", "$", "/"].into_iter().enumerate() {
-            let kind = usize::from(token == "/");
+        // Reopening after ordinary prose keeps the catalog scoped to this same
+        // device/harness/checkout and refreshes it.
+        let mut name = "current-command".to_string();
+        for index in 0..2 {
             composer.update(cx, |composer, cx| {
                 composer.reset_slash(None, cx);
                 composer.update_slash("ordinary prose ", 15, cx);
-                composer.update_slash(token, token.len(), cx);
+                composer.update_slash("/", 1, cx);
                 assert!(composer.slash.loading, "each open refreshes the catalog");
-                assert!(
-                    visible_names(composer).contains(&names[kind]),
-                    "warm rows stay visible"
-                );
-                let query = format!("{token}refreshed");
-                composer.update_slash(&query, query.len(), cx);
+                assert!(visible_names(composer).contains(&name), "warm rows stay visible");
+                composer.update_slash("/refreshed", 10, cx);
             });
             cx.run_until_parked();
             let mut refresh = Vec::new();
@@ -14229,30 +14087,23 @@ mod tests {
                     refresh.push(frame);
                 }
             }
-            assert_eq!(
-                refresh.len(),
-                if token == "$" { 1 } else { 2 },
-                "typing shares the open's request"
-            );
+            assert_eq!(refresh.len(), 2, "typing shares the open's request");
             let fresh = format!("refreshed-{index}");
             respond(refresh, &fresh);
             cx.run_until_parked();
-            let expected = if token == "$" {
-                format!("{fresh}-skill")
-            } else {
-                fresh
-            };
             composer.read_with(cx, |composer, _| {
                 assert!(!composer.slash.loading);
-                assert_eq!(visible_names(composer), [expected.clone()]);
+                let mut visible = visible_names(composer);
+                visible.sort();
+                assert_eq!(visible, [fresh.clone(), format!("{fresh}-skill")]);
                 assert!(
                     !composer.slash_cache[&composer.slash.context]
                         .iter()
-                        .any(|row| row.name == names[kind]),
+                        .any(|row| row.name == name),
                     "removed catalog entries must disappear"
                 );
             });
-            names[kind] = expected;
+            name = fresh;
         }
     }
 
@@ -14392,51 +14243,6 @@ mod tests {
             assert_eq!(input.next_word_boundary(1), input.content.len());
             assert_eq!(input.text(), "sk-é9");
         });
-    }
-
-    #[gpui::test]
-    fn changing_slash_skill_preference_invalidates_open_completion(cx: &mut gpui::TestAppContext) {
-        let (_dir, handle) = composer_focus_window(cx);
-        handle
-            .update(cx, |composer, _, cx| {
-                composer
-                    .input
-                    .update(cx, |input, cx| input.set_text("/review", cx));
-                composer.on_input_edited(cx);
-                composer
-                    .slash_cache
-                    .insert(composer.slash.context.clone(), vec![]);
-            })
-            .unwrap();
-        let (context, request) = handle
-            .read_with(cx, |composer, _| {
-                (composer.slash.context.clone(), composer.slash.request)
-            })
-            .unwrap();
-        cx.update(|cx| {
-            crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |s| {
-                s.skills_in_slash_menu = true
-            });
-        });
-        cx.run_until_parked();
-        handle
-            .read_with(cx, |composer, _| {
-                assert_ne!(composer.slash.context, context);
-                assert!(
-                    composer.slash.request > request,
-                    "late responses must be rejected"
-                );
-                assert!(!composer.slash_cache.contains_key(&context));
-                assert!(
-                    composer
-                        .slash_cache
-                        .values()
-                        .flatten()
-                        .all(|row| row.workspace_command.is_some())
-                );
-                assert_eq!(composer.slash.token.as_ref().unwrap().query, "review");
-            })
-            .unwrap();
     }
 
     #[gpui::test]
@@ -14708,29 +14514,26 @@ mod tests {
             description: String::new(),
             enabled: true,
         };
-        let (rows, supported, warning) = merge_invocation_results(
+        let (rows, warning) = merge_invocation_results(
             Ok(vec![command]),
             Err(RpcError::UnknownMethod("ListSkills".into())),
-            false,
         )
         .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].invocation.prefix(), '/');
-        assert!(supported && warning.is_some());
+        assert!(warning.is_some());
         assert_eq!(invocation_insertion(&rows[0].invocation, false), "/review");
-        let (rows, _, warning) = merge_invocation_results(
+        let (rows, warning) = merge_invocation_results(
             Err(RpcError::Failed("commands unavailable".into())),
             Ok(Some(vec![skill])),
-            false,
         )
         .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].invocation.prefix(), '$');
         assert!(warning.is_some());
-        assert!(merge_invocation_results(Ok(vec![]), Err(RpcError::Closed), true).is_err());
-        let (rows, supported, warning) =
-            merge_invocation_results(Ok(vec![]), Ok(None), true).unwrap();
-        assert!(rows.is_empty() && !supported && warning.is_none());
+        assert!(merge_invocation_results(Ok(vec![]), Err(RpcError::Closed)).is_err());
+        let (rows, warning) = merge_invocation_results(Ok(vec![]), Ok(None)).unwrap();
+        assert!(rows.is_empty() && warning.is_none());
     }
 
     #[gpui::test]
@@ -14743,6 +14546,7 @@ mod tests {
                     "/repo/review/",
                     "`/review",
                     "```\n/review",
+                    "please $review",
                 ] {
                     composer.update_slash(text, text.len(), cx);
                     assert!(composer.slash.token.is_none(), "{text}");
@@ -14750,7 +14554,6 @@ mod tests {
                 for text in [
                     "/review",
                     "  /review",
-                    "please $review",
                     "please /review",
                     "(/review",
                     "first\n/review",
@@ -14766,32 +14569,6 @@ mod tests {
                 assert!(composer.slash_cache.is_empty());
             })
             .unwrap();
-    }
-
-    #[test]
-    fn every_harness_respects_both_skill_completion_toggles() {
-        use crate::settings::SkillCompletionSettings;
-        for (harness, _) in crate::settings::SKILL_COMPLETION_HARNESSES {
-            for dollar in [false, true] {
-                for separate_from_slash in [false, true] {
-                    let preferences = SkillCompletionSettings {
-                        dollar,
-                        separate_from_slash,
-                    };
-                    let (token, skill, include, _) = completion_trigger("$review", 7, preferences);
-                    assert_eq!(token.is_some(), dollar, "{harness:?}");
-                    assert_eq!(skill, dollar);
-                    assert_eq!(include, dollar || !separate_from_slash);
-                    let (token, skill, include, commands) =
-                        completion_trigger("/review", 7, preferences);
-                    assert!(token.is_some() && !skill && commands);
-                    assert_eq!(include, !separate_from_slash);
-                    let (token, _, _, commands) =
-                        completion_trigger("please /review", 14, preferences);
-                    assert!(token.is_some() && commands);
-                }
-            }
-        }
     }
 
     #[test]

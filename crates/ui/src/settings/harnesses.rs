@@ -40,9 +40,6 @@ use crate::settings::widgets;
 use crate::state::AppState;
 use crate::theme::Theme;
 
-#[path = "completion.rs"]
-mod completion;
-
 /// Left inset of an expanded provider's details: the header trigger's
 /// padding, brand tile and gap, so the details start on the title's edge.
 const DETAILS_INSET: f32 = 4.0 + 36.0 + 12.0;
@@ -439,7 +436,6 @@ impl HarnessesPage {
             .flex()
             .flex_col()
             .gap(px(20.0))
-            .child(self.render_completion_for(harness, theme, cx))
             .children(self.render_updates_for(harness, theme, cx))
             .when_some(accounts, |details, accounts| details.child(accounts));
         if motion::reduced_motion(cx) {
