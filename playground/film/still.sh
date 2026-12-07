@@ -1,6 +1,6 @@
 #!/bin/sh
 # The landing's stills (web/public/assets/<scene>.webp): one shot of the app, its window's chrome drawn in (comp.py)
-# and laid on the desk under the films' lens (render.py). Needs what make.sh needs, and Google Chrome for `browser`.
+# and laid on the desk under the films' lens (render.py). Needs what make.sh needs, and Google Chrome and Node for `browser`.
 #
 #   playground/film/still.sh [browser|pr]
 set -eu
@@ -15,10 +15,13 @@ shot="$out/frames/f-00000-000000.png"
 
 # the shot, and the camera on it: elevation°, azimuth°, distance, then focus and aim as window points
 case $scene in
-  # The demo with the browser pane open on the landing's dev server (web/: npx astro dev). WebKit draws natively,
-  # so the capture leaves the page blank: Chrome's shot of the page at the pane's size goes in its place.
+  # The demo with the browser pane open on a dev server (page/, served at localhost:5173) and annotating. WebKit
+  # draws natively, so the capture leaves the page blank: Chrome's shot of the page at the pane's size, with the
+  # app's picker on one element (page-shot.mjs), goes in its place.
   browser)
-    curl -sf -o /dev/null http://localhost:4321/ || { echo "start the landing first: cd web && npx astro dev" >&2; exit 1; }
+    python3 -m http.server 5173 --bind 127.0.0.1 --directory "$here/page" >/dev/null 2>&1 &
+    server=$!
+    trap 'kill $server' EXIT
     cargo run -q -p commutator-client --example seed_desktop_demo -- "$out/demo"
     python3 - "$out/demo/ui-settings.json" <<'EOF'
 import json, sys
@@ -28,27 +31,26 @@ settings.update(appearance="light", surface="opaque", holidayTree=False, garland
 json.dump(settings, open(path, "w"), indent=2)
 EOF
     cargo build -q -p commutator-ui --features appshots-fixture --example site-shot
-    # open the pane (cmd-r), its Browser, then the address
+    # open the pane (cmd-r), its Browser, the address, then Annotate
     python3 - "$out/script.json" <<'EOF'
 import json, sys
 ev = [{"at": 500, "key": "cmd-r"}]
 for at, (x, y) in [(1300, (1264, 493)), (2300, (1200, 57))]:
     ev += [{"at": at - 100, "move": [x, y]}, {"at": at, "down": [x, y]}, {"at": at + 90, "up": [x, y]}]
 at = 2700
-for ch in "localhost:4321":
+for ch in "localhost:5173":
     ev.append({"at": at, "key": ch}); at += 40
 ev.append({"at": at + 200, "key": "enter"})
-json.dump({"length": 6000, "fps": 2, "events": ev}, open(sys.argv[1], "w"))
+ev += [{"at": 4800, "move": [1523, 57]}, {"at": 4900, "down": [1523, 57]}, {"at": 4990, "up": [1523, 57]}, {"at": 5600, "move": [1300, 300]}]
+json.dump({"length": 7000, "fps": 2, "events": ev}, open(sys.argv[1], "w"))
 EOF
     env COMMUTATOR_OPEN_CHAT=chat-veil COMMUTATOR_MOCK_RUNS=1 \
       COMMUTATOR_CAPTURE_WINDOW="$out/unused.png" COMMUTATOR_CAPTURE_FRAMES="$out/rec" \
       COMMUTATOR_CAPTURE_SCRIPT="$out/script.json" COMMUTATOR_CAPTURE_SIZE=1600x1000 \
       target/debug/examples/site-shot "$out/demo"
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --hide-scrollbars \
-      --force-prefers-reduced-motion --force-device-scale-factor=2 --window-size=670,923 \
-      --virtual-time-budget=4000 --screenshot="$out/page.png" http://localhost:4321/ 2>/dev/null || test -s "$out/page.png"
+    node "$here/page-shot.mjs" http://localhost:5173/ "$out/page.png" 670 923 --pick 250 240
     magick "$out/rec/$(ls "$out/rec" | tail -1)" "$out/page.png" -geometry +1860+154 -composite "$shot"
-    pose="41 -24 4.4 1180 200 1120 380" ;;
+    pose="44 -14 4.4 1180 230 1130 380" ;;
   # The pull request board's fixture (real engine and gh) on one of this repository's pull requests.
   pr)
     cargo build -q -p commutator-ui --features pull-request-fixture --example pull-request-fixture

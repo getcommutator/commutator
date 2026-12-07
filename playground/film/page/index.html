@@ -1,0 +1,56 @@
+<!doctype html>
+<!-- The dev server in the browser still (still.sh serves this at localhost:5173): a made-up app, light, so the
+     annotation picker's dark outline reads on it. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit · Dashboard</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Inter", sans-serif; color: #1c1c1f; background: #f6f6f4; }
+  header { display: flex; align-items: center; gap: 10px; padding: 16px 24px; background: #fff; border-bottom: 1px solid #e7e7e3; }
+  header b { font-size: 15px; }
+  header i { width: 22px; height: 22px; border-radius: 7px; background: linear-gradient(135deg, #5b6cff, #9b5bff); }
+  header nav { margin-left: auto; display: flex; gap: 18px; color: #77777c; }
+  main { padding: 24px; display: grid; gap: 16px; }
+  h1 { font-size: 22px; letter-spacing: -0.01em; }
+  .sub { color: #77777c; margin-top: 2px; }
+  .stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+  .card { background: #fff; border: 1px solid #e7e7e3; border-radius: 12px; padding: 16px; }
+  .stat small { color: #77777c; }
+  .stat div { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; margin-top: 4px; }
+  .stat em { font-style: normal; font-size: 12px; color: #1f9d55; }
+  .stat em.down { color: #d64545; }
+  .chart { display: flex; align-items: end; gap: 8px; height: 150px; padding-top: 12px; }
+  .chart span { flex: 1; border-radius: 5px 5px 0 0; background: #5b6cff; opacity: .85; }
+  .chart span:nth-child(odd) { opacity: .55; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 10px 0; border-top: 1px solid #efefeb; }
+  td:last-child { text-align: right; color: #77777c; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 99px; background: #eef0ff; color: #4250d8; font-size: 12px; }
+</style>
+</head>
+<body>
+<header><i></i><b>Orbit</b><nav><span>Overview</span><span>Customers</span><span>Billing</span></nav></header>
+<main>
+  <div><h1>Overview</h1><p class="sub">Last 30 days</p></div>
+  <div class="stats">
+    <div class="card stat"><small>Revenue</small><div>$48,210</div><em>+12.4%</em></div>
+    <div class="card stat"><small>Active users</small><div>3,942</div><em>+5.1%</em></div>
+    <div class="card stat"><small>Churn</small><div>1.8%</div><em class="down">+0.3%</em></div>
+    <div class="card stat"><small>Trials</small><div>286</div><em>+18%</em></div>
+  </div>
+  <div class="card"><small>Signups per day</small>
+    <div class="chart"><span style="height:40%"></span><span style="height:55%"></span><span style="height:48%"></span><span style="height:70%"></span><span style="height:62%"></span><span style="height:80%"></span><span style="height:74%"></span><span style="height:92%"></span><span style="height:85%"></span><span style="height:100%"></span></div>
+  </div>
+  <div class="card">
+    <table>
+      <tr><td>Northwind</td><td><span class="pill">Pro</span></td><td>2m ago</td></tr>
+      <tr><td>Bluefin Labs</td><td><span class="pill">Team</span></td><td>14m ago</td></tr>
+      <tr><td>Kestrel</td><td><span class="pill">Pro</span></td><td>1h ago</td></tr>
+    </table>
+  </div>
+</main>
+</body>
+</html>
