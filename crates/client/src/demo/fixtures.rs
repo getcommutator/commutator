@@ -307,7 +307,10 @@ pub(crate) fn spaces(now: i64) -> Vec<Space> {
         commutator(space(
             "space-commutator",
             MAC,
-            "/Users/dev/commutator",
+            // `COMMUTATOR_DEMO_REPO=<dir>`: a real checkout in its place, so its
+            // chats' Changes show that repository's diff (the site's films).
+            &std::env::var("COMMUTATOR_DEMO_REPO")
+                .unwrap_or_else(|_| "/Users/dev/commutator".into()),
             None,
             true,
             9 * DAY,

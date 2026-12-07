@@ -1,16 +1,27 @@
 #!/bin/sh
-# The landing's hero film (web/public/assets/film.*): the real app on the demo workspace, recorded while a script
-# clicks, types and sends (script.py), the pointer and the window's chrome drawn in (comp.py), then shot lying on
-# a desk by a long lens in Blender (render.py). Needs Blender, ffmpeg (with libsvtav1) and Python with Pillow.
+# The landing's films (web/public/assets/<name>.*): the real app on the demo workspace, recorded while a
+# scene clicks, types and sends (scenes/<scene>.py), the pointer and the window's chrome drawn in (comp.py),
+# then shot lying on a desk by a long lens in Blender (render.py). Needs Blender, ffmpeg (with libsvtav1),
+# ImageMagick and Python with Pillow.
 #
-#   playground/film/make.sh
+#   playground/film/make.sh [hero|automations|diff]
 #
-# The scenario (prompt, click targets, timings, camera shots) is in script.py; the look (desk, lens, focus) in render.py.
+# A scene holds its beats, pointer targets and camera shots; the look (desk, lens, focus) is render.py's.
 set -eu
+scene=${1:-hero}
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-out="$root/target/film"
+out="$root/target/film/$scene"
 demo="$out/demo"
+# what the app opens on, the rendered size, the file it becomes
+case $scene in
+  hero) open="COMMUTATOR_OPEN_CHAT=chat-veil" size=2400x1500 name=film ;;
+  automations) open="COMMUTATOR_OPEN_ROUTE=settings/automations" size=1600x832 name=film-automations ;;
+  # the demo's commutator project is the scene's own git repository, so Changes has a diff to show
+  diff) open="COMMUTATOR_OPEN_CHAT=chat-veil" size=1600x832 name=film-diff
+    export COMMUTATOR_DEMO_REPO="$out/repo" ;;
+  *) echo "unknown scene: $scene" >&2; exit 1 ;;
+esac
 cd "$root"
 rm -rf "$out"
 mkdir -p "$out"
@@ -27,21 +38,20 @@ EOF
 
 # Record: runs go to the mock agent (its scripted reply, no agent or project on disk needed).
 cargo build -q -p commutator-ui --features appshots-fixture --example site-shot
-python3 "$here/script.py" "$out"
-COMMUTATOR_MOCK_RUNS=1 COMMUTATOR_MOCK_DELAY_MS=250 \
+python3 "$here/scenes/$scene.py" "$out"
+env "$open" COMMUTATOR_MOCK_RUNS=1 COMMUTATOR_MOCK_DELAY_MS=250 \
   COMMUTATOR_CAPTURE_WINDOW="$out/unused.png" COMMUTATOR_CAPTURE_FRAMES="$out/frames" \
   COMMUTATOR_CAPTURE_SCRIPT="$out/script.json" COMMUTATOR_CAPTURE_SIZE=1200x800 \
-  COMMUTATOR_OPEN_CHAT=chat-veil \
   target/debug/examples/site-shot "$demo"
 
 python3 "$here/comp.py" "$out"
-blender -b -P "$here/render.py" -- "$out/comp" "$out"
+FILM_SIZE=$size blender -b -P "$here/render.py" -- "$out/comp" "$out"
 
 # Into the landing's sources (web/public); the site workflow builds and publishes them on push.
 assets="$root/web/public/assets"
 ffmpeg -y -loglevel error -framerate 30 -i "$out/f-%04d.png" -c:v libsvtav1 -crf 34 -pix_fmt yuv420p10le \
-  -movflags +faststart "$assets/film.av1.mp4"
+  -movflags +faststart "$assets/$name.av1.mp4"
 ffmpeg -y -loglevel error -framerate 30 -i "$out/f-%04d.png" -c:v libx264 -crf 20 -preset slow -pix_fmt yuv420p \
-  -movflags +faststart "$assets/film.h264.mp4"
-magick "$out/f-0001.png" -resize 1600x -quality 82 "$assets/film-poster.webp"
-ls -l "$assets"/film*
+  -movflags +faststart "$assets/$name.h264.mp4"
+magick "$out/f-0001.png" -resize 1600x -quality 82 "$assets/$name-poster.webp"
+ls -l "$assets/$name"*

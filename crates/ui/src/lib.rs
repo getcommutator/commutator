@@ -389,6 +389,14 @@ async fn record_frames(
             break;
         }
         let _ = window.update(cx, |_, window, cx| {
+            // A tiling window manager may stretch the window mid-film: size it back and hold the
+            // script until it is, or the clicks land on a relaid-out window.
+            if let Some(size) = size
+                && window.viewport_size() != size
+            {
+                window.resize(size);
+                return;
+            }
             while let Some(event) = events.next_if(|event| event["at"].as_u64().unwrap_or(0) <= ms)
             {
                 let at = |key: &str| {
@@ -434,9 +442,15 @@ async fn record_frames(
                         cx,
                     );
                 }
-                // A character types itself; a longer name ("enter", "escape") presses that key.
+                // A character types itself; a longer name ("enter", "escape") presses that key,
+                // and a chord ("cmd-r") presses it with its modifiers.
                 if let Some(text) = event["key"].as_str() {
-                    let keystroke = if text.chars().count() > 1 {
+                    let keystroke = if text.chars().count() > 1 && text.contains('-') {
+                        match Keystroke::parse(text) {
+                            Ok(keystroke) => keystroke,
+                            Err(_) => continue,
+                        }
+                    } else if text.chars().count() > 1 {
                         Keystroke {
                             modifiers,
                             key: text.to_string(),
@@ -458,12 +472,6 @@ async fn record_frames(
                     };
                     window.dispatch_keystroke(keystroke, cx);
                 }
-            }
-            // A tiling window manager may stretch the window again mid-film.
-            if let Some(size) = size
-                && window.viewport_size() != size
-            {
-                window.resize(size);
             }
             window.draw(cx).clear();
             if let Ok(image) = window.render_to_image() {

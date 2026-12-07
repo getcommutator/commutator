@@ -9,10 +9,9 @@ IMAGE, OUT = args[0], args[1]
 STILL = int(args[2]) if len(args) > 2 else None
 
 FPS, SECONDS = 30, 7
-W, H = 2400, 1500
-FOV = 24  # degrees, horizontal
-# camera keyframes: (frame, elevation°, azimuth°, distance, focus point in plane units [-1..1])
 import os
+W, H = map(int, os.environ.get('FILM_SIZE', '2400x1500').split('x'))
+FOV = 24  # degrees, horizontal
 SEQ = os.path.isdir(IMAGE)
 FILES = sorted(f for f in os.listdir(IMAGE) if f.endswith('.png')) if SEQ else []
 N = len(FILES) if SEQ else FPS * SECONDS
@@ -79,7 +78,7 @@ cam_data.dof.use_dof = True; cam_data.dof.focus_object = focus; cam_data.dof.ape
 cam = bpy.data.objects.new('cam', cam_data); sc.collection.objects.link(cam); sc.camera = cam
 c = cam.constraints.new('TRACK_TO'); c.target = target; c.track_axis = 'TRACK_NEGATIVE_Z'; c.up_axis = 'UP_Y'
 
-# camera.json (from script.py) holds a sprung pose per frame; without it, the two KEYS ease.
+# camera.json (from the scene, film.write) holds a sprung pose per frame; without it, the two KEYS ease.
 CAMERA = os.path.join(os.path.dirname(IMAGE.rstrip('/')), 'camera.json') if SEQ else ''
 POSES = [(i + 1, *p) for i, p in enumerate(json.load(open(CAMERA)))][:N] if os.path.exists(CAMERA) else \
     [(f, el, az, d, fx, fy, ax, ay) for f, el, az, d, (fx, fy), (ax, ay) in KEYS]
