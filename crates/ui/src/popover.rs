@@ -857,6 +857,12 @@ pub fn anchored_menu_above_end(
         .into_any_element()
 }
 
+/// Deferred draws paint in priority order across the whole window, nesting
+/// aside, so a context menu opened inside the palette (priority 2) or over
+/// the browser's address suggestions painted beneath them at 1. A
+/// right-click menu is the topmost transient surface, whoever opens it.
+const CONTEXT_MENU_PRIORITY: usize = 10;
+
 /// A floating menu at an explicit window position (context menus). Occludes
 /// like [`anchored_menu`] so row clicks never reach elements underneath.
 pub fn menu_at(
@@ -874,7 +880,7 @@ pub fn menu_at(
             .snap_to_window_with_margin(px(8.0))
             .child(menu_motion(id.into(), exit, div().occlude().child(content))),
     )
-    .priority(1)
+    .priority(CONTEXT_MENU_PRIORITY)
     .into_any_element()
 }
 

@@ -4400,6 +4400,10 @@ impl Pickers {
                     {
                         return;
                     }
+                    // The search field's right-click menu floats past the card.
+                    if this.search.read(cx).context_menu_open() {
+                        return;
+                    }
                     this.dismiss(cx);
                     if this.focus.contains_focused(window, cx) {
                         window.blur();
@@ -4447,6 +4451,10 @@ impl Pickers {
                             .setting_bounds
                             .is_some_and(|bounds| bounds.contains(&event.position))
                     {
+                        return;
+                    }
+                    // The search field's right-click menu floats past the card.
+                    if this.search.read(cx).context_menu_open() {
                         return;
                     }
                     this.dismiss(cx);

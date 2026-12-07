@@ -1285,9 +1285,15 @@ impl Shell {
                     cx.stop_propagation();
                 }
             }))
-            .on_mouse_down_out(
-                cx.listener(|this, _, window, cx| this.close_command_palette(window, cx)),
-            )
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                let menu_open = this
+                    .command_palette
+                    .as_ref()
+                    .is_some_and(|palette| palette.search.read(cx).context_menu_open());
+                if !menu_open {
+                    this.close_command_palette(window, cx);
+                }
+            }))
             .child(palette_header(
                 &theme,
                 search.into_any_element(),

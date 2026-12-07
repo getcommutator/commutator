@@ -2231,6 +2231,13 @@ impl ComposerInput {
         &self.content
     }
 
+    /// Whether its right-click menu is up. The menu floats past the edges of
+    /// a palette or picker hosting this input; a press on it must not
+    /// dismiss that host.
+    pub fn context_menu_open(&self) -> bool {
+        self.context_menu.is_open()
+    }
+
     pub fn set_mention_controls(
         &mut self,
         open: bool,
