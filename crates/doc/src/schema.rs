@@ -1767,9 +1767,6 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
             map.insert(key, value.as_str())?;
         }
     }
-    if let Some(secret) = &doc_part.secret {
-        map.insert("secret", loro_value_from_json(secret))?;
-    }
     if let Some(output) = &doc_part.output {
         map.insert("output", output.as_str())?;
     }
@@ -2312,6 +2309,9 @@ fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError>
     }
     if let Some(message) = &doc_part.message {
         map.insert("message", message.as_str())?;
+    }
+    if let Some(secret) = &doc_part.secret {
+        map.insert("secret", loro_value_from_json(secret))?;
     }
     if let Some(output) = &doc_part.output {
         map.insert("output", output.as_str())?;
@@ -3377,6 +3377,21 @@ mod tests {
         })
         .unwrap();
         assert_eq!(doc.read_entries().unwrap()[0].parts[0], part);
+    }
+
+    #[test]
+    fn a_live_run_settling_a_secret_reaches_the_doc() {
+        let doc = SessionDoc::init("c1").unwrap();
+        let mut w = SegmentWriter::begin(&doc, "e1", "dev", 1).unwrap();
+        let mut part = secret_part("s1");
+        w.sync(std::slice::from_ref(&part)).unwrap();
+        assert_eq!(doc.read_entries().unwrap()[0].parts, vec![part.clone()]);
+        let MessagePart::Secret { status, .. } = &mut part else {
+            unreachable!()
+        };
+        *status = commutator_proto::SecretStatus::Saved;
+        w.sync(std::slice::from_ref(&part)).unwrap();
+        assert_eq!(doc.read_entries().unwrap()[0].parts, vec![part]);
     }
 
     #[test]
