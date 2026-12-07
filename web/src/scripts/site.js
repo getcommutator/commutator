@@ -146,7 +146,8 @@ function filmShader(box) {
   const prog = gl.createProgram()
   gl.attachShader(prog, shader(gl.VERTEX_SHADER, `#version 300 es
     in vec2 pos; out vec2 uv;
-    void main() { uv = pos * vec2(0.5, -0.5) + 0.5; gl_Position = vec4(pos, 0.0, 1.0); }`))
+    uniform vec2 cover;
+    void main() { uv = (pos * vec2(0.5, -0.5)) * cover + 0.5; gl_Position = vec4(pos, 0.0, 1.0); }`))
   gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, `#version 300 es
     precision highp float;
     in vec2 uv; out vec4 color;
@@ -182,7 +183,7 @@ function filmShader(box) {
   for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]])
     gl.texParameteri(gl.TEXTURE_2D, k, v)
   const u = n => gl.getUniformLocation(prog, n)
-  const [time, seed, rows] = [u('time'), u('seed'), u('rows')]
+  const [time, seed, rows, cover] = [u('time'), u('seed'), u('rows'), u('cover')]
 
   // drawn only while on screen, at most 30 times a second
   let visible = false, last = 0
@@ -198,7 +199,12 @@ function filmShader(box) {
     last = now
     const dpr = Math.min(devicePixelRatio || 1, 2)
     const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr)
-    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; gl.viewport(0, 0, w, h) }
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w; canvas.height = h; gl.viewport(0, 0, w, h)
+      // the part of the frame the box shows, as CSS's object-fit: cover crops it
+      const r = (w / h) / (video.videoWidth / video.videoHeight)
+      r > 1 ? gl.uniform2f(cover, 1, 1 / r) : gl.uniform2f(cover, r, 1)
+    }
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video)
     gl.uniform1f(time, now / 1000)
     gl.uniform1f(seed, Math.random() * 100)
