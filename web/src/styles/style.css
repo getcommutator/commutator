@@ -154,8 +154,8 @@ nav .links { margin-left: auto; display: flex; align-items: center; gap: 16px; }
 .keys-note .dither { -webkit-mask: linear-gradient(#000 20%, transparent 62%); mask: linear-gradient(#000 20%, transparent 62%); }
 
 /* the hero film fills its tile, cropped as cover: the video, and over it a canvas that draws it through the monitor
-   shader (site.js) */
-.shot { position: relative; aspect-ratio: 8 / 5; background: #fdfdfd; }
+   shader (site.js). The tile is at least the film's own 8:5, and as tall as the words beside it when they need more. */
+.shot { position: relative; aspect-ratio: 8 / 5; width: 100%; height: 100%; background: #fdfdfd; }
 .film { position: absolute; inset: 0; }
 .film video, .film canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
 .film video { object-fit: cover; }
