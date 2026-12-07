@@ -1,23 +1,25 @@
-/* Near-black and neutral greys, after pogon.build: white headlines with a grey second line, one blue button, dotted
+/* Warm near-black, after Rex (superlogical.com/rex): the hero, each section and the footer are tiles a few pixels
+   apart, what they frame sits darker in them, the buttons are pills. Headlines in two voices (ink, then grey), dotted
    fields (site.js) under the hero and inside the cards. In a light system theme the greys swap. Inter, Geist Mono.
    site.js reads --field and --mark for the dithered canvases and redraws them when the theme flips. */
 :root {
   color-scheme: dark;
-  --bg: #0e0e0e;
-  --card: #141414;
-  --raise: #1c1c1c;
-  --raise-hi: #262626;
-  --sunk: #0a0a0a;
-  --pane: #111111;
-  --note: #1a1a1a;
-  --ink: #f5f5f5;
-  --ink-hi: #e0e0e0;
-  --on-ink: #0e0e0e;
-  --dim: #a1a1a1;
-  --faint: #737373;
-  --line: #262626;
-  --line-soft: #1c1c1c;
-  --line-hi: #333333;
+  --bg: #0b0c0a;
+  --tile: #151713;
+  --card: #10120f;
+  --raise: #1e201c;
+  --raise-hi: #282a25;
+  --sunk: #0c0d0b;
+  --pane: #131512;
+  --note: #1a1c18;
+  --ink: #ececea;
+  --ink-hi: #d6d6d2;
+  --on-ink: #10120f;
+  --dim: #a3a39d;
+  --faint: #74746e;
+  --line: #262823;
+  --line-soft: #1d1f1b;
+  --line-hi: #33352f;
   --accent: #0090ff;
   --accent-hi: #1a9bff;
   --blocked: #f5b544;
@@ -25,29 +27,30 @@
   --done: #3ecf8e;
   --red: #ff6166;
   --shadow: rgb(0 0 0 / .5);
-  --field: #3a3a3a;
-  --mark: #d4d4d4;
+  --field: #353731;
+  --mark: #d4d4ce;
   --sans: "Inter", system-ui, -apple-system, sans-serif;
   --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
 }
 @media (prefers-color-scheme: light) {
   :root {
     color-scheme: light;
-    --bg: #fafafa;
+    --bg: #e9e9e5;
+    --tile: #f6f6f3;
     --card: #ffffff;
-    --raise: #f0f0f0;
-    --raise-hi: #e6e6e6;
+    --raise: #efefeb;
+    --raise-hi: #e4e4df;
     --sunk: #ffffff;
-    --pane: #f5f5f5;
+    --pane: #f4f4f1;
     --note: #ffffff;
-    --ink: #0e0e0e;
-    --ink-hi: #262626;
-    --on-ink: #fafafa;
-    --dim: #525252;
-    --faint: #8f8f8f;
-    --line: #e5e5e5;
-    --line-soft: #eeeeee;
-    --line-hi: #d4d4d4;
+    --ink: #10120f;
+    --ink-hi: #262823;
+    --on-ink: #f6f6f3;
+    --dim: #53534e;
+    --faint: #8d8d87;
+    --line: #e2e2dd;
+    --line-soft: #ecece8;
+    --line-hi: #d2d2cc;
     --accent: #0080f0;
     --accent-hi: #0070d8;
     --blocked: #b7791f;
@@ -55,7 +58,7 @@
     --done: #1f8a4c;
     --red: #d93036;
     --shadow: rgb(0 0 0 / .1);
-    --field: #cfcfcf;
+    --field: #cdcdc7;
     --mark: #1a1a1a;
   }
 }
@@ -95,12 +98,11 @@ nav .links { margin-left: auto; display: flex; align-items: center; gap: 16px; }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; padding: 0 16px;
   font-size: 15px; font-weight: 500; white-space: nowrap;
-  background: var(--ink); color: var(--on-ink); border: 1px solid var(--ink); border-radius: 10px; cursor: pointer;
+  background: var(--ink); color: var(--on-ink); border: 1px solid var(--ink); border-radius: 999px; cursor: pointer;
   transition: background .15s, border-color .15s;
 }
 .btn:hover { background: var(--ink-hi); border-color: var(--ink-hi); }
-.btn.accent { height: 46px; padding: 0 20px; font-size: 16px; background: var(--accent); border-color: var(--accent); color: #fff; }
-.btn.accent:hover { background: var(--accent-hi); border-color: var(--accent-hi); }
+.btn.accent { height: 46px; padding: 0 22px; font-size: 16px; }
 .arrow-link { display: inline-flex; align-items: center; gap: 8px; height: 46px; padding: 0 8px; font-size: 16px; font-weight: 500; }
 .arrow-link::after { content: "→"; transition: translate .15s; }
 .arrow-link:hover::after { translate: 3px 0; }
@@ -122,17 +124,20 @@ nav .links { margin-left: auto; display: flex; align-items: center; gap: 16px; }
 
 /* ── a section: its number and name, the headline in two voices (the first line in ink, the second grey), the
    paragraph under it ── */
-.sect { padding-top: 180px; }
+/* the page as tiles: the hero with its film, each section and the footer */
+.tile-hero, .sect, footer { margin: 6px; border-radius: 14px; background: var(--tile); overflow: hidden; }
+.tile-hero { overflow: clip; padding-bottom: 56px; }
+.sect { padding: 120px 0; }
 .sect [id], .sect[id] { scroll-margin-top: 80px; }
 .eyebrow { margin-bottom: 36px; font-size: 20px; letter-spacing: -0.01em; }
 .eyebrow span { margin-right: 14px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .head h1, .head h2 { color: var(--faint); }
-.head h1 { font-size: clamp(44px, 6.6vw, 88px); letter-spacing: -0.045em; line-height: 1.04; }
-.head h2 { max-width: 22em; font-size: clamp(30px, 3.6vw, 46px); letter-spacing: -0.03em; line-height: 1.18; }
+.head h1 { font-size: clamp(40px, 5vw, 66px); letter-spacing: -0.04em; line-height: 1.06; }
+.head h2 { max-width: 22em; font-size: clamp(28px, 3vw, 38px); letter-spacing: -0.03em; line-height: 1.18; }
 .head h1 > span:first-child, .head h2 > span:first-child { display: block; color: var(--ink); }
 .head-side { margin-top: 28px; max-width: 640px; }
 .head-side p { font-size: 18px; line-height: 1.65; color: var(--dim); }
-.hero { position: relative; isolation: isolate; padding: 150px 0 160px; }
+.hero { position: relative; isolation: isolate; padding: 130px 0 120px; }
 .hero .head-side { max-width: 720px; }
 .hero .head-side > p:first-child { font-size: 20px; }
 .hero .cta-row { margin-top: 40px; gap: 12px 20px; }
@@ -266,7 +271,7 @@ nav .links { margin-left: auto; display: flex; align-items: center; gap: 16px; }
 .download-foot a:hover { color: var(--ink); }
 
 /* ── footer: the last word, the links, and the name in dithered dots as wide as the page (site.js) ── */
-footer { padding-top: 180px; overflow: hidden; }
+footer { padding-top: 120px; }
 .foot-top { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, max-content); gap: 40px 88px; align-items: start; }
 .foot-lede h2 { max-width: 12em; font-size: clamp(26px, 2.6vw, 34px); letter-spacing: -0.035em; line-height: 1.15; }
 .foot-col { list-style: none; padding: 0; display: grid; gap: 14px; font-size: 14.5px; color: var(--dim); }
@@ -287,7 +292,9 @@ footer { padding-top: 180px; overflow: hidden; }
   .nav-inner { height: 56px; gap: 12px; }
   .hero { padding: 72px 0 72px; }
   .shot-frame { padding: 8px 0 8px 8px; border-radius: 12px 0 0 12px; }
-  .sect { padding-top: 110px; }
+  .sect { padding: 80px 0; }
+  .tile-hero, .sect, footer { margin: 4px; border-radius: 12px; }
+  .tile-hero { padding-bottom: 32px; }
   .eyebrow { margin-bottom: 24px; font-size: 17px; }
   .head-side p, .hero .head-side > p:first-child { font-size: 17px; }
   .bento, .duo, .dl-rows { margin-top: 40px; }
@@ -297,7 +304,7 @@ footer { padding-top: 180px; overflow: hidden; }
   .keys dt { padding-right: 16px; }
   .dl-row { padding: 30px 0; }
   .dl-list li { flex-wrap: wrap; row-gap: 8px; }
-  footer { padding-top: 110px; }
+  footer { padding-top: 80px; }
   .foot-top { grid-template-columns: 1fr 1fr; }
   .wordmark { margin-top: 56px; }
 }
