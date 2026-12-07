@@ -137,6 +137,9 @@ matchMedia('(prefers-color-scheme: light)').addEventListener('change', draw)
 // under reduced motion it holds its first frame.
 const film = document.querySelector('.film')
 if (film) filmShader(film)
+// The cards' films hold their poster under reduced motion too.
+if (matchMedia('(prefers-reduced-motion: reduce)').matches)
+  document.querySelectorAll('.reel video').forEach(video => { video.removeAttribute('autoplay'); video.pause() })
 function filmShader(box) {
   const video = box.querySelector('video'), canvas = box.querySelector('canvas')
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) { video.removeAttribute('autoplay'); video.pause(); return }

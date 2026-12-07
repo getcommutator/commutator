@@ -9,12 +9,11 @@
     </div>
     <div class="bento">
       <div class="card feature w6">
-        <div class="vig" aria-hidden="true">
-          <canvas class="dither"></canvas>
-          <picture class="app-cut">
-            <source media="(prefers-color-scheme: light)" srcset="assets/diff-light.webp">
-            <img src="assets/diff-dark.webp" width="1212" height="568" alt="" loading="lazy">
-          </picture>
+        <div class="vig reel">
+          <video muted loop playsinline autoplay preload="metadata" poster="assets/film-diff-poster.webp" width="1600" height="832" aria-label="The Diffs pane opens beside a chat; a comment is left on a changed line and lands on the composer.">
+            <source src="assets/film-diff.av1.mp4" type='video/mp4; codecs="av01.0.12M.10"'>
+            <source src="assets/film-diff.h264.mp4" type="video/mp4">
+          </video>
         </div>
         <h3>Diffs and review</h3>
         <p>See what each turn changed, split or unified. Leave a comment on a line and it goes to the agent with your next message: code review, for an agent.</p>
@@ -42,15 +41,13 @@
         <p>The dev server the agent started opens beside it. Soon: circle a spot on the page, write what’s wrong and send it to the agent.</p>
       </div>
       <div class="card feature w6">
-        <div class="vig" aria-hidden="true">
-          <canvas class="dither"></canvas>
-          <div class="mock agents">
-            <div class="m-row"><i class="dot done"></i><b>09:00</b><span>Triage new issues</span><em>weekdays</em></div>
-            <div class="m-row"><i class="dot working"></i><b>02:00</b><span>Bump dependencies, run tests</span><em class="run">nightly</em></div>
-            <div class="m-row"><i class="dot"></i><b>Mon</b><span>Summarise last week’s PRs</span><em>weekly</em></div>
-          </div>
+        <div class="vig reel">
+          <video muted loop playsinline autoplay preload="metadata" poster="assets/film-automations-poster.webp" width="1600" height="832" aria-label="Settings, Automations: a new automation gets its prompt, a daily time and an agent, and joins the list.">
+            <source src="assets/film-automations.av1.mp4" type='video/mp4; codecs="av01.0.12M.10"'>
+            <source src="assets/film-automations.h264.mp4" type="video/mp4">
+          </video>
         </div>
-        <h3>Automations <span class="soon">Soon</span></h3>
+        <h3>Automations</h3>
         <p>Prompts on a schedule, on the machine you pick. Each run becomes its own chat, so you read it like any other.</p>
       </div>
     </div>
