@@ -549,18 +549,7 @@ struct AppshotActionTooltip(SharedString);
 
 impl Render for AppshotActionTooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::of(cx);
-        div()
-            .px(px(8.0))
-            .py(px(6.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(theme.surface_raised)
-            .shadow_md()
-            .text_size(px(11.0))
-            .text_color(theme.text)
-            .child(self.0.clone())
+        crate::tooltip::frosted(crate::tooltip::card(&Theme::of(cx).for_popup()).child(self.0.clone()))
     }
 }
 
@@ -757,13 +746,17 @@ fn secret_request_settled(transcript: &[SessionMessageEntry], request_id: &str) 
     })
 }
 
-/// The host an "Open …" button names. Only `https` links get the button.
-fn secret_url_host(url: &str) -> Option<String> {
+/// The link an "Open …" button opens, with the host it names. Only `https`
+/// links with a host get the button. The parser is lenient (it trims, reads
+/// `https:host` and `\` as `/`), so the button opens this parsed URL, never
+/// the raw string: what it names is what opens.
+fn secret_url(url: &str) -> Option<(url::Url, String)> {
     let url = url::Url::parse(url).ok()?;
     if url.scheme() != "https" {
         return None;
     }
-    url.host_str().map(str::to_owned)
+    let host = url.host_str()?.to_owned();
+    Some((url, host))
 }
 
 /// The panel that stands in for the composer while an agent waits for a
@@ -4720,24 +4713,17 @@ struct MentionPathTooltip {
 impl Render for MentionPathTooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).for_popup();
-        let card = crate::popover::popover_card(&theme)
+        let card = crate::tooltip::card(&theme)
             .max_w(px(480.0))
             .h(px(MENTION_TOOLTIP_HEIGHT))
             .flex()
             .items_center()
-            .p_0()
-            .px(px(8.0))
+            .py_0()
             .font_family(theme.font_mono.clone())
-            .text_size(px(11.0))
-            .text_color(theme.text_muted)
             .child(div().min_w_0().truncate().child(self.path.clone()));
         motion::fade_quick(
             ("file-mention-path-tooltip", self.activation),
-            div().child(crate::frost::frosted(
-                crate::popover::CARD_RADIUS,
-                crate::frost::MENU_BLUR,
-                card,
-            )),
+            div().child(crate::tooltip::frosted(card)),
         )
     }
 }
@@ -10112,7 +10098,11 @@ impl Composer {
         let params = match serde_json::to_value(&command) {
             Ok(value) => serde_json::json!({ "chatId": chat_id, "command": value }),
             Err(_) => {
+                self.failure = Some("Secret not sent: it couldn't be encoded".into());
+                self.failure_key = Some(failure_chat);
                 self.answered_requests.remove(&request_id);
+                self.sync_secret_panel(cx);
+                cx.notify();
                 return;
             }
         };
@@ -10543,10 +10533,7 @@ impl Composer {
                     )
             })
             .collect();
-        let open = request
-            .url
-            .as_deref()
-            .and_then(|url| secret_url_host(url).map(|host| (url.to_owned(), host)));
+        let open = request.url.as_deref().and_then(secret_url);
 
         let body = div()
             .px(px(16.0))
@@ -10593,7 +10580,7 @@ impl Composer {
                         crate::popover::btn_ghost(&theme, &format!("Open {host}"), "secret-open")
                             .id("secret-open")
                             .ml(px(-12.0))
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                            .on_click(move |_, _, cx| cx.open_url(url.as_str())),
                     ),
                 )
             })
@@ -10763,6 +10750,16 @@ impl Render for Composer {
         if self.focus_pending {
             self.focus_pending = false;
             // The secret panel's first field, while it stands in for the input.
+            let focus = Focusable::focus_handle(self, cx);
+            window.focus(&focus, cx);
+        }
+        // The secret panel replaced the input (or the question panel) the
+        // person was typing in: their keys go to its first field. Focus held
+        // anywhere else, a terminal say, stays put.
+        if self.secret_panel_shown()
+            && (self.input.focus_handle(cx).is_focused(window)
+                || self.wizard_focus.is_focused(window))
+        {
             let focus = Focusable::focus_handle(self, cx);
             window.focus(&focus, cx);
         }
@@ -16559,15 +16556,74 @@ mod tests {
         });
     }
 
+    /// Focus the composer's input (or `elsewhere`), then let a pending secret
+    /// open the panel and draw a frame. Returns whether the first field holds
+    /// focus.
+    fn secret_panel_takes_focus(cx: &mut gpui::TestAppContext, from_input: bool) -> bool {
+        let (_dir, handle) = composer_focus_window(cx);
+        let elsewhere = handle
+            .update(cx, |c, window, cx| {
+                let elsewhere = cx.focus_handle();
+                if from_input {
+                    window.focus(&c.input.focus_handle(cx), cx);
+                } else {
+                    window.focus(&elsewhere, cx);
+                }
+                c.state.update(cx, |s, _| {
+                    s.selected_chat = Some("chat-a".into());
+                    s.transcript =
+                        secret_transcript(commutator_proto::SecretStatus::Pending, "key");
+                });
+                c.on_state_changed(cx);
+                elsewhere
+            })
+            .unwrap();
+        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+            .unwrap();
+        handle
+            .update(cx, |c, window, cx| {
+                assert!(c.secret_panel_shown());
+                if !from_input {
+                    assert!(elsewhere.is_focused(window), "focus elsewhere stays put");
+                }
+                let (_, first) = &c.secret.as_ref().unwrap().inputs[0];
+                first.focus_handle(cx).is_focused(window)
+            })
+            .unwrap()
+    }
+
+    #[gpui::test]
+    fn an_opening_secret_panel_takes_focus_from_the_composer(cx: &mut gpui::TestAppContext) {
+        assert!(secret_panel_takes_focus(cx, true));
+    }
+
+    #[gpui::test]
+    fn an_opening_secret_panel_leaves_focus_held_elsewhere(cx: &mut gpui::TestAppContext) {
+        assert!(!secret_panel_takes_focus(cx, false));
+    }
+
     #[test]
     fn secret_url_shows_only_an_https_host() {
+        let link = |url: &str| secret_url(url).map(|(url, host)| (url.to_string(), host));
         assert_eq!(
-            secret_url_host("https://github.com/settings/tokens").as_deref(),
-            Some("github.com")
+            link("https://github.com/settings/tokens"),
+            Some((
+                "https://github.com/settings/tokens".to_string(),
+                "github.com".to_string()
+            ))
         );
-        assert_eq!(secret_url_host("http://github.com/x"), None);
-        assert_eq!(secret_url_host("file:///etc/passwd"), None);
-        assert_eq!(secret_url_host("not a url"), None);
+        assert_eq!(link("http://github.com/x"), None);
+        assert_eq!(link("file:///etc/passwd"), None);
+        assert_eq!(link("not a url"), None);
+        // Lenient parses: the button opens the normalized URL whose host it
+        // names, not the raw string.
+        assert_eq!(
+            link(" https:github.com\\settings "),
+            Some((
+                "https://github.com/settings".to_string(),
+                "github.com".to_string()
+            ))
+        );
     }
 }
 

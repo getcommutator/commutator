@@ -217,19 +217,13 @@ struct ProjectIconTooltip {
 
 impl Render for ProjectIconTooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::of(cx);
-        let card = div()
+        let theme = Theme::of(cx).for_popup();
+        let theme = &theme;
+        let card = crate::tooltip::card(theme)
             .max_w(px(320.0))
-            .px(px(9.0))
-            .py(px(7.0))
             .flex()
             .flex_col()
             .gap(px(3.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(crate::popover::surface_bg(theme))
-            .when(!theme.is_frost(), |el| el.shadow_md())
             .child(
                 div()
                     .min_w_0()
@@ -249,7 +243,7 @@ impl Render for ProjectIconTooltip {
                     .text_color(theme.text_muted)
                     .child(self.device.clone()),
             );
-        crate::frost::frosted(6.0, crate::frost::MENU_BLUR, card)
+        crate::tooltip::frosted(card)
     }
 }
 

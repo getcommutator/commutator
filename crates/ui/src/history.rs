@@ -1208,36 +1208,29 @@ struct HistoryRefTooltip {
 
 impl Render for HistoryRefTooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::of(cx);
+        let theme = Theme::of(cx).for_popup();
         let longest = self
             .descriptions
             .iter()
             .map(|description| description.chars().count())
             .max()
             .unwrap_or_default();
-        let width = (longest as f32 * 6.4 + 16.0).clamp(72.0, 360.0);
-        div()
-            .w(px(width))
-            .px(px(8.0))
-            .py(px(6.0))
-            .flex()
-            .flex_col()
-            .gap(px(3.0))
-            .rounded(px(5.0))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(theme.surface_raised)
-            .shadow_md()
-            .text_size(px(11.0))
-            .text_color(theme.text_muted)
-            .children(self.descriptions.iter().cloned().map(|description| {
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .whitespace_nowrap()
-                    .font_family(theme.font_mono.clone())
-                    .child(description)
-            }))
+        let width = (longest as f32 * 6.4 + 18.0).clamp(72.0, 360.0);
+        crate::tooltip::frosted(
+            crate::tooltip::card(&theme)
+                .w(px(width))
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .children(self.descriptions.iter().cloned().map(|description| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .whitespace_nowrap()
+                        .font_family(theme.font_mono.clone())
+                        .child(description)
+                })),
+        )
     }
 }
 
@@ -1247,22 +1240,14 @@ struct HistoryAuthorTooltip {
 
 impl Render for HistoryAuthorTooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::of(cx);
-        let width = (self.name.chars().count() as f32 * 6.2 + 16.0).clamp(72.0, 260.0);
-        div()
-            .w(px(width))
-            .px(px(8.0))
-            .py(px(5.0))
-            .rounded(px(5.0))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(theme.surface_raised)
-            .shadow_md()
-            .truncate()
-            .whitespace_nowrap()
-            .text_size(px(11.0))
-            .text_color(theme.text_muted)
-            .child(self.name.clone())
+        let width = (self.name.chars().count() as f32 * 6.2 + 18.0).clamp(72.0, 260.0);
+        crate::tooltip::frosted(
+            crate::tooltip::card(&Theme::of(cx).for_popup())
+                .w(px(width))
+                .truncate()
+                .whitespace_nowrap()
+                .child(self.name.clone()),
+        )
     }
 }
 

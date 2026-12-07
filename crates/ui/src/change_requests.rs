@@ -145,20 +145,14 @@ pub(crate) struct ChangeRequestTooltip {
 
 impl Render for ChangeRequestTooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::of(cx);
-        let card = div()
+        let theme = Theme::of(cx).for_popup();
+        let theme = &theme;
+        let card = crate::tooltip::card(theme)
             .debug_selector(|| "change-request-tooltip".into())
             .max_w(px(320.0))
-            .px(px(9.0))
-            .py(px(7.0))
             .flex()
             .flex_col()
             .gap(px(3.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(crate::popover::surface_bg(theme))
-            .when(!theme.is_frost(), |el| el.shadow_md())
             .child(
                 div()
                     .text_size(px(11.0))
@@ -178,7 +172,7 @@ impl Render for ChangeRequestTooltip {
                     .text_color(theme.text_muted)
                     .child(self.model.title.clone()),
             );
-        crate::frost::frosted(6.0, crate::frost::MENU_BLUR, card)
+        crate::tooltip::frosted(card)
     }
 }
 

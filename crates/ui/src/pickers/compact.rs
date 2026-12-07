@@ -1463,14 +1463,10 @@ mod tests {
 struct PickerHint(SharedString);
 impl Render for PickerHint {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::of(cx).for_popup();
-        let card = popover::popover_card(&theme)
+        let card = crate::tooltip::card(&Theme::of(cx).for_popup())
             .max_w(px(320.0))
-            .p(px(8.0))
-            .text_size(crate::typography::ui_rems(12.0))
-            .line_height(px(17.0))
-            .text_color(theme.text)
+            .line_height(px(16.0))
             .child(self.0.clone());
-        crate::frost::frosted(popover::CARD_RADIUS, crate::frost::MENU_BLUR, card)
+        crate::tooltip::frosted(card)
     }
 }

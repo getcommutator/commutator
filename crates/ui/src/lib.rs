@@ -83,6 +83,7 @@ pub(crate) mod tool_images;
 pub mod theme;
 pub mod theme_library;
 pub mod toast;
+pub mod tooltip;
 pub mod transcript;
 pub mod turn_changes;
 pub mod typography;

@@ -2657,18 +2657,7 @@ struct SidebarViewOptionsTooltip;
 
 impl Render for SidebarViewOptionsTooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::of(cx);
-        div()
-            .px(px(8.0))
-            .py(px(6.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(theme.surface_raised)
-            .shadow_md()
-            .text_size(crate::typography::ui_rems(11.0))
-            .text_color(theme.text)
-            .child("Sidebar view options")
+        crate::tooltip::frosted(crate::tooltip::card(&Theme::of(cx).for_popup()).child("Sidebar view options"))
     }
 }
 

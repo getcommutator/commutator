@@ -29,7 +29,7 @@ pub fn destination_card(
     window: &Window,
     cx: &App,
 ) -> AnyElement {
-    let theme = Theme::of(cx);
+    let theme = Theme::of(cx).for_popup();
     let (max_width, height) = viewport_limits(
         window.viewport_size().width.into(),
         window.viewport_size().height.into(),
@@ -46,8 +46,9 @@ pub fn destination_card(
             None,
         )
         .width();
-    let width = (f32::from(natural_width).ceil() + 14.).min(max_width);
-    div()
+    // The chip's 9px side padding and 1px border on each side.
+    let width = (f32::from(natural_width).ceil() + 20.).min(max_width);
+    let card = crate::tooltip::card(&theme)
         .id("web-destination-card")
         .relative()
         .child(
@@ -57,16 +58,7 @@ pub fn destination_card(
         )
         .w(px(width))
         .max_w(px(width))
-        .px(px(6.))
-        .py(px(4.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(theme.border_strong)
-        .bg(theme.surface_raised)
-        .shadow_sm()
-        .text_size(px(11.))
         .line_height(px(14.))
-        .text_color(theme.text)
         .flex()
         .flex_col()
         .child(
@@ -75,8 +67,8 @@ pub fn destination_card(
                 .max_h(px(height))
                 .overflow_y_scroll()
                 .child(text),
-        )
-        .into_any_element()
+        );
+    crate::tooltip::frosted(card)
 }
 #[cfg(test)]
 mod tests {
