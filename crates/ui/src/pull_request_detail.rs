@@ -1184,9 +1184,6 @@ impl PullRequestDetailPage {
         let open = state == ChangeRequestState::Open;
         let conflicts = detail.is_some_and(|d| d.mergeable.eq_ignore_ascii_case("CONFLICTING"));
         let approved = detail.is_some_and(|d| d.review_decision.eq_ignore_ascii_case("APPROVED"));
-        let label = if open && !draft { "Ready for review" } else { label };
-        let faint = theme.text_faint;
-        let dot = move || div().flex_none().text_color(faint).child("·");
         let status = |glyph: &'static str, label: &'static str, color: gpui::Hsla| {
             div()
                 .flex_none()
@@ -1203,44 +1200,97 @@ impl PullRequestDetailPage {
             .cloned()
             .unwrap_or_default();
         let provider = preview.map_or("github", |p| p.provider.as_str()).to_owned();
+        // When it was opened, as the host says; a preview only knows when it
+        // last moved.
         let updated = detail
-            .and_then(|d| chrono::DateTime::parse_from_rfc3339(&d.updated_at).ok())
-            .map(|at| at.with_timezone(&chrono::Utc))
-            .or(preview.map(|p| p.updated_at))
-            .map(|at| crate::pull_requests::ago(at, chrono::Utc::now()));
+            .and_then(|d| chrono::DateTime::parse_from_rfc3339(&d.created_at).ok())
+            .map(|at| format!("opened {}", crate::pull_requests::ago(at.with_timezone(&chrono::Utc), chrono::Utc::now())))
+            .or(preview.map(|p| format!("updated {}", crate::pull_requests::ago(p.updated_at, chrono::Utc::now()))));
+        // Head into base and the lines it changes; a click on them shows the code.
+        let branch = detail.map(|detail| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .when(!detail.head_ref_name.is_empty(), |el| {
+                    el.child(branch_chip("pr-head-branch", &detail.head_ref_name, theme))
+                        .child("into")
+                })
+                .child(branch_chip("pr-head-base", &detail.base_ref_name, theme))
+        });
+        let stats = detail.map(|detail| {
+            div()
+                .id("pr-stats")
+                .debug_selector(|| "pr-stats".into())
+                .flex_none()
+                .flex()
+                .gap(px(6.0))
+                .font_family(theme.font_mono.clone())
+                .text_size(crate::typography::ui_rems(12.0))
+                .cursor_pointer()
+                .tooltip(widgets::text_tooltip(format!(
+                    "{} file{} changed",
+                    crate::pull_requests::thousands(detail.files.len() as u64),
+                    if detail.files.len() == 1 { "" } else { "s" }
+                )))
+                .child(
+                    div()
+                        .text_color(theme.success)
+                        .child(format!("+{}", crate::pull_requests::thousands(detail.additions))),
+                )
+                .child(
+                    div()
+                        .text_color(theme.danger)
+                        .child(format!("-{}", crate::pull_requests::thousands(detail.deletions))),
+                )
+                .on_click(cx.listener(|page, _, _, cx| page.select_tab(Tab::Code, cx)))
+        });
         let byline = div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_x(px(6.0))
-            .gap_y(px(4.0))
+            // No dots between the parts: one would hang at a wrapped line's end.
+            .gap_x(px(12.0))
+            .gap_y(px(6.0))
             .min_w_0()
             .text_size(crate::typography::ui_rems(13.0))
             .text_color(theme.text_muted)
-            .when(!author.login.is_empty(), |el| {
-                el.child(crate::pull_requests::avatar(
-                    author.avatar(&provider),
-                    &author.login,
-                    20.0,
-                    theme,
-                ))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme.text)
-                        .child(author.login.clone()),
-                )
-            })
-            .when_some(updated, |el, u| el.child(dot()).child(div().flex_none().child(u)))
-            .child(dot())
-            .child(status(glyph_path, label, if open && !draft { theme.text_muted } else { color }))
+            // Who and when read as one phrase, so they keep together.
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .when(!author.login.is_empty(), |el| {
+                        el.child(crate::pull_requests::avatar(
+                            author.avatar(&provider),
+                            &author.login,
+                            20.0,
+                            theme,
+                        ))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme.text)
+                                .child(author.login.clone()),
+                        )
+                    })
+                    .when_some(updated, |el, u| el.child(div().flex_none().child(u))),
+            )
+            .when_some(branch, |el, b| el.child(b))
+            .when_some(stats, |el, s| el.child(s))
+            // Open and ready is what a pull request usually is: only the
+            // other states are said.
+            .when(!(open && !draft), |el| el.child(status(glyph_path, label, color)))
             .when(open && approved, |el| {
-                el.child(dot())
+                el
                     .child(status(icons::LUCIDE_CIRCLE_CHECK, "Approved", theme.success))
             })
             .when(open && conflicts, |el| {
-                el.child(dot())
+                el
                     .child(status(icons::LUCIDE_TRIANGLE_ALERT, "Conflicts", theme.danger))
             });
         div()
@@ -1251,18 +1301,44 @@ impl PullRequestDetailPage {
             .gap(px(10.0))
             .child(
                 div()
-                    .id("pr-detail-title")
-                    .debug_selector(|| "pr-detail-title".into())
-                    .min_w_0()
-                    .text_size(crate::typography::ui_rems(18.0))
-                    .line_height(crate::typography::ui_rems(26.0))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(theme.text)
-                    .child(linked_title(
-                        if title.is_empty() { number } else { title },
-                        detail.map_or(&[][..], |d| &d.references),
-                        theme,
-                    )),
+                    .flex()
+                    .items_start()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .id("pr-detail-title")
+                            .debug_selector(|| "pr-detail-title".into())
+                            .min_w_0()
+                            .text_size(crate::typography::ui_rems(18.0))
+                            .line_height(crate::typography::ui_rems(26.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(theme.text)
+                            .child(linked_title(
+                                if title.is_empty() { number.clone() } else { title.clone() },
+                                detail.map_or(&[][..], |d| &d.references),
+                                theme,
+                            )),
+                    )
+                    // The number on the accent, as the board's rows read it.
+                    .when(!title.is_empty() && !number.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .mt(px(2.0))
+                                .h(px(22.0))
+                                .px(px(8.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .rounded(px(6.0))
+                                .bg(theme.accent_wash)
+                                .text_color(theme.accent)
+                                .text_size(crate::typography::ui_rems(12.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(icon(glyph_path).size(px(13.0)).text_color(theme.accent))
+                                .child(number),
+                        )
+                    }),
             )
             .child(if known {
                 byline.into_any_element()
@@ -1516,6 +1592,7 @@ impl PullRequestDetailPage {
         let (text, muted, on) = (theme.text, theme.text_muted, theme.element_hover);
         let faint = theme.text_faint;
         let said = self.detail.as_ref().map_or(0, said);
+        let files = self.detail.as_ref().map_or(0, |d| d.files.len());
         let tabs = self.detail.is_some().then(|| {
             div()
                 .flex_1()
@@ -1550,8 +1627,15 @@ impl PullRequestDetailPage {
                             }
                         })
                         .child(label)
-                        .when(tab == Tab::Timeline && said > 0, |el| {
-                            el.child(div().text_color(faint).child(said.to_string()))
+                        .map(|el| {
+                            let count = match tab {
+                                Tab::Timeline => said,
+                                Tab::Code => files,
+                                Tab::Summary => 0,
+                            };
+                            el.when(count > 0, |el| {
+                                el.child(div().text_color(faint).child(count.to_string()))
+                            })
                         })
                         .on_click(cx.listener(move |page, _, _, cx| page.select_tab(tab, cx)))
                 }))
@@ -1581,8 +1665,9 @@ impl PullRequestDetailPage {
             .into_any_element()
     }
 
-    /// The Summary under the title: Branch, Reviewers, Comments and Checks
-    /// as label rows, then the description under a heading that folds it.
+    /// The Summary under the title: Checks and Reviewers as cards (the
+    /// checks fold open in theirs), then the description in a card under a
+    /// label that folds it. The branch and its lines sit in the byline.
     fn render_summary(
         &mut self,
         detail: &ChangeRequestDetail,
@@ -1590,79 +1675,97 @@ impl PullRequestDetailPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let row = |glyph: &'static str, glyph_color: gpui::Hsla, name: &'static str, value: AnyElement| {
+        // A card's head: its glyph on a wash of its color, a title and a line
+        // under it.
+        let card_head = |glyph: &'static str, color: gpui::Hsla, title: &'static str, line: AnyElement| {
             div()
+                .min_h(px(60.0))
+                .px(px(14.0))
+                .py(px(10.0))
                 .flex()
-                .items_start()
+                .items_center()
                 .gap(px(12.0))
                 .child(
                     div()
-                        .w(px(112.0))
-                        .h(px(32.0))
+                        .size(px(32.0))
                         .flex_none()
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
-                        .text_color(theme.text_muted)
-                        .child(icon(glyph).size(px(15.0)).flex_none().text_color(glyph_color))
-                        .child(name),
+                        .justify_center()
+                        .rounded_full()
+                        .bg(color.opacity(0.14))
+                        .child(icon(glyph).size(px(16.0)).text_color(color)),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .min_h(px(32.0))
                         .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_x(px(12.0))
-                        .text_color(theme.text)
-                        .child(value),
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(crate::typography::ui_rems(13.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(crate::typography::ui_rems(12.0))
+                                .text_color(theme.text_muted)
+                                .child(line),
+                        ),
                 )
         };
-        let label = theme.text_muted;
-        // Head › base and the lines it changes; a click on them shows the code.
-        let branch = div()
-            .min_w_0()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(px(8.0))
-            .when(!detail.head_ref_name.is_empty(), |el| {
-                el.child(branch_chip("pr-head-branch", &detail.head_ref_name, theme).min_w_0())
-                    .child(div().flex_none().text_color(theme.text_faint).child("›"))
-            })
-            .child(branch_chip("pr-head-base", &detail.base_ref_name, theme).flex_none())
-            .child(
-                div()
-                    .id("pr-stats")
-                    .debug_selector(|| "pr-stats".into())
-                    .flex_none()
-                    .flex()
-                    .gap(px(6.0))
-                    .cursor_pointer()
-                    .tooltip(widgets::text_tooltip(format!(
-                        "{} file{} changed",
-                        crate::pull_requests::thousands(detail.files.len() as u64),
-                        if detail.files.len() == 1 { "" } else { "s" }
-                    )))
-                    .child(
+        let card = || {
+            div()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface_card)
+        };
+        // How the checks went; a click lists them in the card.
+        let checks = check_summary(detail, theme).map(|(glyph, color, line)| {
+            let open = self.checks_open;
+            let hover = theme.element_hover;
+            card()
+                .child(
+                    card_head(glyph, color, "Checks", div().truncate().child(line).into_any_element())
+                        .id("pr-summary-checks")
+                        .debug_selector(|| "pr-summary-checks".into())
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .child(
+                            icon(if open { icons::ALT_ARROW_DOWN } else { icons::LUCIDE_CHEVRON_RIGHT })
+                                .size(px(14.0))
+                                .flex_none()
+                                .text_color(theme.text_faint),
+                        )
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.checks_open = !page.checks_open;
+                            cx.notify();
+                        })),
+                )
+                .when(open, |el| {
+                    el.child(
                         div()
-                            .text_color(theme.success)
-                            .child(format!("+{}", crate::pull_requests::thousands(detail.additions))),
+                            .px(px(14.0))
+                            .py(px(8.0))
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .child(self.render_checks(detail, theme)),
                     )
-                    .child(
-                        div()
-                            .text_color(theme.danger)
-                            .child(format!("-{}", crate::pull_requests::thousands(detail.deletions))),
-                    )
-                    .on_click(cx.listener(|page, _, _, cx| page.select_tab(Tab::Code, cx))),
-            )
-            .into_any_element();
+                })
+        });
         let provider = if handoff::is_gitlab(&self.url) { "gitlab" } else { "github" };
         let reviewers = reviewers(detail);
         let reviewers = (!reviewers.is_empty()).then(|| {
-            div()
+            let faces = div()
                 .min_w_0()
                 .flex()
                 .flex_wrap()
@@ -1670,11 +1773,11 @@ impl PullRequestDetailPage {
                 .gap_x(px(14.0))
                 .gap_y(px(4.0))
                 .children(reviewers.into_iter().map(|(name, verdict)| {
-                    let said = match verdict {
-                        Verdict::Approved => "approved",
-                        Verdict::Changes => "requested changes",
-                        Verdict::Commented => "commented",
-                        Verdict::Pending => "hasn’t reviewed yet",
+                    let (said, mark) = match verdict {
+                        Verdict::Approved => ("approved", Some((icons::LUCIDE_CIRCLE_CHECK, theme.success))),
+                        Verdict::Changes => ("requested changes", Some((icons::LUCIDE_TRIANGLE_ALERT, theme.danger))),
+                        Verdict::Commented => ("commented", None),
+                        Verdict::Pending => ("hasn’t reviewed yet", None),
                     };
                     // Their face as the host has it: a review's author, or
                     // whoever was asked.
@@ -1691,67 +1794,17 @@ impl PullRequestDetailPage {
                         .max_w(px(200.0))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(6.0))
                         .tooltip(widgets::text_tooltip(format!("{name} {said}")))
-                        .child(crate::pull_requests::avatar(avatar, &name, 20.0, theme))
-                        .child(div().min_w_0().truncate().child(name))
+                        .child(crate::pull_requests::avatar(avatar, &name, 16.0, theme))
+                        .child(div().min_w_0().truncate().text_color(theme.text).child(name))
+                        .children(mark.map(|(glyph, color)| {
+                            icon(glyph).size(px(12.0)).flex_none().text_color(color)
+                        }))
                 }))
-                .into_any_element()
+                .into_any_element();
+            card().child(card_head(icons::LUCIDE_USERS, theme.text_muted, "Reviewers", faces))
         });
-        let said = said(detail);
-        let comments = {
-            let text = theme.text;
-            div()
-                .id("pr-summary-comments")
-                .cursor_pointer()
-                .hover(move |s| s.text_color(text.opacity(0.75)))
-                .child(match said {
-                    0 => "No comments".to_owned(),
-                    1 => "1 comment".to_owned(),
-                    n => format!("{n} comments"),
-                })
-                .on_click(cx.listener(|page, _, _, cx| page.select_tab(Tab::Timeline, cx)))
-                .into_any_element()
-        };
-        // How the checks went; a click lists them under the rows.
-        let ci = ci_line(detail, theme);
-        let checks = ci.as_ref().map(|(_, _, words)| {
-            let text = theme.text;
-            div()
-                .id("pr-summary-checks")
-                .debug_selector(|| "pr-summary-checks".into())
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .cursor_pointer()
-                .hover(move |s| s.text_color(text.opacity(0.75)))
-                .child(words.clone())
-                .child(
-                    icon(if self.checks_open {
-                        icons::ALT_ARROW_DOWN
-                    } else {
-                        icons::LUCIDE_CHEVRON_RIGHT
-                    })
-                    .size(px(12.0))
-                    .text_color(theme.text_faint),
-                )
-                .on_click(cx.listener(|page, _, _, cx| {
-                    page.checks_open = !page.checks_open;
-                    cx.notify();
-                }))
-                .into_any_element()
-        });
-        let check_list = (self.checks_open && checks.is_some())
-            .then(|| div().pl(px(124.0)).child(self.render_checks(detail, theme)));
-        let facts = [
-            Some(row(icons::GIT_BRANCH, label, "Branch", branch)),
-            reviewers.map(|v| row(icons::LUCIDE_USERS, label, "Reviewers", v)),
-            Some(row(icons::LUCIDE_MESSAGE_SQUARE, label, "Comments", comments)),
-            checks.map(|v| {
-                let (glyph, color, _) = ci.clone().unwrap_or_default();
-                row(glyph, color, "Checks", v)
-            }),
-        ];
         let folded = self.description_folded;
         let description = match self
             .body
@@ -1775,35 +1828,37 @@ impl PullRequestDetailPage {
         div()
             .flex()
             .flex_col()
-            .gap(px(16.0))
+            .gap(px(10.0))
             .child(
                 div()
                     .id("pr-summary")
                     .debug_selector(|| "pr-summary".into())
                     .flex()
                     .flex_col()
-                    .pb(px(16.0))
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .text_size(crate::typography::ui_rems(13.0))
-                    .children(facts.into_iter().flatten())
-                    .children(check_list),
+                    .gap(px(10.0))
+                    .children(checks)
+                    .children(reviewers),
             )
             .child(
                 div()
                     .id("pr-description-toggle")
                     .debug_selector(|| "pr-description-toggle".into())
+                    .mt(px(8.0))
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(4.0))
                     .cursor_pointer()
-                    .text_size(crate::typography::ui_rems(15.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
+                    .text_size(crate::typography::ui_rems(12.5))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.text_muted)
+                    .hover({
+                        let text = theme.text;
+                        move |s| s.text_color(text)
+                    })
                     .child("Description")
                     .child(
                         icon(if folded { icons::LUCIDE_CHEVRON_RIGHT } else { icons::ALT_ARROW_DOWN })
-                            .size(px(14.0))
+                            .size(px(12.0))
                             .text_color(theme.text_faint),
                     )
                     .on_click(cx.listener(|page, _, _, cx| {
@@ -1813,9 +1868,11 @@ impl PullRequestDetailPage {
             )
             .when(!folded, |el| {
                 el.child(
-                    div()
+                    card()
                         .id("pr-description")
                         .debug_selector(|| "pr-description".into())
+                        .px(px(20.0))
+                        .py(px(16.0))
                         .text_size(crate::typography::ui_rems(13.0))
                         .child(description),
                 )
@@ -2130,16 +2187,6 @@ impl PullRequestDetailPage {
                 .into_any_element();
         }
         let states: Vec<CiState> = checks.iter().map(check_state).collect();
-        let count = |s: CiState| states.iter().filter(|x| **x == s).count();
-        let summary: Vec<String> = [
-            (CiState::Failed, "failed"),
-            (CiState::Pending, "running"),
-            (CiState::Passed, "passed"),
-        ]
-        .into_iter()
-        .filter(|(s, _)| count(*s) > 0)
-        .map(|(s, what)| format!("{} {what}", count(s)))
-        .collect();
         let hover = theme.element_hover;
         div()
             .id("pr-checks")
@@ -2148,17 +2195,6 @@ impl PullRequestDetailPage {
             .flex_col()
             .gap(px(2.0))
             .text_size(crate::typography::ui_rems(12.0))
-            .child(
-                div()
-                    .pb(px(4.0))
-                    .flex()
-                    .items_center()
-                    .text_size(crate::typography::ui_rems(11.5))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.text_faint)
-                    .child(div().flex_1().child("Checks"))
-                    .child(summary.join(" · ")),
-            )
             .children({
                 // What still needs eyes leads: failed, then running, then the
                 // rest, each group in the provider's order.
@@ -2506,11 +2542,23 @@ fn branch_chip(id: &'static str, name: &str, theme: &Theme) -> gpui::Stateful<gp
     let (text, name) = (theme.text, name.to_owned());
     div()
         .id(id)
-        .truncate()
+        .debug_selector(move || id.into())
+        .min_w_0()
+        .max_w(px(280.0))
+        .h(px(22.0))
+        .px(px(6.0))
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .rounded(px(6.0))
+        .bg(theme.element_hover)
+        .font_family(theme.font_mono.clone())
+        .text_size(crate::typography::ui_rems(12.0))
         .cursor_pointer()
         .hover(move |s| s.text_color(text))
         .tooltip(widgets::text_tooltip("Copy branch name"))
-        .child(name.clone())
+        .child(icon(icons::GIT_BRANCH).size(px(12.0)).flex_none().text_color(theme.text_faint))
+        .child(div().min_w_0().truncate().child(name.clone()))
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(name.clone()));
             crate::toast::info(cx, format!("Copied {name}"));
@@ -2545,26 +2593,33 @@ fn said(detail: &ChangeRequestDetail) -> usize {
         .count()
 }
 
-/// How the checks went, as the tabs' line says it.
-fn ci_line(
+/// How the checks went, for the Summary's Checks card: its glyph and color,
+/// then "5 of 10 passed · Engine +1 failed · 2 running". None when there are
+/// none to speak of.
+fn check_summary(
     detail: &ChangeRequestDetail,
     theme: &Theme,
 ) -> Option<(&'static str, gpui::Hsla, String)> {
     let state = Facts::from_detail(detail).assess().ci.state;
-    let states: Vec<CiState> = detail.status_check_rollup.iter().map(check_state).collect();
-    let some = |s: CiState, what: &str| {
-        let n = states.iter().filter(|x| **x == s).count();
-        format!("{n} check{} {what}", if n == 1 { "" } else { "s" })
-    };
-    let words = match state {
-        CiState::Passed => "All checks passed".to_owned(),
-        CiState::Failed => some(CiState::Failed, "failed"),
-        CiState::Pending => some(CiState::Pending, "running"),
-        CiState::Skipped => "Checks skipped".to_owned(),
-        CiState::NoChecks | CiState::Unknown => return None,
-    };
+    if matches!(state, CiState::NoChecks | CiState::Unknown) {
+        return None;
+    }
+    let checks = &detail.status_check_rollup;
+    let states: Vec<CiState> = checks.iter().map(check_state).collect();
+    let count = |s: CiState| states.iter().filter(|x| **x == s).count();
+    let mut line = format!("{} of {} passed", count(CiState::Passed), checks.len());
+    if let Some(first) = checks.iter().zip(&states).find(|(_, s)| **s == CiState::Failed) {
+        let name = if first.0.name.is_empty() { &first.0.context } else { &first.0.name };
+        line += &match count(CiState::Failed) {
+            1 => format!(" · {name} failed"),
+            n => format!(" · {name} +{} failed", n - 1),
+        };
+    }
+    if count(CiState::Pending) > 0 {
+        line += &format!(" · {} running", count(CiState::Pending));
+    }
     let (glyph, color) = ci_glyph(state, theme);
-    Some((glyph, color, words))
+    Some((glyph, color, line))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4040,6 +4095,10 @@ mod tests {
             status_check_rollup: vec![check("FAILURE", "COMPLETED"), check("SUCCESS", "COMPLETED")],
             ..Default::default()
         };
+        assert_eq!(
+            check_summary(&detail, &Theme::dark()).map(|(_, _, line)| line).as_deref(),
+            Some("1 of 2 passed · ci failed")
+        );
         // A comment after a verdict doesn't take it back; asked reviewers who
         // already reviewed aren't listed twice.
         assert_eq!(
