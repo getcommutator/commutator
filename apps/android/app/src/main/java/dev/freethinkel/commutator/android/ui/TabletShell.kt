@@ -47,6 +47,7 @@ sealed interface InspectorPage {
     data class Terminal(val terminalId: String?, val chat: String? = null) : InspectorPage
     data class Subagent(val parent: String, val doc: String, val title: String, val running: Boolean) : InspectorPage
     data class SideChat(val id: String) : InspectorPage
+    data object Changes : InspectorPage
 }
 
 /**
@@ -214,10 +215,12 @@ fun InspectorPageContent(model: AppModel, shell: TabletShellState, chatId: Strin
                 },
                 onOpenSideChat = { id -> shell.push(chatId, InspectorPage.SideChat(id)) },
                 onOpenTerminal = { tab -> shell.push(chatId, InspectorPage.Terminal(tab?.ref?.id)) },
+                onOpenChanges = { shell.push(chatId, InspectorPage.Changes) },
                 showTitle = false,
                 modifier = Modifier.weight(1f),
             )
         }
+        InspectorPage.Changes -> ChatChangesScreen(model, chatId, onBack = shell::pop)
         is InspectorPage.Terminal -> TerminalScreen(model, page.chat ?: chatId, terminalId = page.terminalId, onBack = shell::pop, raiseKeyboard = false)
         is InspectorPage.Subagent -> SubagentScreen(
             model,

@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -72,6 +73,7 @@ import dev.freethinkel.commutator.android.design.ZIcon
 import dev.freethinkel.commutator.android.design.ZIcons
 import uniffi.commutator_core.BackgroundOutput
 import uniffi.commutator_core.BackgroundTaskRow
+import uniffi.commutator_core.ChatChangesScope
 import uniffi.commutator_core.CoreException
 import uniffi.commutator_core.SessionRow
 import uniffi.commutator_core.SubagentRow
@@ -80,6 +82,7 @@ import uniffi.commutator_core.TerminalPhase
 
 /** The companions sheet's sections (each chip opens its own). */
 enum class CompanionSection(val title: String) {
+    Review("Review"),
     Agents("Agents"),
     Background("Running in the background"),
     SideChats("Side chats"),
@@ -189,7 +192,7 @@ private fun CompanionChip(@DrawableRes icon: Int?, text: String, label: String, 
 
 /**
  * Everything working alongside one session (iOS `CompanionsViewController`):
- * the subagents its agent spawned (live first), its side chats, and its
+ * its branch and uncommitted size (opens Changes), the subagents its agent spawned (live first), its side chats, and its
  * terminals — each opens in place, and each section can start another.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -203,6 +206,7 @@ fun CompanionsSheet(
     onOpenSubagent: (SubagentRow) -> Unit,
     onOpenSideChat: (String) -> Unit,
     onOpenTerminal: (TerminalTab?) -> Unit,
+    onOpenChanges: () -> Unit,
 ) {
     val sheet = rememberModalBottomSheetState()
     val scope = rememberCoroutineScope()
@@ -218,6 +222,7 @@ fun CompanionsSheet(
             onOpenSubagent = onOpenSubagent,
             onOpenSideChat = onOpenSideChat,
             onOpenTerminal = onOpenTerminal,
+            onOpenChanges = onOpenChanges,
         )
     }
 }
@@ -238,12 +243,24 @@ fun CompanionsContent(
     onOpenSubagent: (SubagentRow) -> Unit,
     onOpenSideChat: (String) -> Unit,
     onOpenTerminal: (TerminalTab?) -> Unit,
+    onOpenChanges: () -> Unit,
     modifier: Modifier = Modifier,
     /** Shown in place of the big title (the inspector's own header). */
     showTitle: Boolean = true,
 ) {
     val c = rememberCompanions(model, chatId)
     val scope = rememberCoroutineScope()
+    val row = remember(c) { model.row(chatId) }
+    val client by model.client.collectAsState()
+    // The checkout's uncommitted size (added, removed, files); null until loaded.
+    // ponytail: loads the whole uncommitted patch for its three counts; a stat-only call if that's slow.
+    var stats by remember(chatId) { mutableStateOf<Triple<ULong, ULong, ULong>?>(null) }
+    LaunchedEffect(client, chatId) {
+        if (row?.project == null) return@LaunchedEffect
+        runCatching { client?.chatChanges(chatId, ChatChangesScope.UNCOMMITTED) }.getOrNull()?.let {
+            stats = Triple(it.additions.toULong(), it.deletions.toULong(), it.files.size.toULong())
+        }
+    }
     val view = LocalView.current
     var forking by remember { mutableStateOf(false) }
     // Running agents' elapsed time ticks on screen only.
@@ -300,10 +317,11 @@ fun CompanionsContent(
     LaunchedEffect(initialSection) {
         val section = initialSection ?: return@LaunchedEffect
         // Items: title, [agents header + rows], side chats header + rows (or empty text + 2 actions), terminals…
-        val first = if (showTitle) 1 else 0
+        val first = (if (showTitle) 1 else 0) + if (row?.project != null) 2 else 0
         val processes = first + if (agents.isNotEmpty()) agents.size + 1 else 0
         val sides = processes + if (c.background.isNotEmpty()) c.background.size + 1 else 0
         val index = when (section) {
+            CompanionSection.Review -> if (showTitle) 1 else 0
             CompanionSection.Agents -> first
             CompanionSection.Background -> processes
             CompanionSection.SideChats -> sides
@@ -325,6 +343,10 @@ fun CompanionsContent(
                         color = if (running > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+            if (row?.project != null) {
+                header(CompanionSection.Review)
+                item("review") { ReviewRow(row.branch, stats, Modifier.animateItem()) { dismissThen(onOpenChanges) } }
             }
             if (agents.isNotEmpty()) {
                 header(CompanionSection.Agents)
@@ -590,6 +612,33 @@ private fun TerminalRow(tab: TerminalTab, host: String, index: Int, count: Int, 
         },
         modifier = Modifier.semantics { contentDescription = "${tab.name}, $status" },
     ) { Text(tab.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+}
+
+/** The checkout's branch and its uncommitted size, the Pull Requests pill (`◔ +868 −56 ~22`). */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ReviewRow(branch: String?, stats: Triple<ULong, ULong, ULong>?, modifier: Modifier, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val changed = stats != null && stats.first + stats.second > 0uL
+    SegmentedListItem(
+        onClick = onClick,
+        shapes = segmentedShapes(0, 1),
+        colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+        leadingContent = { Tile(chipContainer()) { ZIcon(ZIcons.Branch, null, Modifier.size(22.dp), tint = scheme.onSurfaceVariant) } },
+        supportingContent = {
+            Text(if (stats == null) "Review changes" else if (changed) "Uncommitted changes" else "No uncommitted changes", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
+        trailingContent = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (changed) {
+                    SizePill(stats!!.first, stats.second, stats.third)
+                    Spacer(Modifier.width(8.dp))
+                }
+                ZIcon(ZIcons.ChevronRight, null, Modifier.size(18.dp), tint = scheme.outline)
+            }
+        },
+        modifier = modifier.padding(bottom = ListItemDefaults.SegmentedGap),
+    ) { Text(branch ?: "Changes", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

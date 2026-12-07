@@ -318,7 +318,6 @@ fun SessionScreen(
                                 MenuAction("New side chat", ZIcons.SideChats) { newSideChat() },
                                 MenuAction("Fork into side chat", ZIcons.Fork) { fork() },
                                 MenuAction("Terminal", ZIcons.Terminal) { openTerminal() },
-                                MenuAction("Changes", ZIcons.Branch) { onOpenChanges(chatId) },
                                 MenuAction("Files", ZIcons.Folder) { onOpenFile(chatId, "", null) },
                             ),
                             listOfNotNull(
@@ -412,6 +411,7 @@ fun SessionScreen(
             onOpenSubagent = { a -> a.docId?.let { onOpenSubagent(chatId, it, a.title, a.state == uniffi.commutator_core.SubagentState.RUNNING) } },
             onOpenSideChat = onOpenSideChat,
             onOpenTerminal = { tab -> onOpenTerminal(chatId, tab?.ref?.id) },
+            onOpenChanges = { onOpenChanges(chatId) },
         )
     }
 
