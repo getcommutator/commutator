@@ -86,12 +86,15 @@ Within C:
 - `GetSecretRequest {chatId, id}` → `{status, files?}`; `status` is
   `pending | saved | declined | cancelled | timedOut | failed`. The deadline is the
   engine's: a request past it becomes `timedOut`.
-- `AnswerSecretRequest {chatId, id, decline | sealed}`: decrypts, writes
-  each field to `<data>/secrets/<random>` (dir `0700`, file `0600`, written
-  exclusively then renamed), drops the private key, sets `saved`, injects
+- The answer is a session command, `answerSecret {requestId, sealed?}`
+  (no `sealed` = decline), sent the way an answer to a question is
+  (`QueueCommand`, which already reaches the host from desktop and phones).
+  The host decrypts it, writes each secret field to
+  `<data>/secrets/<random>` (dir `0700`, file `0600`, written exclusively
+  then renamed), drops the private key, sets `saved`, injects
   `AgentEvent::SecretResolved`. One answer per request; a second is refused.
-  Joins `peer_routed` (reaches the host from any device); never in
-  `agent_allowed`. Errors never quote params.
+  `agent_gate` refuses an `answerSecret` command from an agent. Errors never
+  quote params. Only ciphertext reaches the command ledger.
 - A run that ends (done, stopped, terminated) cancels its pending requests.
 - Sweep at engine start and hourly: delete secret files older than 24 hours.
 
@@ -132,9 +135,9 @@ declined / cancelled / timed out / failed".
 
 The panel: label, reason, an "Open <host>" button for `url`, one masked
 input per secret field, a plain input per `secret = false` field, **Save
-securely** and **Decline**, and the note "Sent encrypted to <host>, where
-commands can read it from a private file for 24 hours. The agent never
-sees it."
+securely** and **Decline**, and the note "Sent encrypted to the device
+this chat runs on, where commands can read it from a private file for 24
+hours. The agent never sees it."
 
 - **Desktop**: inputs are `ComposerInput::with_masked` (copy blocked), not
   the composer's editor (no completions see the value).
@@ -161,9 +164,9 @@ Every chat's agent on a host runs as the same OS user and shares one agent
 token, so this protects the value from the model, the transcript, the
 chat doc, logs and the relay; it does not protect it from an agent on that
 host that sets out to read another chat's file or the engine's local
-token. An agent can't settle a request through its token
-(`AnswerSecretRequest` stays out of `agent_allowed`, as
-`ResolveMcpRequest` does).
+token. An agent can't settle a request through its token (`agent_gate`
+refuses its `answerSecret` command), and a pinned agent reaches only its
+own chat's requests (`CALLING_CHAT_METHODS`).
 
 ## Left to the builder
 
