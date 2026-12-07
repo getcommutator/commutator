@@ -396,10 +396,12 @@ impl Harness for MockHarness {
         // the user questions mid-stream via `controls.request_input` (the
         // engine mints the request id, emits `InputRequested`, and resolves it
         // from the `RespondInput` doc command) — the only data-side way to put
-        // the QuestionPanel on screen.
+        // the QuestionPanel on screen. A prompt saying "ask me" asks too, so one
+        // chat can wait on the user while others run (the site's films).
         let question_mode = std::env::var("COMMUTATOR_MOCK_QUESTION")
             .ok()
-            .is_some_and(|v| !v.is_empty() && v != "0");
+            .is_some_and(|v| !v.is_empty() && v != "0")
+            || request.prompt.to_lowercase().contains("ask me");
         if question_mode {
             let request_input = controls.request_input;
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();

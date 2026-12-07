@@ -2,7 +2,7 @@
 # The landing's stills (web/public/assets/<scene>.webp): one shot of the app, its window's chrome drawn in (comp.py)
 # and laid on the desk under the films' lens (render.py). Needs what make.sh needs, and Google Chrome and Node for `browser`.
 #
-#   playground/film/still.sh [browser|pr]
+#   playground/film/still.sh [browser|pr|turn]
 set -eu
 scene=$1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -13,7 +13,29 @@ rm -rf "$out"
 mkdir -p "$out/frames"
 shot="$out/frames/f-00000-000000.png"
 
-# the shot, and the camera on it: elevation°, azimuth°, distance, then focus and aim as window points
+# The demo workspace (light, opaque, no holiday dressing) recorded in site-shot while script.json plays.
+demo() {
+  cargo run -q -p commutator-client --example seed_desktop_demo -- "$out/demo"
+  python3 - "$out/demo/ui-settings.json" <<'EOF'
+import json, sys
+path = sys.argv[1]
+settings = json.load(open(path))
+settings.update(appearance="light", surface="opaque", holidayTree=False, garland=False)
+json.dump(settings, open(path, "w"), indent=2)
+EOF
+  cargo build -q -p commutator-ui --features appshots-fixture --example site-shot
+}
+record() {  # <chat> <window size>
+  env COMMUTATOR_OPEN_CHAT="$1" COMMUTATOR_MOCK_RUNS=1 \
+    COMMUTATOR_CAPTURE_WINDOW="$out/unused.png" COMMUTATOR_CAPTURE_FRAMES="$out/rec" \
+    COMMUTATOR_CAPTURE_SCRIPT="$out/script.json" COMMUTATOR_CAPTURE_SIZE="$2" \
+    target/debug/examples/site-shot "$out/demo"
+  last="$out/rec/$(ls "$out/rec" | tail -1)"
+}
+
+# the shot, and the camera on it: elevation°, azimuth°, distance, then focus and aim as window points; or, flat,
+# the part of the window (capture pixels, WxH+X+Y) shown as is and left to bleed off its card
+flat=
 case $scene in
   # The demo with the browser pane open on a dev server (page/, served at localhost:5173) and annotating. WebKit
   # draws natively, so the capture leaves the page blank: Chrome's shot of the page at the pane's size, with the
@@ -22,15 +44,7 @@ case $scene in
     python3 -m http.server 5173 --bind 127.0.0.1 --directory "$here/page" >/dev/null 2>&1 &
     server=$!
     trap 'kill $server' EXIT
-    cargo run -q -p commutator-client --example seed_desktop_demo -- "$out/demo"
-    python3 - "$out/demo/ui-settings.json" <<'EOF'
-import json, sys
-path = sys.argv[1]
-settings = json.load(open(path))
-settings.update(appearance="light", surface="opaque", holidayTree=False, garland=False)
-json.dump(settings, open(path, "w"), indent=2)
-EOF
-    cargo build -q -p commutator-ui --features appshots-fixture --example site-shot
+    demo
     # open the pane (cmd-r), its Browser, the address, then Annotate
     python3 - "$out/script.json" <<'EOF'
 import json, sys
@@ -44,13 +58,17 @@ ev.append({"at": at + 200, "key": "enter"})
 ev += [{"at": 4800, "move": [1523, 57]}, {"at": 4900, "down": [1523, 57]}, {"at": 4990, "up": [1523, 57]}, {"at": 5600, "move": [1300, 300]}]
 json.dump({"length": 7000, "fps": 2, "events": ev}, open(sys.argv[1], "w"))
 EOF
-    env COMMUTATOR_OPEN_CHAT=chat-veil COMMUTATOR_MOCK_RUNS=1 \
-      COMMUTATOR_CAPTURE_WINDOW="$out/unused.png" COMMUTATOR_CAPTURE_FRAMES="$out/rec" \
-      COMMUTATOR_CAPTURE_SCRIPT="$out/script.json" COMMUTATOR_CAPTURE_SIZE=1600x1000 \
-      target/debug/examples/site-shot "$out/demo"
+    record chat-veil 1600x1000
     node "$here/page-shot.mjs" http://localhost:5173/ "$out/page.png" 670 923 --pick 250 240
-    magick "$out/rec/$(ls "$out/rec" | tail -1)" "$out/page.png" -geometry +1860+154 -composite "$shot"
+    magick "$last" "$out/page.png" -geometry +1860+154 -composite "$shot"
     pose="44 -14 4.4 1180 230 1130 380" ;;
+  # A turn as the app draws it: the demo's Downloads chat, its command opened, flat.
+  turn)
+    demo
+    echo '{"length": 3000, "fps": 2, "events": [{"at": 1200, "move": [426, 229]}, {"at": 1400, "down": [426, 229]}, {"at": 1490, "up": [426, 229]}, {"at": 2000, "move": [1100, 150]}]}' > "$out/script.json"
+    record chat-home 1200x800
+    cp "$last" "$shot"
+    pose="42 -18 4.2 600 330 600 380" flat=1280x800+580+300 ;;
   # The pull request board's fixture (real engine and gh) on one of this repository's pull requests.
   pr)
     cargo build -q -p commutator-ui --features pull-request-fixture --example pull-request-fixture
@@ -71,6 +89,10 @@ json.dump({"pointer": [{"at": 0, "x": -100, "y": -100}], "clicks": []}, open(f"{
 json.dump([[el, az, dist, *plane(fx, fy), *plane(ax, ay)]], open(f"{out}/camera.json", "w"))
 EOF
 python3 "$here/comp.py" "$out"
-FILM_SIZE=1600x832 blender -b -P "$here/render.py" -- "$out/comp" "$out"
-magick "$out/f-0001.png" -quality 82 "$root/web/public/assets/$scene.webp"
+if [ -n "$flat" ]; then
+  magick "$out/comp/c-0001.png" -crop "$flat" +repage -resize 1280x -quality 86 "$root/web/public/assets/$scene.webp"
+else
+  FILM_SIZE=1600x832 blender -b -P "$here/render.py" -- "$out/comp" "$out"
+  magick "$out/f-0001.png" -quality 82 "$root/web/public/assets/$scene.webp"
+fi
 ls -l "$root/web/public/assets/$scene.webp"
