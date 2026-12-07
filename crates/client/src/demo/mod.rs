@@ -373,6 +373,8 @@ impl DemoHost {
                         self.set_status(&client, chat_id, SessionStatus::Idle, None);
                     }
                 }
+                // The demo has no secret requests.
+                SessionCommandPayload::AnswerSecret { .. } => {}
                 SessionCommandPayload::RespondInput {
                     request_id,
                     answers,

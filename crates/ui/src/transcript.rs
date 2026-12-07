@@ -1730,6 +1730,8 @@ pub fn rows_for_entry(
                             compact_fold: None,
                         });
                     }
+                    // Task 6 renders the secret request.
+                    MessagePart::Secret { .. } => {}
                     MessagePart::Error {
                         id: part_id,
                         message,

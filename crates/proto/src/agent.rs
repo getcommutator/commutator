@@ -1237,6 +1237,34 @@ pub struct SealedSecret {
     pub ciphertext: String,
 }
 
+/// One value an agent asks the person for in a secret request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretField {
+    pub name: String,
+    pub label: String,
+    /// Masked while typed. On unless the agent says otherwise.
+    #[serde(default = "secret_field_default_secret")]
+    pub secret: bool,
+}
+
+fn secret_field_default_secret() -> bool {
+    true
+}
+
+/// Where a secret request stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SecretStatus {
+    #[default]
+    Pending,
+    Saved,
+    Declined,
+    Cancelled,
+    TimedOut,
+    Failed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DoneStatus {
@@ -1382,6 +1410,23 @@ pub enum AgentEvent {
         /// recorded — nothing is known about them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answers: Option<Vec<UserInputAnswer>>,
+    },
+    /// An agent asks the person for a credential. The value never enters the
+    /// transcript: it is sealed to `host_key` and opened on the chat's host.
+    #[serde(rename_all = "camelCase")]
+    SecretRequested {
+        request_id: String,
+        label: String,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        fields: Vec<SecretField>,
+        host_key: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SecretResolved {
+        request_id: String,
+        status: SecretStatus,
     },
     /// A confirmed new assignment. When tagged as Subagent, this reopens the
     /// same child transcript even if the provider does not echo the user text.

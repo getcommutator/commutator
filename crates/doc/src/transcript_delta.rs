@@ -140,6 +140,9 @@ pub struct TranscriptWindowInfo {
 pub struct PendingInput {
     pub request_id: String,
     pub questions: Vec<commutator_proto::UserInputQuestion>,
+    /// The label of a pending secret request; `questions` is empty then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
 }
 
 impl TranscriptWindow {
@@ -195,6 +198,17 @@ fn pending_input<E: Borrow<SessionMessageEntry>>(entries: &[E]) -> Option<Pendin
             } => Some(PendingInput {
                 request_id: request_id.clone(),
                 questions: questions.clone(),
+                secret: None,
+            }),
+            MessagePart::Secret {
+                request_id,
+                label,
+                status: commutator_proto::SecretStatus::Pending,
+                ..
+            } => Some(PendingInput {
+                request_id: request_id.clone(),
+                questions: Vec::new(),
+                secret: Some(label.clone()),
             }),
             _ => None,
         })
@@ -1230,6 +1244,37 @@ mod context_update_tests {
             unreachable!()
         };
         *resolved = true;
+        assert!(
+            TranscriptWindow::tail(1)
+                .apply(&entries)
+                .1
+                .pending_input
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_pending_secret_is_pending_input() {
+        let mut entries = window_entries(&["asks"]);
+        entries[0].parts.push(MessagePart::Secret {
+            id: "sec-s1".into(),
+            request_id: "s1".into(),
+            label: "GitHub token".into(),
+            reason: "to push".into(),
+            url: None,
+            fields: Vec::new(),
+            host_key: "hk".into(),
+            status: commutator_proto::SecretStatus::Pending,
+        });
+        let (_, info) = TranscriptWindow::tail(1).apply(&entries);
+        let pending = info.pending_input.unwrap();
+        assert_eq!(pending.request_id, "s1");
+        assert_eq!(pending.secret.as_deref(), Some("GitHub token"));
+        assert!(pending.questions.is_empty());
+        let MessagePart::Secret { status, .. } = &mut entries[0].parts[0] else {
+            unreachable!()
+        };
+        *status = commutator_proto::SecretStatus::Saved;
         assert!(
             TranscriptWindow::tail(1)
                 .apply(&entries)

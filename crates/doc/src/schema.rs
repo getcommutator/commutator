@@ -100,6 +100,11 @@ struct DocPartJson {
     answers: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+    /// A secret request's metadata (`kind: "secret"`, additive): `requestId`,
+    /// `label`, `reason`, `url`, `fields`, `hostKey`, `status`. Deliberately
+    /// not `text`: old readers' unknown-kind fallback renders `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secret: Option<serde_json::Value>,
     /// Fork seam (`kind: "fork"`, additive): the chat the history above was
     /// copied from, and its title at the time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -263,6 +268,29 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             answers: answers.as_ref().map(serde_json::to_value).transpose()?,
             ..Default::default()
         },
+        MessagePart::Secret {
+            id,
+            request_id,
+            label,
+            reason,
+            url,
+            fields,
+            host_key,
+            status,
+        } => DocPartJson {
+            id: id.clone(),
+            kind: "secret".into(),
+            secret: Some(serde_json::json!({
+                "requestId": request_id,
+                "label": label,
+                "reason": reason,
+                "url": url,
+                "fields": fields,
+                "hostKey": host_key,
+                "status": status,
+            })),
+            ..Default::default()
+        },
         MessagePart::Error { id, message } => DocPartJson {
             id: id.clone(),
             kind: "error".into(),
@@ -356,6 +384,20 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             resolved: p.resolved.unwrap_or(false),
             answers: p.answers.and_then(|a| serde_json::from_value(a).ok()),
         },
+        "secret" => {
+            let meta = p.secret.unwrap_or_default();
+            let text = |k: &str| meta[k].as_str().unwrap_or_default().to_owned();
+            MessagePart::Secret {
+                request_id: text("requestId"),
+                label: text("label"),
+                reason: text("reason"),
+                url: meta["url"].as_str().map(str::to_owned),
+                fields: serde_json::from_value(meta["fields"].clone()).unwrap_or_default(),
+                host_key: text("hostKey"),
+                status: serde_json::from_value(meta["status"].clone()).unwrap_or_default(),
+                id: p.id,
+            }
+        }
         "error" => MessagePart::Error {
             id: p.id,
             message: p.message.unwrap_or_default(),
@@ -1482,6 +1524,58 @@ impl SessionDoc {
         Ok(false)
     }
 
+    /// Stamp the secret part for `request_id` with `status`, wherever it
+    /// lives (the part id is `sec-{request_id}`). For a request whose run
+    /// already died: no fold owns the entry anymore. Returns `false` when no
+    /// such part exists.
+    pub fn settle_secret(
+        &self,
+        request_id: &str,
+        status: commutator_proto::SecretStatus,
+    ) -> Result<bool, DocError> {
+        let want = format!("sec-{request_id}");
+        let messages = self.doc.get_list("messages");
+        for i in 0..messages.len() {
+            let Some(loro::ValueOrContainer::Container(loro::Container::Map(entry))) =
+                messages.get(i)
+            else {
+                continue;
+            };
+            let Some(loro::ValueOrContainer::Container(loro::Container::List(parts))) =
+                entry.get("parts")
+            else {
+                continue;
+            };
+            for j in 0..parts.len() {
+                let Some(loro::ValueOrContainer::Container(loro::Container::Map(part))) =
+                    parts.get(j)
+                else {
+                    continue;
+                };
+                let is_secret = matches!(
+                    part.get("kind"),
+                    Some(loro::ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == "secret"
+                );
+                let id_matches = matches!(
+                    part.get("id"),
+                    Some(loro::ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == want
+                );
+                if !(is_secret && id_matches) {
+                    continue;
+                }
+                let mut meta = match part.get("secret") {
+                    Some(loro::ValueOrContainer::Value(v)) => serde_json::Value::from(v),
+                    _ => continue,
+                };
+                meta["status"] = serde_json::to_value(status)?;
+                part.insert("secret", loro_value_from_json(&meta))?;
+                self.commit();
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Update a subagent SPAWN CHIP (a tool part) in place, wherever it
     /// lives: `resolved`-style stamping for the eager-done world, where the
     /// chip's entry is usually already finished by the time the background
@@ -1658,6 +1752,9 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     if let Some(message) = &doc_part.message {
         map.insert("message", message.as_str())?;
     }
+    if let Some(secret) = &doc_part.secret {
+        map.insert("secret", loro_value_from_json(secret))?;
+    }
     for (key, value) in [
         ("sourceChatId", &doc_part.source_chat_id),
         ("sourceTitle", &doc_part.source_title),
@@ -1669,6 +1766,9 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
         if let Some(value) = value {
             map.insert(key, value.as_str())?;
         }
+    }
+    if let Some(secret) = &doc_part.secret {
+        map.insert("secret", loro_value_from_json(secret))?;
     }
     if let Some(output) = &doc_part.output {
         map.insert("output", output.as_str())?;
@@ -3237,6 +3337,80 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    fn secret_part(request_id: &str) -> MessagePart {
+        MessagePart::Secret {
+            id: format!("sec-{request_id}"),
+            request_id: request_id.into(),
+            label: "GitHub token".into(),
+            reason: "to push".into(),
+            url: Some("https://github.com/settings/tokens".into()),
+            fields: vec![commutator_proto::SecretField {
+                name: "token".into(),
+                label: "Token".into(),
+                secret: true,
+            }],
+            host_key: "hk".into(),
+            status: commutator_proto::SecretStatus::Pending,
+        }
+    }
+
+    #[test]
+    fn secret_part_round_trips_and_hides_from_old_builds() {
+        let part = secret_part("s1");
+        let json = to_doc_part(&part).unwrap();
+        // Old builds fall back to `text` for a kind they do not know.
+        assert!(json.text.is_none());
+        assert_eq!(from_doc_part(json), part);
+        // And through the doc itself.
+        let doc = SessionDoc::init("chat-1").unwrap();
+        doc.push_message(&SessionMessageEntry {
+            id: "m1".into(),
+            role: MessageRole::Assistant,
+            parts: vec![part.clone()],
+            created_at: 1,
+            device_id: "dev-a".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })
+        .unwrap();
+        assert_eq!(doc.read_entries().unwrap()[0].parts[0], part);
+    }
+
+    #[test]
+    fn settle_secret_stamps_the_part_in_place() {
+        let doc = SessionDoc::init("chat-1").unwrap();
+        doc.push_message(&SessionMessageEntry {
+            id: "m1".into(),
+            role: MessageRole::Assistant,
+            parts: vec![secret_part("s1"), secret_part("s2")],
+            created_at: 1,
+            device_id: "dev-a".into(),
+            status: Some(MessageStatus::Aborted),
+            continuation_of: None,
+            duration_ms: None,
+        })
+        .unwrap();
+        assert!(
+            !doc.settle_secret("nope", commutator_proto::SecretStatus::Saved)
+                .unwrap()
+        );
+        assert!(
+            doc.settle_secret("s1", commutator_proto::SecretStatus::TimedOut)
+                .unwrap()
+        );
+        let entries = doc.read_entries().unwrap();
+        assert!(matches!(
+            &entries[0].parts[0],
+            MessagePart::Secret { status: commutator_proto::SecretStatus::TimedOut, host_key, .. }
+                if host_key == "hk"
+        ));
+        assert!(matches!(
+            &entries[0].parts[1],
+            MessagePart::Secret { status: commutator_proto::SecretStatus::Pending, .. }
+        ));
     }
 
     #[test]

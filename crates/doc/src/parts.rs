@@ -371,6 +371,22 @@ pub enum MessagePart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answers: Option<Vec<UserInputAnswer>>,
     },
+    /// An agent's request for a credential. The value is never in the
+    /// transcript: the person seals it to `host_key` and the chat's host opens it.
+    #[serde(rename_all = "camelCase")]
+    Secret {
+        /// `sec-{request_id}`.
+        id: String,
+        request_id: String,
+        label: String,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        fields: Vec<commutator_proto::SecretField>,
+        host_key: String,
+        #[serde(default)]
+        status: commutator_proto::SecretStatus,
+    },
     Error {
         id: String,
         message: String,
@@ -418,6 +434,7 @@ impl MessagePart {
             | MessagePart::Reasoning { id, .. }
             | MessagePart::Tool { id, .. }
             | MessagePart::Input { id, .. }
+            | MessagePart::Secret { id, .. }
             | MessagePart::Error { id, .. }
             | MessagePart::Fork { id, .. }
             | MessagePart::Switch { id, .. } => id,
@@ -452,6 +469,20 @@ impl MessagePart {
                     + answers
                         .as_ref()
                         .map_or(0, |a| serde_json::to_vec(a).map_or(0, |v| v.len()))
+            }
+            MessagePart::Secret {
+                label,
+                reason,
+                url,
+                fields,
+                host_key,
+                ..
+            } => {
+                label.len()
+                    + reason.len()
+                    + url.as_ref().map_or(0, String::len)
+                    + host_key.len()
+                    + serde_json::to_vec(fields).map_or(0, |v| v.len())
             }
             MessagePart::Image {
                 id,
@@ -710,6 +741,41 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     if let Some(answers) = answers {
                         *recorded = Some(answers.clone());
                     }
+                }
+            }
+        }
+        AgentEvent::SecretRequested {
+            request_id,
+            label,
+            reason,
+            url,
+            fields,
+            host_key,
+        } => {
+            let id = format!("sec-{request_id}");
+            if !out.iter().any(|p| p.id() == id) {
+                out.push(MessagePart::Secret {
+                    id,
+                    request_id: request_id.clone(),
+                    label: label.clone(),
+                    reason: reason.clone(),
+                    url: url.clone(),
+                    fields: fields.clone(),
+                    host_key: host_key.clone(),
+                    status: commutator_proto::SecretStatus::Pending,
+                });
+            }
+        }
+        AgentEvent::SecretResolved { request_id, status } => {
+            for p in out.iter_mut() {
+                if let MessagePart::Secret {
+                    request_id: rid,
+                    status: recorded,
+                    ..
+                } = p
+                    && rid == request_id
+                {
+                    *recorded = *status;
                 }
             }
         }
@@ -1091,6 +1157,44 @@ mod tests {
         assert!(matches!(
             &parts[2],
             MessagePart::Reasoning { id, text } if id == "r2" && text == "more"
+        ));
+    }
+
+    #[test]
+    fn secret_request_folds_then_settles() {
+        let mut parts = Vec::new();
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::SecretRequested {
+                request_id: "s1".into(),
+                label: "GitHub token".into(),
+                reason: "to push".into(),
+                url: None,
+                fields: vec![commutator_proto::SecretField {
+                    name: "token".into(),
+                    label: "Token".into(),
+                    secret: true,
+                }],
+                host_key: "hk".into(),
+            },
+        );
+        assert!(matches!(
+            &parts[0],
+            MessagePart::Secret { id, status: commutator_proto::SecretStatus::Pending, .. }
+                if id == "sec-s1"
+        ));
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::SecretResolved {
+                request_id: "s1".into(),
+                status: commutator_proto::SecretStatus::Saved,
+            },
+        );
+        assert_eq!(parts.len(), 1);
+        assert!(matches!(
+            &parts[0],
+            MessagePart::Secret { status: commutator_proto::SecretStatus::Saved, host_key, .. }
+                if host_key == "hk"
         ));
     }
 

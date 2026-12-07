@@ -158,6 +158,22 @@ fn render_one(entry: &SessionMessageEntry, options: RenderOptions) -> RenderedMe
                     }
                 }
             }
+            MessagePart::Secret {
+                request_id,
+                label,
+                status,
+                ..
+            } => {
+                if *status == commutator_proto::SecretStatus::Pending {
+                    pending_input = Some(json!({
+                        "requestId": request_id,
+                        "secret": label,
+                    }));
+                }
+                if options.include_tools {
+                    tools.push(commutator_proto::view::secret_outcome(label, *status));
+                }
+            }
             MessagePart::Error { message, .. } => errors.push(message.clone()),
             // The fork seam is a transcript marker, not agent content: an
             // orchestrator reads the copied history as ordinary turns.

@@ -4402,6 +4402,11 @@ impl DocHost {
                 self.interrupt_and_pause_queue(sessions, handle).await?;
                 Ok((SessionCommandStatus::Applied, None))
             }
+            // Task 3 opens the sealed answer on the host.
+            SessionCommandPayload::AnswerSecret { .. } => Ok((
+                SessionCommandStatus::Rejected,
+                Some("secret requests are not handled yet".into()),
+            )),
             SessionCommandPayload::RespondInput {
                 request_id,
                 answers,

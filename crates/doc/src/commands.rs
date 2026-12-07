@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use commutator_proto::{RunRequest, UserInputAnswer};
+use commutator_proto::{RunRequest, SealedSecret, UserInputAnswer};
 
 use crate::constants::COMMAND_DEFAULT_TTL_MS;
 
@@ -21,6 +21,7 @@ pub enum SessionCommandKind {
     Steer,
     Interrupt,
     RespondInput,
+    AnswerSecret,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +55,14 @@ pub enum SessionCommandPayload {
         request_id: String,
         answers: Vec<UserInputAnswer>,
     },
+    /// The person's answer to a secret request, sealed to the chat's host.
+    /// `None` declines.
+    #[serde(rename_all = "camelCase")]
+    AnswerSecret {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sealed: Option<SealedSecret>,
+    },
 }
 
 impl SessionCommandPayload {
@@ -63,6 +72,7 @@ impl SessionCommandPayload {
             SessionCommandPayload::Steer { .. } => SessionCommandKind::Steer,
             SessionCommandPayload::Interrupt {} => SessionCommandKind::Interrupt,
             SessionCommandPayload::RespondInput { .. } => SessionCommandKind::RespondInput,
+            SessionCommandPayload::AnswerSecret { .. } => SessionCommandKind::AnswerSecret,
         }
     }
 }

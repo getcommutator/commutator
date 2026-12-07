@@ -899,6 +899,20 @@ impl std::fmt::Display for AnswerLine {
     }
 }
 
+/// The one-line outcome of a secret request, for transcripts and tool lines.
+pub fn secret_outcome(label: &str, status: crate::SecretStatus) -> String {
+    use crate::SecretStatus::*;
+    let word = match status {
+        Pending => "waiting",
+        Saved => "saved",
+        Declined => "declined",
+        Cancelled => "cancelled",
+        TimedOut => "timed out",
+        Failed => "failed",
+    };
+    format!("Asked for {label}: {word}")
+}
+
 /// [`InputOutcome`] from an input part's fields. `answers` is `None` on parts
 /// written before answers were recorded, `Some([])` when the questions closed
 /// unanswered.
@@ -1279,5 +1293,16 @@ mod input_outcome_tests {
         };
         assert!(parsed[0].answer.ends_with("…”"), "{}", parsed[0].answer);
         assert!(parsed[0].answer.chars().count() <= ANSWER_DISPLAY_MAX + 3);
+    }
+
+    #[test]
+    fn secret_outcome_says_where_the_request_stands() {
+        use crate::SecretStatus::*;
+        assert_eq!(
+            secret_outcome("GitHub token", TimedOut),
+            "Asked for GitHub token: timed out"
+        );
+        assert_eq!(secret_outcome("Key", Pending), "Asked for Key: waiting");
+        assert_eq!(secret_outcome("Key", Saved), "Asked for Key: saved");
     }
 }
