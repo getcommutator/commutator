@@ -636,18 +636,7 @@ fn render_block_in_list(
         ),
         Block::Heading { level, runs } => {
             let (size, line) = heading_metrics(*level);
-            let text = text_element(runs, size, line, true, top_ix, ix, opts, theme, window);
-            // H1 and H2 close with a hairline, as GitHub's do.
-            if *level <= 2 {
-                div()
-                    .pb(px(6.0))
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(text)
-                    .into_any_element()
-            } else {
-                text
-            }
+            text_element(runs, size, line, true, top_ix, ix, opts, theme, window)
         }
         Block::CodeBlock { language, code } => render_code_block(
             language.as_deref(),
