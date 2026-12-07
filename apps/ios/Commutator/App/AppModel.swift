@@ -1126,6 +1126,15 @@ final class AppModel {
         client?.devices().first { $0.id == id }?.name ?? "Unknown device"
     }
 
+    /// The host's last-known models, without asking it (static catalog only
+    /// for a host never seen): what the picker opens on.
+    func cachedModels(for deviceId: String) -> [ModelChoice]? {
+        guard let client else { return nil }
+        return client.cachedHarnesses(deviceId: deviceId).filter(\.offered).flatMap { h in
+            client.cachedModels(deviceId: deviceId, harness: h.id).map { ModelChoice(harness: h.id, harnessLabel: h.label, id: $0.id, label: $0.label, efforts: $0.reasoningLevels, detail: $0.description) }
+        }
+    }
+
     func models(for deviceId: String) async -> [ModelChoice] {
         guard let client else { return [] }
         let harnesses = (try? await client.listHarnesses(deviceId: deviceId)) ?? fallbackHarnesses()

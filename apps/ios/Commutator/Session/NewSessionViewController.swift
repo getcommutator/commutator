@@ -204,7 +204,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         let device = deviceId
         guard device != modelsDevice else { return refreshChips() }
         modelsDevice = device
-        models = Self.modelCache[device] ?? Self.catalogModels()
+        models = Self.modelCache[device] ?? app.cachedModels(for: device) ?? Self.catalogModels()
         refreshChips()
         Task { [weak self] in
             guard let self else { return }

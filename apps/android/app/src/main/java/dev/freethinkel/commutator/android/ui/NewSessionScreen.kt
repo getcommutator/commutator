@@ -124,7 +124,9 @@ fun NewSessionScreen(
 
     // Models for the draft's host: cached (or the built-in catalog) at once, then the host's own list.
     var models by remember(modelsKey) {
-        mutableStateOf(modelCache[modelsKey] ?: catalogModels())
+        mutableStateOf(modelCache[modelsKey] ?: client?.takeIf { deviceId.isNotEmpty() }?.let { c ->
+            c.cachedHarnesses(deviceId).filter { it.offered }.flatMap { h -> c.cachedModels(deviceId, h.id).map { ModelChoice(h.id, h.label, it) } }
+        } ?: catalogModels())
     }
     LaunchedEffect(modelsKey, client) {
         val c = client ?: return@LaunchedEffect

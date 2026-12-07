@@ -1208,6 +1208,31 @@ impl Client {
         list
     }
 
+    /// The device's last-known harness catalog, without asking it: this
+    /// session's reply, else the one on disk, else the static list (a device
+    /// never seen). Pickers open on it before the live reply.
+    pub fn cached_harnesses(&self, device_id: &str) -> Vec<HarnessInfo> {
+        if let Some(list) = lock(&self.inner.harness_catalogs).get(device_id) {
+            return list.clone();
+        }
+        match self.inner.backend() {
+            Backend::Demo(_) => catalog::fallback_harnesses(),
+            Backend::Local(_) => catalog::DiskCatalog::new(&self.inner.config.data_dir)
+                .harnesses(device_id)
+                .unwrap_or_else(catalog::fallback_harnesses),
+        }
+    }
+
+    /// The device's last-known models for `harness` (disk, else curated).
+    pub fn cached_models(&self, device_id: &str, harness: &str) -> Vec<ModelInfo> {
+        match self.inner.backend() {
+            Backend::Demo(_) => catalog::fallback_models(harness),
+            Backend::Local(_) => catalog::DiskCatalog::new(&self.inner.config.data_dir)
+                .models(device_id, harness)
+                .unwrap_or_else(|| catalog::fallback_models(harness)),
+        }
+    }
+
     /// Model catalog for `harness` on `device_id` (normalized live reply,
     /// else the cached one, else the curated static list).
     pub async fn list_models(&self, device_id: &str, harness: &str) -> Vec<ModelInfo> {

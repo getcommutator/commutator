@@ -366,6 +366,25 @@ impl CoreClient {
             .collect()
     }
 
+    /// The device's last-known harnesses, without asking it (static list
+    /// only for a device never seen): what a picker opens on.
+    pub fn cached_harnesses(&self, device_id: String) -> Vec<HarnessInfo> {
+        self.client
+            .cached_harnesses(&device_id)
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// The device's last-known models for `harness`, without asking it.
+    pub fn cached_models(&self, device_id: String, harness: String) -> Vec<ModelInfo> {
+        self.client
+            .cached_models(&device_id, &harness)
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
 
 
     pub async fn list_refs(

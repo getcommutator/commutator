@@ -904,6 +904,17 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func archivedSessions()  -> [SessionRow]
     
     /**
+     * The device's last-known harnesses, without asking it (static list
+     * only for a device never seen): what a picker opens on.
+     */
+    func cachedHarnesses(deviceId: String)  -> [HarnessInfo]
+    
+    /**
+     * The device's last-known models for `harness`, without asking it.
+     */
+    func cachedModels(deviceId: String, harness: String)  -> [ModelInfo]
+    
+    /**
      * Side chats / subagent chats of `parent_id`, recency order.
      */
     func childSessions(parentId: String)  -> [SessionRow]
@@ -1330,6 +1341,34 @@ open func archivedSessions() -> [SessionRow]  {
         uniffiCallStatus in
     uniffi_commutator_mobile_fn_method_coreclient_archived_sessions(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The device's last-known harnesses, without asking it (static list
+     * only for a device never seen): what a picker opens on.
+     */
+open func cachedHarnesses(deviceId: String) -> [HarnessInfo]  {
+    return try!  FfiConverterSequenceTypeHarnessInfo.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_commutator_mobile_fn_method_coreclient_cached_harnesses(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(deviceId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The device's last-known models for `harness`, without asking it.
+     */
+open func cachedModels(deviceId: String, harness: String) -> [ModelInfo]  {
+    return try!  FfiConverterSequenceTypeModelInfo.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_commutator_mobile_fn_method_coreclient_cached_models(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(deviceId),
+        FfiConverterString.lower(harness),uniffiCallStatus
     )
 })
 }
@@ -15504,6 +15543,13 @@ public enum ColorRole: Equatable, Hashable {
      * A blockquote's fill: the bar's hue at a whisper (desktop: accent @ 0.05).
      */
     case quoteBackground
+    /**
+     * GFM alerts' fills: the kind's color at the inline-code wash's alpha
+     * (0.10 light / 0.12 dark). Caution uses `DangerWash`.
+     */
+    case accentWash
+    case successWash
+    case warningWash
 
 
 
@@ -15622,6 +15668,12 @@ public struct FfiConverterTypeColorRole: FfiConverterRustBuffer {
         case 48: return .dangerSoft
         
         case 49: return .quoteBackground
+        
+        case 50: return .accentWash
+        
+        case 51: return .successWash
+        
+        case 52: return .warningWash
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -15825,6 +15877,18 @@ public struct FfiConverterTypeColorRole: FfiConverterRustBuffer {
         
         case .quoteBackground:
             writeInt(&buf, Int32(49))
+        
+        
+        case .accentWash:
+            writeInt(&buf, Int32(50))
+        
+        
+        case .successWash:
+            writeInt(&buf, Int32(51))
+        
+        
+        case .warningWash:
+            writeInt(&buf, Int32(52))
         
         }
     }
@@ -23523,6 +23587,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_archived_sessions() != 40754) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_cached_harnesses() != 43570) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_cached_models() != 32422) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_child_sessions() != 49959) {
