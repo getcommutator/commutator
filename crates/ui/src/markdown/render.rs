@@ -587,7 +587,7 @@ fn alert_style(alert: Alert, theme: &Theme) -> (Hsla, &'static str, &'static str
     use crate::icons::*;
     match alert {
         Alert::Note => (theme.terminal.ansi[4], INFO_CIRCLE, "Note"),
-        Alert::Tip => (theme.success, MAGIC_STICK_3, "Tip"),
+        Alert::Tip => (theme.success, LUCIDE_LIGHTBULB, "Tip"),
         Alert::Important => (theme.terminal.ansi[5], CHAT_ROUND_LINE, "Important"),
         Alert::Warning => (theme.warning, DANGER_TRIANGLE, "Warning"),
         Alert::Caution => (theme.danger, CLOSE_CIRCLE, "Caution"),
@@ -696,7 +696,7 @@ fn render_block_in_list(
                 }))
                 .into_any_element()
         }
-        // GitHub's quote: a neutral 4px rail, no fill, the text muted.
+        // A neutral 4px rail (GitHub's) on a whisper of the accent, the text muted.
         Block::BlockQuote { children, .. } => {
             let quoted = Theme {
                 text: theme.text_muted,
@@ -705,7 +705,11 @@ fn render_block_in_list(
             div()
                 .border_l_4()
                 .border_color(theme.text.opacity(0.18))
+                .bg(theme.accent.opacity(0.05))
+                .rounded_r(px(6.0))
                 .pl(px(14.0))
+                .pr(px(10.0))
+                .py(px(6.0))
                 .flex()
                 .flex_col()
                 .gap(px(8.0))

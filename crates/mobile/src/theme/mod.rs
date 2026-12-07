@@ -257,7 +257,7 @@ fn derive(v: &ThemeVariant) -> PhonePalette {
                 CodeBorder => app.code_border,
                 // GitHub's neutral quote bar (and `---`), no fill.
                 QuoteBar => argb(text.with_alpha(0.18)),
-                QuoteBackground => argb(text.with_alpha(0.0)),
+                QuoteBackground => argb(accent.with_alpha(0.05)),
                 Rule => app.hairline,
                 TableBorder => argb(c.border),
                 TableHeaderBackground => argb(tint(0.04)),

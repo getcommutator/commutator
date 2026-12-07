@@ -846,6 +846,9 @@ pub(crate) mod geom {
     pub const ITEM_GAP: f32 = 5.0;
     pub const QUOTE_INDENT: f32 = 15.0;
     pub const QUOTE_BAR: f32 = 4.0;
+    /// A plain quote's padding inside its fill: 6 above and below, 10 right.
+    pub const QUOTE_PAD_Y: f32 = 6.0;
+    pub const QUOTE_PAD_RIGHT: f32 = 10.0;
     /// A GFM alert's padding inside its wash, and the wash's corners.
     pub const ALERT_PAD_Y: f32 = 8.0;
     pub const ALERT_PAD_RIGHT: f32 = 12.0;
@@ -1027,17 +1030,15 @@ pub(crate) fn place(block: &PBlock, px: Px, x: f32, y: f32, width: f32, out: Opt
         PBlock::Code(c) => place_code(c, px, x, y, width, out),
         PBlock::Math(m) => place_math(m, px, x, y, width, out),
         PBlock::Quote { bar, wash, children } => {
-            // GitHub's: a bar beside the children; an alert also sits on a
-            // wash of its color, padded inside it.
+            // A bar beside the children on a padded wash: an alert's color,
+            // or a plain quote's whisper of the accent.
             let indent = px.v(QUOTE_INDENT);
-            let (pad_y, pad_r) = if wash.is_some() { (px.v(ALERT_PAD_Y), px.v(ALERT_PAD_RIGHT)) } else { (0.0, 0.0) };
+            let (pad_y, pad_r) = if wash.is_some() { (px.v(ALERT_PAD_Y), px.v(ALERT_PAD_RIGHT)) } else { (px.v(QUOTE_PAD_Y), px.v(QUOTE_PAD_RIGHT)) };
             let inner_w = (width - indent - pad_r).max(1.0);
             let h = place_stack(children, px, x + indent, y + pad_y, inner_w, PARA_GAP, None) + pad_y * 2.0;
             if let Some(out) = out {
                 // Filled first: the children's own boxes (code blocks) paint over it.
-                if let Some(wash) = wash {
-                    out.fill(x, y, width, h, px.v(ALERT_RADIUS), *wash);
-                }
+                out.fill(x, y, width, h, px.v(ALERT_RADIUS), wash.unwrap_or(ColorRole::QuoteBackground));
                 place_stack(children, px, x + indent, y + pad_y, inner_w, PARA_GAP, Some(&mut *out));
                 out.fill(x, y, px.v(QUOTE_BAR), h, 0.0, *bar);
             }

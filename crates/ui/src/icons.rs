@@ -269,6 +269,8 @@ icon_assets![
     (LUCIDE_ARROW_DOWN_UP, "lucide-arrow-down-up"),
     (LUCIDE_LAYERS, "lucide-layers"),
     (LUCIDE_TRIANGLE_ALERT, "lucide-triangle-alert"),
+    // GFM `> [!TIP]` alerts (GitHub's bulb).
+    (LUCIDE_LIGHTBULB, "lucide-lightbulb"),
     (LUCIDE_CHEVRON_RIGHT, "lucide-chevron-right"),
     (LUCIDE_PEN_LINE, "lucide-pen-line"),
     // Composer access modes + plan mode.
