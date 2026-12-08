@@ -11,6 +11,8 @@ STILL = int(args[2]) if len(args) > 2 else None
 FPS, SECONDS = 30, 7
 import os
 W, H = map(int, os.environ.get('FILM_SIZE', '2400x1500').split('x'))
+# the desk's tone (FILM_DESK, sRGB hex, comp.py's too), in linear for the emission
+DESK = tuple((c / 255 / 12.92 if c <= 10 else ((c / 255 + 0.055) / 1.055) ** 2.4) for c in bytes.fromhex(os.environ.get('FILM_DESK', 'fdfdfd'))) + (1,)
 FOV = 24  # degrees, horizontal
 SEQ = os.path.isdir(IMAGE)
 FILES = sorted(f for f in os.listdir(IMAGE) if f.endswith('.png')) if SEQ else []
@@ -32,7 +34,7 @@ sc.render.image_settings.file_format = 'PNG'
 world = bpy.data.worlds.new('w'); sc.world = world
 try: world.use_nodes = True
 except Exception: pass
-world.node_tree.nodes['Background'].inputs[0].default_value = (0.982, 0.982, 0.982, 1)
+world.node_tree.nodes['Background'].inputs[0].default_value = DESK
 
 # the desk
 bpy.ops.mesh.primitive_plane_add(size=60)
@@ -43,7 +45,7 @@ except Exception: pass
 # flat, unlit: no shadow, no shading, one even tone
 nt = m.node_tree
 for n in list(nt.nodes): nt.nodes.remove(n)
-em = nt.nodes.new('ShaderNodeEmission'); em.inputs['Color'].default_value = (0.982, 0.982, 0.982, 1)  # comp.py's DESK, in linear
+em = nt.nodes.new('ShaderNodeEmission'); em.inputs['Color'].default_value = DESK
 nt.links.new(em.outputs['Emission'], nt.nodes.new('ShaderNodeOutputMaterial').inputs['Surface'])
 desk.data.materials.append(m)
 

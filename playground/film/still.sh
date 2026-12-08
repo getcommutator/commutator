@@ -4,13 +4,15 @@
 #
 #   [THEME=dark] playground/film/still.sh [browser|pr|turn]
 #
-# THEME=dark shoots the app dark into <scene>-dark.webp (the demo's stills; pr stays the fixture's light shot).
+# THEME=dark shoots the app dark into <scene>-dark.webp (pr takes the fixture's dark summary).
 set -eu
 scene=$1
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 theme=${THEME:-light}
 sfx=; [ "$theme" = light ] || sfx="-$theme"
+# the desk under the window: the landing's card in the dark scheme
+if [ "$theme" = dark ]; then export FILM_DESK=10120f; fi
 out="$root/target/film/still-$scene$sfx"
 cd "$root"
 rm -rf "$out"
@@ -41,11 +43,13 @@ record() {  # <chat> <window size>
 # the part of the window (capture pixels, WxH+X+Y) shown as is and left to bleed off its card
 flat=
 case $scene in
-  # The demo with the browser pane open on a dev server (page/, served at localhost:5173) and annotating. WebKit
+  # The demo with the browser pane open on a dev server (page/, served at localhost:5174) and annotating. WebKit
   # draws natively, so the capture leaves the page blank: Chrome's shot of the page at the pane's size, with the
   # app's picker on one element (page-shot.mjs), goes in its place.
   browser)
-    python3 -m http.server 5173 --bind 127.0.0.1 --directory "$here/page" >/dev/null 2>&1 &
+    # a dev server of your own on the port would end up in the shot
+    if lsof -nP -iTCP:5174 -sTCP:LISTEN >/dev/null; then echo "port 5174 is taken" >&2; exit 1; fi
+    python3 -m http.server 5174 --bind 127.0.0.1 --directory "$here/page" >/dev/null 2>&1 &
     server=$!
     trap 'kill $server' EXIT
     demo
@@ -56,14 +60,14 @@ ev = [{"at": 500, "key": "cmd-r"}]
 for at, (x, y) in [(1300, (1264, 493)), (2300, (1200, 57))]:
     ev += [{"at": at - 100, "move": [x, y]}, {"at": at, "down": [x, y]}, {"at": at + 90, "up": [x, y]}]
 at = 2700
-for ch in "localhost:5173":
+for ch in "localhost:5174":
     ev.append({"at": at, "key": ch}); at += 40
 ev.append({"at": at + 200, "key": "enter"})
 ev += [{"at": 4800, "move": [1523, 57]}, {"at": 4900, "down": [1523, 57]}, {"at": 4990, "up": [1523, 57]}, {"at": 5600, "move": [1300, 300]}]
 json.dump({"length": 7000, "fps": 2, "events": ev}, open(sys.argv[1], "w"))
 EOF
     record chat-veil 1600x1000
-    node "$here/page-shot.mjs" http://localhost:5173/ "$out/page.png" 670 923 --pick 250 240
+    node "$here/page-shot.mjs" http://127.0.0.1:5174/ "$out/page.png" 670 923 --pick 250 240
     magick "$last" "$out/page.png" -geometry +1860+154 -composite "$shot"
     pose="44 -14 4.4 1180 230 1130 380" ;;
   # A turn as the app draws it: the demo's Downloads chat, its command opened, flat.
@@ -77,7 +81,7 @@ EOF
   pr)
     cargo build -q -p commutator-ui --features pull-request-fixture --example pull-request-fixture
     target/debug/examples/pull-request-fixture "$out/shots" getcommutator/commutator 4
-    cp "$out/shots/11-summary-light.png" "$shot"
+    cp "$out/shots/$([ "$theme" = dark ] && echo 12d-summary-dark || echo 11-summary-light).png" "$shot"
     pose="41 -24 4.4 1020 260 960 420" ;;
   *) echo "unknown still: $scene" >&2; exit 1 ;;
 esac

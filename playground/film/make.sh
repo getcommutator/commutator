@@ -12,6 +12,8 @@ set -eu
 scene=${1:-hero}
 theme=${THEME:-light}
 sfx=; [ "$theme" = light ] || sfx="-$theme"
+# the desk under the window: the landing's card in the dark scheme
+if [ "$theme" = dark ]; then export FILM_DESK=10120f; fi
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 out="$root/target/film/$scene$sfx"

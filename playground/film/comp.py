@@ -46,7 +46,7 @@ def traffic_lights():
 LIGHTS = traffic_lights()
 
 # the window's own edge, which macOS draws: rounded corners (the desk shows through) and a hairline
-DESK = (253, 253, 253)  # render.py's desk, 0.982 linear, in sRGB
+DESK = tuple(bytes.fromhex(os.environ.get('FILM_DESK', 'fdfdfd')))  # render.py's desk (FILM_DESK, sRGB hex)
 def window_edge(size, radius=12, line=0.5):
     k = 4
     w, h = size[0] * k, size[1] * k

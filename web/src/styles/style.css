@@ -156,6 +156,7 @@ nav .links { margin-left: auto; display: flex; align-items: center; gap: 16px; }
 /* the hero film fills its tile, cropped as cover: the video, and over it a canvas that draws it through the monitor
    shader (site.js). The tile is at least the film's own 8:5, and as tall as the words beside it when they need more. */
 .shot { position: relative; aspect-ratio: 8 / 5; width: 100%; height: 100%; background: #fdfdfd; }
+@media (prefers-color-scheme: dark) { .shot { background: #10120f; } }  /* the films' desk (FILM_DESK) */
 .film { position: absolute; inset: 0; }
 .film video, .film img, .film canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
 .film video, .film img { object-fit: cover; }
