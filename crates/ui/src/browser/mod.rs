@@ -658,16 +658,6 @@ impl BrowserSurface {
                     window.focus(&self.focus, cx);
                 }
             }
-            // GPUI has handled that click by now. Focus left on the page
-            // (its own toolbar was clicked) keeps the keys there.
-            #[cfg(target_os = "macos")]
-            native::NativeEvent::ClickedOutside => {
-                if !self.focus.is_focused(window)
-                    && let Some(native) = &self.native
-                {
-                    native.focus_chrome();
-                }
-            }
             #[cfg(target_os = "macos")]
             native::NativeEvent::InstallExtension(id) => {
                 crate::toast::show(cx, crate::toast::ToastKind::Info, "Installing the extension…");

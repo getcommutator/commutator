@@ -56,6 +56,14 @@ pub async fn exercise(
     });
     let (_, page) = window.update(cx, |shell, w, cx| shell.fixture_open_browser(None, w, cx))?;
     load(&page, origin, window, cx).await?;
+    // A click on GPUI beside the page (the transcript) takes the keys back.
+    click_into(&[&page], cx).await?;
+    let (left, top) = page.read_with(cx, |b, _| b.fixture_origin());
+    page.read_with(cx, |b, _| b.fixture_click((left - 100.) as f64, (top + 200.) as f64));
+    pause(cx, 400).await;
+    let chrome = page.read_with(cx, |b, _| b.fixture_chrome_focused());
+    eprintln!("click beside the page: AppKit keys on GPUI={chrome}");
+    anyhow::ensure!(chrome, "a click on GPUI left the keys with the page");
     for chat in ["second-chat", "browser-fixture", "second-chat", "browser-fixture"] {
         click_into(&[&page], cx).await?;
         window.update(cx, |shell, _, cx| shell.fixture_open_chat(chat, cx))?;
