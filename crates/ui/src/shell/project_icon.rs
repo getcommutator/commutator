@@ -371,6 +371,8 @@ pub(crate) enum ProjectArt {
         selected: bool,
     },
     Image(Entity<ProjectIcon>),
+    /// A chat outside any project: the project picker's No project folder.
+    NoProject,
 }
 
 impl ProjectArt {
@@ -382,6 +384,17 @@ impl ProjectArt {
                 selected,
             } => monogram(name, seed, *selected, theme),
             Self::Image(entity) => entity.clone().into_any_element(),
+            Self::NoProject => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    icon(icons::FOLDER)
+                        .size_full()
+                        .text_color(theme.text_muted),
+                )
+                .into_any_element(),
         }
     }
 }
@@ -407,39 +420,33 @@ impl ProjectIcons {
         selected: bool,
         cx: &mut Context<V>,
     ) -> ProjectArt {
+        let Some(space) = space else {
+            return ProjectArt::NoProject;
+        };
         let state = state.read(cx);
-        let representative = space.map(|space| state.representative_space(space));
-        let name = representative
-            .map(|space| space.display_name().to_string())
-            .unwrap_or_else(|| "Home".into());
-        let seed = representative
-            .map(|space| space.path.clone())
-            .unwrap_or_else(|| "home".into());
-        let artwork = space.map(|space| {
-            state
-                .project_members(space)
-                .into_iter()
-                .find(|member| state.local_device_id.as_deref() == Some(&member.device_id))
-                .unwrap_or_else(|| state.representative_space(space))
-        });
-        let context = artwork.map(|space| FilesRequestContext {
+        let representative = state.representative_space(space);
+        let name = representative.display_name().to_string();
+        let seed = representative.path.clone();
+        let artwork = state
+            .project_members(space)
+            .into_iter()
+            .find(|member| state.local_device_id.as_deref() == Some(&member.device_id))
+            .unwrap_or_else(|| state.representative_space(space));
+        let context = FilesRequestContext {
             target: commutator_proto::WorkspaceTarget {
                 chat_id: None,
-                space_id: Some(space.id.clone()),
+                space_id: Some(artwork.id.clone()),
                 checkout_path: None,
             },
-            target_device_id: (state.local_device_id.as_deref() != Some(&space.device_id))
-                .then(|| space.device_id.clone()),
-            cwd: space.path.clone(),
-            checkout_id: space.checkout_id.clone(),
-        });
+            target_device_id: (state.local_device_id.as_deref() != Some(&artwork.device_id))
+                .then(|| artwork.device_id.clone()),
+            cwd: artwork.path.clone(),
+            checkout_id: artwork.checkout_id.clone(),
+        };
         let monogram = |name: String, seed: String| ProjectArt::Monogram {
             name,
             seed,
             selected,
-        };
-        let Some(context) = context else {
-            return monogram(name, seed);
         };
         let key = format!(
             "{:?}:{:?}:{}:{:?}:{}",
