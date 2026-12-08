@@ -180,6 +180,7 @@ nav .links { margin-left: auto; display: flex; align-items: center; gap: 16px; }
 
 /* ── phone: two screens standing in a field, cut off by the card's edge ── */
 .duo { margin-top: 64px; display: flex; justify-content: center; gap: clamp(12px, 3vw, 40px); height: clamp(320px, 44vw, 560px); }
+.duo picture { display: contents; }  /* each phone is a <picture> (light and dark): its img is the flex item */
 .duo img { width: clamp(72px, 19vw, 250px); align-self: flex-start; border-radius: clamp(14px, 2.4vw, 30px); }
 
 /* ── downloads: hairline rows with a lead column and a list of builds ── */
@@ -270,7 +271,7 @@ footer { padding-top: 120px; }
     /* the two phones travel against the scroll, the second further, so they pass each other */
     .duo { view-timeline: --duo; }
     .duo img { --travel: 50px; animation: phone-rise linear both; animation-timeline: --duo; animation-range: cover; }
-    .duo img:nth-of-type(even) { --travel: 170px; }
+    .duo picture:nth-of-type(even) img { --travel: 170px; }
 
     /* a field develops in steps as its card comes in, the name in the footer likewise */
     .sect .dither { animation: develop steps(7) both; animation-timeline: view(); animation-range: entry 0% cover 30%; }
