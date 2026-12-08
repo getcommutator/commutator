@@ -223,7 +223,13 @@ pub fn activate_link(
         |ui| (ui.handler)(&activation, window, cx),
     );
     if let LinkOutcome::External(url) = outcome {
-        cx.open_url(&url);
+        // Without a session's handler (a pull request's description, say) a
+        // plain click still goes where Settings › Browser sends links.
+        if ui.is_none() && activation.action == LinkAction::Primary {
+            crate::browser::open_link(&url, window, cx);
+        } else {
+            cx.open_url(&url);
+        }
     }
 }
 

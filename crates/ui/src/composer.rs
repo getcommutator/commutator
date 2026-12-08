@@ -10564,7 +10564,7 @@ impl Composer {
                         crate::popover::btn_ghost(&theme, &format!("Open {host}"), "secret-open")
                             .id("secret-open")
                             .ml(px(-12.0))
-                            .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+                            .on_click(move |_, window, cx| crate::browser::open_link(url.as_str(), window, cx)),
                     ),
                 )
             })

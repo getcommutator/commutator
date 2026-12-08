@@ -29,6 +29,22 @@ gpui::actions!(
     [Reload, FocusAddress, NewTab, CloseTab, Back, Forward, ToggleDevTools, HardReload, ZoomIn, ZoomOut, ZoomReset]
 );
 
+/// A web page to open where Settings › Browser sends links: a Commutator
+/// browser tab beside the chat, or the default browser. The shell handles it.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = browser, no_json)]
+pub struct OpenLink(pub String);
+
+/// Open `url` where Settings › Browser sends web links. Anything but an
+/// http(s) page goes to the system.
+pub fn open_link(url: &str, window: &mut Window, cx: &mut App) {
+    if crate::settings::current(cx).open_web_links_in_commutator && model::allowed_navigation(url) {
+        window.dispatch_action(Box::new(OpenLink(url.to_owned())), cx);
+    } else {
+        cx.open_url(url);
+    }
+}
+
 pub(crate) fn bind_keys(cx: &mut App, keymap: &crate::settings::KeymapConfig) {
     use crate::settings::{ShortcutId, platform_combo};
     // Existing customized app chords win. In particular old settings may
@@ -917,6 +933,48 @@ impl BrowserSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct LinkHost(Option<String>, FocusHandle);
+    impl gpui::Render for LinkHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement, ParentElement};
+            gpui::div()
+                .track_focus(&self.1)
+                .on_action(cx.listener(|host, action: &OpenLink, _, _| host.0 = Some(action.0.clone())))
+                .child("")
+        }
+    }
+
+    #[gpui::test]
+    fn links_follow_the_browser_setting(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| crate::settings::init(Default::default(), dir.path(), cx));
+        let (host, cx) = cx.add_window_view(|_, cx| LinkHost(None, cx.focus_handle()));
+        let jira = "https://jira.example/browse/PAY-4";
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            let focus = host.read(cx).1.clone();
+            window.focus(&focus, cx);
+        });
+        cx.update(|window, cx| open_link(jira, window, cx));
+        cx.run_until_parked();
+        assert_eq!(host.read_with(cx, |h, _| h.0.clone()).as_deref(), Some(jira));
+        assert_eq!(cx.opened_url(), None);
+        // Not a web page: the system's.
+        cx.update(|window, cx| open_link("mailto:a@b.c", window, cx));
+        assert_eq!(cx.opened_url().as_deref(), Some("mailto:a@b.c"));
+        cx.update(|_, cx| {
+            crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |s| {
+                s.open_web_links_in_commutator = false
+            })
+        });
+        host.update(cx, |h, _| h.0 = None);
+        cx.update(|window, cx| open_link(jira, window, cx));
+        cx.run_until_parked();
+        assert_eq!(host.read_with(cx, |h, _| h.0.clone()), None);
+        assert_eq!(cx.opened_url().as_deref(), Some(jira));
+    }
+
     #[gpui::test]
     fn address_enter_rejects_unsupported_schemes_and_escape_restores_url(
         cx: &mut gpui::TestAppContext,

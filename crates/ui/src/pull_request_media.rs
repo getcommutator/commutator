@@ -476,7 +476,7 @@ pub(super) fn media(
                             window.get_asset::<PrImageLoader>(&SharedString::from(source.clone()), cx),
                             Some(Err(_))
                         ) {
-                            cx.open_url(&source);
+                            crate::browser::open_link(&source, window, cx);
                         } else {
                             open(&source, window, cx);
                         }

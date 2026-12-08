@@ -477,7 +477,8 @@ impl PullRequestDestination {
     pub fn label(self) -> &'static str {
         match self {
             Self::Native => "Pull request view",
-            Self::External => "Default browser",
+            // Where Settings › Browser sends web links.
+            Self::External => "Browser",
         }
     }
 }

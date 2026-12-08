@@ -30,12 +30,6 @@ pub struct OpenPullRequest(pub String, pub Option<String>);
 #[action(namespace = shell, no_json)]
 pub struct ClosePullRequest;
 
-/// Open this page in a Commutator browser tab beside the chat; the default
-/// browser where no chat is in focus.
-#[derive(Clone, PartialEq, Action)]
-#[action(namespace = shell, no_json)]
-pub struct OpenPullRequestInBrowser(pub String);
-
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = shell, no_json)]
 pub struct OpenPrImage(pub String);
@@ -132,7 +126,7 @@ pub fn open_on_device(url: &str, device: Option<String>, window: &mut Window, cx
     if !native
         || settings::current(cx).pull_request_destination == PullRequestDestination::External
     {
-        cx.open_url(url);
+        crate::browser::open_link(url, window, cx);
     } else {
         window.dispatch_action(Box::new(OpenPullRequest(url.to_owned(), device)), cx);
     }
@@ -2288,7 +2282,7 @@ impl PullRequestDetailPage {
                             .when_some(link, |el, link| {
                                 el.cursor_pointer()
                                     .hover(move |s| s.bg(hover))
-                                    .on_click(move |_, _, cx| cx.open_url(&link))
+                                    .on_click(move |_, window, cx| crate::browser::open_link(&link, window, cx))
                             })
                     })
             })
@@ -2502,7 +2496,7 @@ fn linked_title(
         gpui::StyledText::new(title)
             .with_highlights(ranges.iter().map(|range| (range.clone(), underline))),
     )
-    .on_click(ranges, move |ix, _, cx| cx.open_url(&urls[ix]))
+    .on_click(ranges, move |ix, window, cx| crate::browser::open_link(&urls[ix], window, cx))
     .into_any_element()
 }
 
@@ -3227,7 +3221,7 @@ impl Render for PullRequestDetailPage {
                     }))
                     .on_click(cx.listener(|page, _, window, cx| {
                         if let Some(source) = &page.image_failed {
-                            cx.open_url(source);
+                            crate::browser::open_link(source, window, cx);
                         }
                         page.close_image(window, cx)
                     }))

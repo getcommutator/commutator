@@ -4349,7 +4349,7 @@ impl Shell {
     ) {
         use crate::terminal::panel::TerminalLinkEvent;
         match link {
-            TerminalLinkEvent::OpenUrl { url } => cx.open_url(&url),
+            TerminalLinkEvent::OpenUrl { url } => crate::browser::open_link(&url, window, cx),
             // ponytail: only the chat on screen; a shell exiting in another
             // chat keeps its "[process exited]" tab until closed by hand.
             TerminalLinkEvent::Exited { key, embedded: true } => {
@@ -13428,7 +13428,7 @@ impl Render for Shell {
                 },
             ))
             .on_action(cx.listener(
-                |this, action: &crate::pull_request_detail::OpenPullRequestInBrowser, window, cx| {
+                |this, action: &crate::browser::OpenLink, window, cx| {
                     // Browser tabs belong to a chat; off the chat route there
                     // is none to hold it.
                     if this.chat_pull_requests_available() {
