@@ -857,6 +857,14 @@ impl BrowserSurface {
         self.native.as_ref().unwrap().fixture_overlay_at(x, y)
     }
     #[cfg(target_os = "macos")]
+    pub fn fixture_chrome_focused(&self) -> bool {
+        self.native.as_ref().unwrap().fixture_chrome_focused()
+    }
+    #[cfg(target_os = "macos")]
+    pub fn fixture_key(&self, characters: &str, key_code: u16, flags: objc2_app_kit::NSEventModifierFlags) {
+        self.native.as_ref().unwrap().fixture_key(characters, key_code, flags);
+    }
+    #[cfg(target_os = "macos")]
     pub fn fixture_click(&self, x: f64, y: f64) {
         self.native.as_ref().unwrap().fixture_click(x, y);
     }

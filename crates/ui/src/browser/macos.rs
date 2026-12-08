@@ -1032,6 +1032,15 @@ impl Host {
             && self
                 .visible_bounds
                 .is_some_and(|b| f32::from(b.size.width) > 0. && f32::from(b.size.height) > 0.);
+        // AppKit's keyboard follows GPUI's focus: the page has it only while
+        // GPUI's focus is on it and it is shown; a menu or dialog that takes
+        // GPUI's focus takes the keys too.
+        let wants = visible && self.keyboard && self.presentation == Presentation::Live;
+        // Handed back before hiding: AppKit moves a hidden first responder's
+        // keys to its next key view, not GPUI's, and the app stopped typing.
+        if !wants && has_focus(&self.frame) {
+            let _ = self.web.focus_parent();
+        }
         if self.view.isHidden() == visible {
             #[cfg(feature = "browser-fixture")]
             self.visibility_changes
@@ -1039,14 +1048,8 @@ impl Host {
             let _ = self.web.set_visible(visible);
         }
         self.clip.setHidden(!visible);
-        // AppKit's keyboard follows GPUI's focus: the page has it only while
-        // GPUI's focus is on it and it is shown; a menu or dialog that takes
-        // GPUI's focus takes the keys too.
-        let wants = visible && self.keyboard && self.presentation == Presentation::Live;
         if wants && !has_focus(&self.frame) {
             let _ = self.web.focus();
-        } else if !wants && has_focus(&self.frame) {
-            let _ = self.web.focus_parent();
         }
     }
     pub fn set_keyboard(&mut self, keyboard: bool) {
@@ -1334,6 +1337,25 @@ impl NativePage {
             objc2_app_kit::NSEventType::LeftMouseUp,
         ] {
             let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(kind, point, NSEventModifierFlags::empty(), 0., window.windowNumber(), None, 0, 1, 1.).unwrap();
+            app.postEvent_atStart(&event, false);
+        }
+    }
+    /// AppKit's keyboard is on GPUI's own view.
+    pub fn fixture_chrome_focused(&self) -> bool {
+        let host = self.0.borrow();
+        host.parent
+            .window()
+            .and_then(|w| w.firstResponder())
+            .is_some_and(|r| std::ptr::eq(Retained::as_ptr(&r).cast::<u8>(), Retained::as_ptr(&host.parent).cast::<u8>()))
+    }
+    /// A real key press posted to AppKit, as the keyboard would send it.
+    pub fn fixture_key(&self, characters: &str, key_code: u16, flags: NSEventModifierFlags) {
+        let host = self.0.borrow();
+        let window = host.view.window().unwrap();
+        let app = objc2_app_kit::NSApplication::sharedApplication(host.view.mtm());
+        let characters = NSString::from_str(characters);
+        for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+            let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(kind, objc2_foundation::NSPoint::ZERO, flags, 0., window.windowNumber(), None, &characters, &characters, false, key_code).unwrap();
             app.postEvent_atStart(&event, false);
         }
     }

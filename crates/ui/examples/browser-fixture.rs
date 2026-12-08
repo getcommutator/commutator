@@ -2,6 +2,9 @@
 mod storage;
 #[path = "browser-fixture/transcript_links.rs"]
 mod transcript_links;
+#[cfg(target_os = "macos")]
+#[path = "browser-fixture/chat_switch.rs"]
+mod chat_switch;
 #[cfg(target_os = "linux")]
 #[path = "browser-fixture/linux.rs"]
 mod linux;
@@ -238,6 +241,10 @@ fn main() -> anyhow::Result<()> {
                 }
                 if std::env::var_os("COMMUTATOR_TRANSCRIPT_LINK_FIXTURE_ONLY").is_some() {
                     return transcript_links::exercise(window, state.clone(), &_origin, &output, cx).await;
+                }
+                #[cfg(target_os = "macos")]
+                if std::env::var_os("COMMUTATOR_CHAT_SWITCH_FIXTURE_ONLY").is_some() {
+                    return chat_switch::exercise(window, state.clone(), &_origin, cx).await;
                 }
                 state.update(cx, |s, cx| {
                     let entries = serde_json::from_value(serde_json::json!([

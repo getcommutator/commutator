@@ -17687,6 +17687,12 @@ impl Shell {
         self.add_browser_surface(url, window, cx);
         (self.browser_seq, self.browsers[&self.browser_seq].clone())
     }
+    pub fn fixture_open_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        self.open_chat(chat_id.into(), cx);
+    }
+    pub fn fixture_composer_focused(&self, window: &Window, cx: &App) -> bool {
+        self.composer.focus_handle(cx).contains_focused(window, cx)
+    }
     pub fn fixture_select_browser(&mut self, id: u64, cx: &mut Context<Self>) {
         self.set_right_active(RightSurface::Browser(id), cx);
     }
