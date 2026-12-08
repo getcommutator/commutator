@@ -35,9 +35,21 @@ gpui::actions!(
 #[action(namespace = browser, no_json)]
 pub struct OpenLink(pub String);
 
-/// Open `url` where Settings › Browser sends web links. Anything but an
-/// http(s) page goes to the system.
+/// Open `url` where Settings › Browser sends web links: a pull request in
+/// Commutator's view, a web page in a tab or the default browser, anything
+/// else to the system.
 pub fn open_link(url: &str, window: &mut Window, cx: &mut App) {
+    // A pull request (a title's `#12`) opens in Commutator's own view where
+    // Settings sends pull requests there.
+    if crate::pull_request_detail::opens_natively(cx)
+        && crate::pull_request_detail::pull_request_link(url).is_some()
+    {
+        window.dispatch_action(
+            Box::new(crate::pull_request_detail::OpenPullRequest(url.to_owned(), None)),
+            cx,
+        );
+        return;
+    }
     if crate::settings::current(cx).open_web_links_in_commutator && model::allowed_navigation(url) {
         window.dispatch_action(Box::new(OpenLink(url.to_owned())), cx);
     } else {

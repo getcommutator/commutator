@@ -3920,7 +3920,7 @@ impl Shell {
                 .unwrap_or_default();
             self.pull_request_cache = Default::default();
             self.pull_requests_page = None;
-            self.reset_pull_request_pane();
+            self.reset_pull_request_pane(cx);
             // Their tabs read as closed; rows skip a missing surface.
             self.chat_pull_requests.clear();
             self.browser_profile = browser_profile;
@@ -13202,6 +13202,37 @@ impl Render for Shell {
                 browser.set_presentation(presentation, cx);
             });
         }
+        // Pages opened beside a pull request, on its route's pane.
+        let pull_request_browser_active = matches!(gate, GatePhase::Ready)
+            && matches!(self.route, Route::PullRequests)
+            && (self.pull_request_pane_open() || self.tween_active(self.pull_request_pane.tween));
+        let pull_request_active_tab = self.pull_request_pane.active_index();
+        #[cfg(target_os = "macos")]
+        let pull_request_resize_inset = if self.pull_request_pane_open()
+            && self.pull_request_pane_resizable()
+            && !self.tween_active(self.pull_request_pane.tween)
+        {
+            px(PANE_RESIZE_HITBOX_HALF_WIDTH - 1.0)
+        } else {
+            px(0.0)
+        };
+        for (ix, tab) in self.pull_request_pane.tabs.iter().enumerate() {
+            let Some(browser) = tab.browser() else {
+                continue;
+            };
+            let presentation = crate::browser::model::presentation(
+                pull_request_browser_active && pull_request_active_tab == Some(ix),
+                browser_dragging,
+            );
+            browser.update(cx, |browser, cx| {
+                #[cfg(target_os = "macos")]
+                browser.set_resize_inset(pull_request_resize_inset, cx);
+                #[cfg(any(target_os = "macos", windows))]
+                browser.set_right_occlusion(px(0.0), cx);
+                browser.set_shortcuts(&self.settings.keymap);
+                browser.set_presentation(presentation, cx);
+            });
+        }
 
         // Fullscreen hides the macOS traffic lights — reflow the control
         // cluster with a 200ms ease-out tween (§1.1). A fullscreen transition
@@ -13429,11 +13460,14 @@ impl Render for Shell {
             ))
             .on_action(cx.listener(
                 |this, action: &crate::browser::OpenLink, window, cx| {
-                    // Browser tabs belong to a chat; off the chat route there
-                    // is none to hold it.
+                    // A tab beside the chat, or beside the pull request a
+                    // link in one was clicked in; elsewhere (Settings) the
+                    // default browser.
                     if this.chat_pull_requests_available() {
                         this.set_surfaces_open(true, cx);
                         this.add_browser_surface(Some(action.0.clone()), window, cx);
+                    } else if matches!(this.route, Route::PullRequests) {
+                        this.add_pull_request_browser(Some(action.0.clone()), window, cx);
                     } else {
                         cx.open_url(&action.0);
                     }
@@ -16315,6 +16349,26 @@ mod exit_regressions {
             );
             assert_eq!(shell.pull_request_pane.active_index(), Some(0));
             assert!(shell.pull_request_pane_open());
+        });
+        // A link in a pull request (a Jira key) opens beside it, as a tab
+        // of the pane; a pull request link opens its own view instead.
+        cx.update(|window, cx| {
+            crate::browser::open_link("https://jira.example/browse/PAY-4", window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            crate::browser::open_link("https://github.com/a/b/pull/3", window, cx);
+        });
+        cx.run_until_parked();
+        shell.update(cx, |shell, cx| {
+            let pane = &shell.pull_request_pane;
+            assert_eq!(pane.tabs.len(), 4);
+            assert!(pane.tabs[2].browser().is_some(), "the Jira page is a browser tab");
+            assert_eq!(pane.tabs[3].url, "https://github.com/a/b/pull/3");
+            assert_eq!(pane.active_index(), Some(3));
+            shell.close_pull_request_tab(3, cx);
+            shell.close_pull_request_tab(2, cx);
+            shell.pull_request_pane.active = Some(shell.pull_request_pane.tabs[0].url.clone());
         });
         cx.update(|window, cx| window.draw(cx).clear());
         let pane = cx.debug_bounds("pull-request-pane").unwrap();

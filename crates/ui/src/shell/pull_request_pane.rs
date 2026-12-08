@@ -33,14 +33,37 @@ pub(super) const PULL_REQUEST_BOARD_MIN: f32 = 360.0;
 /// Opening more closes the least recently viewed tab.
 pub(super) const PULL_REQUEST_TABS_MAX: usize = 8;
 
+/// What a tab shows: a pull request, or a page a link in one opened.
+pub(super) enum PaneTabContent {
+    PullRequest(Entity<PullRequestDetailPage>),
+    Browser(Entity<crate::browser::BrowserSurface>),
+}
+
 pub(super) struct PullRequestTab {
+    /// The pull request's URL; a browser tab's own `browser:<id>` key.
     pub(super) url: String,
     /// The device whose engine reads it; `None` for this device.
     pub(super) device: Option<String>,
-    pub(super) page: Entity<PullRequestDetailPage>,
+    pub(super) content: PaneTabContent,
     /// Activation stamp; the smallest is the least recently viewed.
     viewed: u64,
     _subscription: Subscription,
+}
+
+impl PullRequestTab {
+    pub(super) fn page(&self) -> Option<&Entity<PullRequestDetailPage>> {
+        match &self.content {
+            PaneTabContent::PullRequest(page) => Some(page),
+            PaneTabContent::Browser(_) => None,
+        }
+    }
+
+    pub(super) fn browser(&self) -> Option<&Entity<crate::browser::BrowserSurface>> {
+        match &self.content {
+            PaneTabContent::Browser(browser) => Some(browser),
+            PaneTabContent::PullRequest(_) => None,
+        }
+    }
 }
 
 /// Drag payload for reordering the pane's tabs.
@@ -96,7 +119,7 @@ impl PullRequestPane {
     }
 
     pub(super) fn active_page(&self) -> Option<Entity<PullRequestDetailPage>> {
-        self.active_index().map(|ix| self.tabs[ix].page.clone())
+        self.active_index().and_then(|ix| self.tabs[ix].page().cloned())
     }
 
     fn activate(&mut self, ix: usize) {
@@ -106,35 +129,37 @@ impl PullRequestPane {
     }
 
     /// Drop tabs past the cap, least recently viewed first, never the
-    /// active one.
-    fn trim(&mut self) {
+    /// active one. The dropped tabs, for their pages to be closed.
+    fn trim(&mut self) -> Vec<PullRequestTab> {
+        let mut dropped = Vec::new();
         while self.tabs.len() > PULL_REQUEST_TABS_MAX {
             let active = self.active_index();
             let Some(oldest) = (0..self.tabs.len())
                 .filter(|ix| Some(*ix) != active)
                 .min_by_key(|ix| self.tabs[*ix].viewed)
             else {
-                return;
+                break;
             };
-            self.tabs.remove(oldest);
+            dropped.push(self.tabs.remove(oldest));
         }
+        dropped
     }
 
     /// Remove a tab. Closing the active one activates the tab that takes
     /// its place, else the one before it.
-    fn remove(&mut self, ix: usize) {
+    fn remove(&mut self, ix: usize) -> Option<PullRequestTab> {
         if ix >= self.tabs.len() {
-            return;
+            return None;
         }
         let was_active = self.active_index() == Some(ix);
-        self.tabs.remove(ix);
-        if !was_active {
-            return;
+        let tab = self.tabs.remove(ix);
+        if was_active {
+            self.active = None;
+            if !self.tabs.is_empty() {
+                self.activate(ix.min(self.tabs.len() - 1));
+            }
         }
-        self.active = None;
-        if !self.tabs.is_empty() {
-            self.activate(ix.min(self.tabs.len() - 1));
-        }
+        Some(tab)
     }
 }
 
@@ -146,6 +171,16 @@ fn pull_request_pane_width(available: f32, preferred: f32, expanded: bool) -> f3
         available
     } else {
         preferred.clamp(RIGHT_PANE_MIN, max)
+    }
+}
+
+/// Close the pages of tabs leaving the pane: a browser's native view goes
+/// with it.
+fn close_pane_tabs(tabs: impl IntoIterator<Item = PullRequestTab>, cx: &mut Context<Shell>) {
+    for tab in tabs {
+        if let PaneTabContent::Browser(browser) = tab.content {
+            browser.update(cx, |browser, cx| browser.close(cx));
+        }
     }
 }
 
@@ -229,11 +264,11 @@ impl Shell {
             // Only compare revisions observed by the same device. This is a
             // local lookup, not another board fetch on every tab activation.
             let local = self.state.read(cx).local_device_id.clone();
-            if let Some((preview, device)) = board.preview(&tab.url)
+            if let Some(page) = tab.page()
+                && let Some((preview, device)) = board.preview(&tab.url)
                 && tab.device.as_ref().or(local.as_ref()) == Some(&device)
             {
-                tab.page
-                    .update(cx, |page, cx| page.update_board_preview(preview, cx));
+                page.update(cx, |page, cx| page.update_board_preview(preview, cx));
             }
         }
         let selected = self
@@ -250,7 +285,10 @@ impl Shell {
     /// shown in the pane, else the board alone.
     pub(super) fn pull_request_pane_entry(&self) -> NavEntry {
         match self.pull_request_pane.active_index() {
-            Some(ix) if self.pull_request_pane.open => {
+            Some(ix)
+                if self.pull_request_pane.open
+                    && self.pull_request_pane.tabs[ix].page().is_some() =>
+            {
                 let tab = &self.pull_request_pane.tabs[ix];
                 NavEntry::PullRequest {
                     url: tab.url.clone(),
@@ -310,7 +348,7 @@ impl Shell {
                 pane.tabs.push(PullRequestTab {
                     url: url.clone(),
                     device: target,
-                    page,
+                    content: PaneTabContent::PullRequest(page),
                     viewed: 0,
                     _subscription: subscription,
                 });
@@ -319,7 +357,8 @@ impl Shell {
         };
         self.pull_request_pane.closing = None;
         self.pull_request_pane.activate(ix);
-        self.pull_request_pane.trim();
+        let dropped = self.pull_request_pane.trim();
+        close_pane_tabs(dropped, cx);
         self.set_pull_request_pane_open(true, cx);
         self.sync_pull_request_selection(cx);
         cx.notify();
@@ -336,12 +375,15 @@ impl Shell {
         let Some(tab) = self.pull_request_pane.tabs.get(ix) else {
             return;
         };
-        let entry = NavEntry::PullRequest {
-            url: tab.url.clone(),
-            device: tab.device.clone(),
-        };
-        if self.nav.current() != &entry {
-            self.nav.push(entry);
+        // A browser tab is no place Back returns to.
+        if tab.page().is_some() {
+            let entry = NavEntry::PullRequest {
+                url: tab.url.clone(),
+                device: tab.device.clone(),
+            };
+            if self.nav.current() != &entry {
+                self.nav.push(entry);
+            }
         }
         // The old page's focused content is about to unmount. Keep keyboard
         // navigation in the pane, as activating a chat surface does.
@@ -521,10 +563,11 @@ impl Shell {
             return;
         }
         if self.pull_request_pane.tabs.len() == 1 {
-            self.pull_request_pane.closing = Some(self.pull_request_pane.tabs[ix].page.clone());
+            self.pull_request_pane.closing = self.pull_request_pane.tabs[ix].page().cloned();
             self.set_pull_request_pane_open(false, cx);
         }
-        self.pull_request_pane.remove(ix);
+        let removed = self.pull_request_pane.remove(ix);
+        close_pane_tabs(removed, cx);
         self.sync_pull_request_selection(cx);
         cx.notify();
     }
@@ -539,9 +582,66 @@ impl Shell {
     }
 
     /// Forget every tab, e.g. when the browser profile changes.
-    pub(super) fn reset_pull_request_pane(&mut self) {
+    pub(super) fn reset_pull_request_pane(&mut self, cx: &mut Context<Self>) {
         self.pending_pull_request = None;
-        self.pull_request_pane = PullRequestPane::default();
+        let pane = std::mem::take(&mut self.pull_request_pane);
+        close_pane_tabs(pane.tabs, cx);
+    }
+
+    /// A page a link in a pull request opened, as a tab beside it (where
+    /// Settings › Browser sends links to Commutator). `None` opens a blank
+    /// tab on its address field.
+    pub(super) fn add_pull_request_browser(
+        &mut self,
+        url: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_browser_profile(cx);
+        self.browser_seq += 1;
+        let key = format!("browser:{}", self.browser_seq);
+        let browser = cx.new(|cx| {
+            crate::browser::BrowserSurface::new(self.browser_context.clone(), false, window, cx)
+        });
+        let tab_key = key.clone();
+        let subscription = cx.subscribe_in(&browser, window, move |this, _, event, window, cx| {
+            let ix = this.pull_request_pane.tabs.iter().position(|tab| tab.url == tab_key);
+            match event {
+                crate::browser::BrowserEvent::Changed => cx.notify(),
+                // Only the page on screen opens tabs.
+                crate::browser::BrowserEvent::NewTab(url)
+                    if ix.is_some() && ix == this.pull_request_pane.active_index() =>
+                {
+                    this.add_pull_request_browser(url.clone(), window, cx);
+                }
+                crate::browser::BrowserEvent::Close => {
+                    if let Some(ix) = ix {
+                        this.close_pull_request_tab(ix, cx);
+                    }
+                }
+                // Annotations go to a chat's composer; there is none here.
+                _ => {}
+            }
+        });
+        let pane = &mut self.pull_request_pane;
+        pane.tabs.push(PullRequestTab {
+            url: key,
+            device: None,
+            content: PaneTabContent::Browser(browser.clone()),
+            viewed: 0,
+            _subscription: subscription,
+        });
+        pane.closing = None;
+        pane.activate(pane.tabs.len() - 1);
+        let dropped = pane.trim();
+        close_pane_tabs(dropped, cx);
+        self.set_pull_request_pane_open(true, cx);
+        self.sync_pull_request_selection(cx);
+        browser.update(cx, |browser, cx| match url {
+            Some(url) => browser.navigate(&url, window, cx),
+            None => browser.focus_address(window, cx),
+        });
+        cx.notify();
     }
 
     pub(super) fn on_pull_request_pane_drag(
@@ -621,13 +721,19 @@ impl Shell {
         let target = self.pull_request_pane_target();
         let covers_board = target >= self.pull_request_pane_available() - 0.5;
         let corner = Self::window_corner_radius(window);
-        let content = match self
+        let active_browser = self
+            .pull_request_pane
+            .active_index()
+            .and_then(|ix| self.pull_request_pane.tabs[ix].browser().cloned());
+        let page = self
             .active_pull_request_page()
-            .or_else(|| self.pull_request_pane.closing.clone())
-        {
+            .or_else(|| self.pull_request_pane.closing.clone());
+        let content = match (active_browser, page) {
+            // A web page draws its own toolbar.
+            (Some(browser), _) => browser.into_any_element(),
             // The page draws its own bar (its tabs and actions); the pane's
             // tabs live in the titlebar band above.
-            Some(page) => {
+            (None, Some(page)) => {
                 div()
                     .size_full()
                     .flex()
@@ -635,7 +741,7 @@ impl Shell {
                     .child(div().flex_1().min_h_0().child(page))
                     .into_any_element()
             }
-            None => Empty.into_any_element(),
+            (None, None) => Empty.into_any_element(),
         };
         let panel = div()
             .id("pull-request-pane")
@@ -706,10 +812,17 @@ impl Shell {
             .pull_request_pane
             .tabs
             .iter()
-            .map(|tab| {
-                let page = tab.page.read(cx);
-                let (number, title) = page.identity();
-                (number, title, page.is_loading())
+            .map(|tab| match &tab.content {
+                PaneTabContent::PullRequest(page) => {
+                    let page = page.read(cx);
+                    let (number, title) = page.identity();
+                    (number, title, page.is_loading(), None)
+                }
+                PaneTabContent::Browser(browser) => {
+                    let browser = browser.read(cx);
+                    let favicon = Some(browser.favicon.clone());
+                    (None, browser.title().to_string(), browser.page.loading, favicon)
+                }
             })
             .collect();
         let mut strip = div()
@@ -744,7 +857,7 @@ impl Shell {
             .on_drop::<PullRequestTabDrag>(
                 cx.listener(|this, payload, _, cx| this.drop_pull_request_tab(payload, cx)),
             );
-        for (ix, (number, title, loading)) in rows.into_iter().enumerate() {
+        for (ix, (number, title, loading, favicon)) in rows.into_iter().enumerate() {
             let is_active = active == Some(ix);
             let label: SharedString = match number {
                 Some(number) => format!("{number} {title}"),
@@ -758,6 +871,13 @@ impl Shell {
                     theme.text_muted,
                 )
                 .into_any_element()
+            } else if let Some(Some(favicon)) = favicon {
+                gpui::img(favicon).size(px(12.0)).into_any_element()
+            } else if favicon.is_some() {
+                icon(icons::GLOBE)
+                    .size(px(crate::surface_chrome::TAB_CHIP_ICON))
+                    .text_color(theme.text_muted)
+                    .into_any_element()
             } else {
                 icon(icons::PULL_REQUEST)
                     .size(px(crate::surface_chrome::TAB_CHIP_ICON))
