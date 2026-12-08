@@ -12,9 +12,11 @@ use gpui::{
     AnyElement, ClipboardItem, Context, Entity, SharedString, Subscription, Task, Window, div,
     prelude::*, px,
 };
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use commutator_proto::WorkspaceScope;
+use commutator_update::{UpdateState, UpdateStatus};
 use commutator_rpc::methods;
 
 use crate::composer::{ComposerInput, ComposerInputEvent};
@@ -97,6 +99,18 @@ pub fn build_commit(build: &str) -> &str {
     build.split('.').next().unwrap_or(build)
 }
 
+/// Whether the update asked under `update_id` is over on the device: its
+/// report for that id left InProgress, or (an older engine, no id) nothing
+/// newer is left to install. Pure.
+pub fn update_ended(status: &UpdateStatus, update_id: &str) -> bool {
+    match &status.update {
+        Some(report) if !update_id.is_empty() && report.id == update_id => {
+            report.state != UpdateState::InProgress
+        }
+        _ => !status.update_available,
+    }
+}
+
 struct RenameDialog {
     device_id: String,
     input: Entity<ComposerInput>,
@@ -139,13 +153,23 @@ pub struct DevicesPage {
     /// update or a rebuild it couldn't restart into): the chats working in it.
     engine_reload: Option<usize>,
     reload_task: Option<Task<()>>,
+    /// Other devices' engines: each online one's `UpdateStatus` stream
+    /// (followed through its restarts by this engine), by device id.
+    remote_updates: HashMap<String, UpdateStatus>,
+    update_watches: HashMap<String, Task<()>>,
+    /// Updates asked of a device (`ApplyUpdate`) that haven't ended yet: the
+    /// update id it answered with, empty until it answers.
+    applying: HashMap<String, String>,
     /// One CloudStatus read per visit (kept alive, never polled).
     _observe: Subscription,
 }
 
 impl DevicesPage {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        let observe = cx.observe(&state, |_, _, cx| cx.notify());
+        let observe = cx.observe(&state, |page, _, cx| {
+            page.watch_remote_updates(cx);
+            cx.notify();
+        });
         let mut page = Self {
             state,
             scroll: widgets::PageScroll::default(),
@@ -159,10 +183,115 @@ impl DevicesPage {
             copy_task: None,
             engine_reload: None,
             reload_task: None,
+            remote_updates: HashMap::new(),
+            update_watches: HashMap::new(),
+            applying: HashMap::new(),
             _observe: observe,
         };
         page.check_engine(cx);
+        page.watch_remote_updates(cx);
         page
+    }
+
+    /// Follow `UpdateStatus` of every other online device not followed yet.
+    /// A watch that fails or ends drops out, so the next state change (a
+    /// presence heartbeat at the latest) asks again.
+    fn watch_remote_updates(&mut self, cx: &mut Context<Self>) {
+        let (engine, targets) = {
+            let state = self.state.read(cx);
+            let Some(engine) = state.engine().cloned() else {
+                return;
+            };
+            let now = Utc::now();
+            let targets: Vec<String> = state
+                .listed_devices()
+                .filter(|d| state.local_device_id.as_deref() != Some(d.id.as_str()))
+                .filter(|d| state.device_online(&d.id, now))
+                .filter(|d| !self.update_watches.contains_key(&d.id))
+                .map(|d| d.id.clone())
+                .collect();
+            (engine, targets)
+        };
+        for device_id in targets {
+            let engine = engine.clone();
+            let id = device_id.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let params = serde_json::json!({ "targetDeviceId": id });
+                if let Ok(mut stream) = engine
+                    .client()
+                    .subscribe_checked(methods::UPDATE_STATUS, params)
+                    .await
+                {
+                    while let Some(value) = stream.recv().await {
+                        let Ok(status) = serde_json::from_value::<UpdateStatus>(value) else {
+                            continue;
+                        };
+                        let alive = this.update(cx, |page, cx| {
+                            if page
+                                .applying
+                                .get(&id)
+                                .is_some_and(|update_id| update_ended(&status, update_id))
+                            {
+                                page.applying.remove(&id);
+                            }
+                            page.remote_updates.insert(id.clone(), status);
+                            cx.notify();
+                        });
+                        if alive.is_err() {
+                            return;
+                        }
+                    }
+                }
+                // Not reached, or the stream ended: retry on a later change.
+                cx.background_executor().timer(Duration::from_secs(15)).await;
+                this.update(cx, |page, _| page.update_watches.remove(&id)).ok();
+            });
+            self.update_watches.insert(device_id, task);
+        }
+    }
+
+    /// Install the newest release on another device (`ApplyUpdate`); its
+    /// `UpdateStatus` says when it's done.
+    fn apply_remote_update(&mut self, device_id: String, cx: &mut Context<Self>) {
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        self.applying.insert(device_id.clone(), String::new());
+        let id = device_id;
+        cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call(
+                    methods::APPLY_UPDATE,
+                    serde_json::json!({ "targetDeviceId": id }),
+                )
+                .await;
+            this.update(cx, |page, cx| {
+                match result {
+                    Ok(reply) => {
+                        let update_id = reply["updateId"].as_str().unwrap_or_default().to_owned();
+                        // Older engines answer no id: their new version ends it.
+                        let ended = page
+                            .remote_updates
+                            .get(&id)
+                            .is_some_and(|status| update_ended(status, &update_id));
+                        if ended {
+                            page.applying.remove(&id);
+                        } else {
+                            page.applying.insert(id.clone(), update_id);
+                        }
+                    }
+                    Err(err) => {
+                        page.applying.remove(&id);
+                        page.error = Some(format!("Couldn't update the engine: {err}").into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// One read per visit. Engines that don't answer it (older, headless)
@@ -611,6 +740,8 @@ impl Render for DevicesPage {
             )
         };
         let copied = self.copied.clone();
+        let remote_updates = self.remote_updates.clone();
+        let applying = self.applying.clone();
         let dialog = self.render_rename_dialog(window.viewport_size(), cx);
         let pair_dialog = self.render_pair_dialog(window.viewport_size(), cx);
         // Split into this device and the rest; each renders as rows in one
@@ -619,6 +750,9 @@ impl Render for DevicesPage {
             .into_iter()
             .enumerate()
             .partition(|(_, (device, _))| local_id.as_deref() == Some(device.id.as_str()));
+        // No rows yet: the engine is (re)starting or hasn't listed them.
+        // The registry always holds this device once it has.
+        let loading = local.is_empty() && others.is_empty();
         let device_row = |ix: usize,
                           (device, online): (commutator_proto::Device, bool),
                           first: bool| {
@@ -639,6 +773,52 @@ impl Render for DevicesPage {
                         .into_any_element(),
                 );
             }
+            // Another device's engine: an update to install, or one under way.
+            let update = (!is_local && online)
+                .then(|| remote_updates.get(&device.id))
+                .flatten();
+            let updating = applying.contains_key(&device.id)
+                || update.and_then(|u| u.update.as_ref()).is_some_and(|r| {
+                    r.state == UpdateState::InProgress
+                });
+            let mut can_update = false;
+            if let Some(status) = update {
+                let failed = status.update.as_ref().filter(|r| {
+                    matches!(r.state, UpdateState::Failed | UpdateState::RolledBack)
+                        && status.latest_version.as_deref() == Some(r.target_version.as_str())
+                });
+                let note = if updating {
+                    status
+                        .latest_version
+                        .as_ref()
+                        .map(|v| format!("updating to v{v}…"))
+                } else if let Some(report) = failed {
+                    Some(
+                        report
+                            .reason
+                            .clone()
+                            .unwrap_or_else(|| format!("v{} didn't install", report.target_version)),
+                    )
+                } else if status.update_available && status.held.is_none() {
+                    can_update = status.can_apply_remotely != Some(false);
+                    Some(match (&status.latest_version, &status.cannot_apply_reason) {
+                        (_, Some(reason)) if !can_update => reason.clone(),
+                        (Some(v), _) => format!("v{v} available"),
+                        (None, _) => "update available".to_string(),
+                    })
+                } else {
+                    None
+                };
+                if let Some(note) = note {
+                    meta.push(
+                        div()
+                            .text_color(theme.warning_muted)
+                            .child(SharedString::from(note))
+                            .into_any_element(),
+                    );
+                }
+            }
+            let update_id = device.id.clone();
             // Presence only says something about other devices.
             if !is_local {
                 meta.push(
@@ -671,6 +851,26 @@ impl Render for DevicesPage {
                         .flex()
                         .items_center()
                         .gap(px(4.0))
+                        .when(updating, |el| {
+                            el.child(crate::loaders::ring_spinner(
+                                SharedString::from(format!("device-updating-{ix}")),
+                                16.0,
+                                theme.text_muted,
+                            ))
+                        })
+                        .when(can_update && !updating, |el| {
+                            el.child(
+                                widgets::text_action(&theme, widgets::ActionTone::Filled, "Update")
+                                    .id(("device-update", ix))
+                                    .tab_index(0)
+                                    .role(gpui::Role::Button)
+                                    .aria_label(format!("Update the engine on {}", device.name))
+                                    .focus_visible(|s| s.border_2().border_color(theme.accent))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.apply_remote_update(update_id.clone(), cx);
+                                    })),
+                            )
+                        })
                         .child(
                             widgets::text_action(
                                 &theme,
@@ -863,10 +1063,23 @@ impl Render for DevicesPage {
         let card = div()
             .flex()
             .flex_col()
-            .child(widgets::section_label(&theme, "This device").mt(px(28.0)))
-            .child(local_block)
+            .when(loading, |el| {
+                el.child(
+                    div()
+                        .mt(px(48.0))
+                        .flex()
+                        .justify_center()
+                        .child(crate::loaders::ring_spinner(
+                            "devices-loading",
+                            20.0,
+                            theme.text_muted,
+                        )),
+                )
+            })
+            .when(!loading, |el| el.child(widgets::section_label(&theme, "This device").mt(px(28.0))))
+            .when(!loading, |el| el.child(local_block))
             // A local-only workspace lists no other devices, only Add a server.
-            .when(show_others, |el| {
+            .when(show_others && !loading, |el| {
                 el.child(widgets::section_label(&theme, "Other devices").mt(px(28.0)))
                     .child(others_block)
             });
@@ -982,6 +1195,27 @@ mod tests {
             pair_countdown(90, minted, minted + Duration::from_secs(600)),
             "expired"
         );
+    }
+
+    #[test]
+    fn remote_update_ends_by_its_report_or_by_nothing_left() {
+        let mut status: UpdateStatus = serde_json::from_value(serde_json::json!({
+            "currentVersion": "0.4.1",
+            "latestVersion": "0.5.4",
+            "updateAvailable": true,
+            "update": {"id": "u1", "fromVersion": "0.4.1", "targetVersion": "0.5.4", "state": "inProgress"},
+        }))
+        .unwrap();
+        assert!(!update_ended(&status, "u1"));
+        // Not answered yet: still under way while an update is on offer.
+        assert!(!update_ended(&status, ""));
+        status.update.as_mut().unwrap().state = UpdateState::RolledBack;
+        assert!(update_ended(&status, "u1"));
+        // An older engine's (no id) ends once nothing newer is left.
+        status.update = None;
+        assert!(!update_ended(&status, ""));
+        status.update_available = false;
+        assert!(update_ended(&status, ""));
     }
 
     #[test]
