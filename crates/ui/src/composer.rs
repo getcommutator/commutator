@@ -6105,9 +6105,14 @@ pub struct Composer {
     mention_task: Option<Task<()>>,
     mention: FileMentionState,
     slash_task: Option<Task<()>>,
+    /// The catalog context `slash_task` is discovering. It outlives the popup:
+    /// a prefetch or an open's refresh lands in the cache after the token goes.
+    slash_fetching: Option<String>,
+    /// The last context a prefetch considered, so state notifies don't retry it.
+    slash_prefetched: String,
     slash: SlashState,
-    /// Advertised invocations for the current device/harness/workspace.
-    /// Invalidated on context changes; filtering stays local while typing.
+    /// Advertised invocations per device/harness/workspace context, seeded
+    /// from [`crate::slash_catalog`]; filtering stays local while typing.
     slash_cache: HashMap<String, Vec<InvocationCandidate>>,
     /// Slash-popup row scroll — the stack overflows into a wheel/keyboard-
     /// scrollable list once it outgrows the card.
@@ -6317,6 +6322,7 @@ impl Composer {
         // loaded, popover toggled, pick made) must repaint the composer too.
         let pickers_observe = cx.observe(&pickers, |this, _, cx| {
             this.on_input_edited(cx);
+            this.prefetch_slash(cx);
             cx.notify();
         });
         let picker_focus = cx.subscribe(
@@ -6400,6 +6406,8 @@ impl Composer {
             mention_task: None,
             mention: FileMentionState::default(),
             slash_task: None,
+            slash_fetching: None,
+            slash_prefetched: String::new(),
             slash: SlashState::default(),
             slash_cache: HashMap::new(),
             slash_scroll: gpui::ScrollHandle::new(),
@@ -8129,22 +8137,22 @@ impl Composer {
         self.slash.dismissed = None;
         if context_changed {
             self.slash.request = self.slash.request.wrapping_add(1);
-            self.slash_task = None;
-            self.slash.loading = false;
-            self.slash_cache.clear();
+            self.slash.error = None;
         }
         self.slash.context = context.clone();
         self.slash.harness = harness;
         self.slash.token = token;
-        if context_changed {
-            self.slash.error = None;
-        }
         if harness.is_none() {
             self.slash_cache.insert(
                 context.clone(),
                 with_workspace_commands(vec![], self.state.read(cx).selected_chat.is_some()),
             );
+        } else {
+            self.seed_slash(&context, &params, cx);
         }
+        // A prefetch or an earlier open already discovering this context is
+        // the refresh.
+        self.slash.loading = self.slash_fetching.as_ref() == Some(&context);
         if harness.is_none()
             || (self.slash_cache.contains_key(&context) && !refresh_catalog)
             || self.slash.loading
@@ -8161,66 +8169,143 @@ impl Composer {
             self.refilter_slash(cx);
             return;
         };
-        self.slash.request = self.slash.request.wrapping_add(1);
-        let request = self.slash.request;
         self.slash.loading = true;
         self.slash.error = None;
         self.refilter_slash(cx);
+        self.fetch_slash(context, params, engine, cx);
+        cx.notify();
+    }
+
+    /// Put the last catalog saved for this checkout under `context`, so the
+    /// menu opens with rows while discovery runs. Returns when it was fetched.
+    fn seed_slash(
+        &mut self,
+        context: &str,
+        params: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> Option<i64> {
+        if self.slash_cache.contains_key(context) {
+            return None;
+        }
+        let catalog = crate::slash_catalog::get(cx, &crate::slash_catalog::key(params))?;
+        let in_chat = self.state.read(cx).selected_chat.is_some();
+        self.cache_slash(
+            context.to_owned(),
+            with_workspace_commands(
+                invocation_candidates(catalog.commands, catalog.skills),
+                in_chat,
+            ),
+        );
+        Some(catalog.at)
+    }
+
+    fn cache_slash(&mut self, context: String, rows: Vec<InvocationCandidate>) {
+        // ponytail: a reconnect re-keys every context; dropping the others
+        // past 64 only costs a disk re-seed.
+        if self.slash_cache.len() >= 64 {
+            let keep = self.slash.context.clone();
+            self.slash_cache.retain(|key, _| *key == keep);
+        }
+        self.slash_cache.insert(context, rows);
+    }
+
+    /// Discover the commands and skills for `context`: the popup's open,
+    /// or a prefetch before it. The result lands in the cache either way.
+    fn fetch_slash(
+        &mut self,
+        context: String,
+        params: serde_json::Value,
+        engine: crate::state::EngineHandle,
+        cx: &mut Context<Self>,
+    ) {
+        self.slash_fetching = Some(context.clone());
+        let disk_key = crate::slash_catalog::key(&params);
         self.slash_task = Some(cx.spawn(async move |this, cx| {
-            let result = async {
-                let commands = async {
-                    let value = engine
-                        .client()
-                        .call(methods::LIST_COMMANDS, params.clone())
-                        .await?;
-                    serde_json::from_value::<Vec<SlashCommand>>(value)
-                        .map_err(|e| RpcError::Failed(e.to_string()))
-                };
-                let skills = async {
-                    let value = engine
-                        .client()
-                        .call(methods::LIST_SKILLS, params.clone())
-                        .await?;
-                    serde_json::from_value::<Option<Vec<commutator_proto::invocation::Skill>>>(value)
-                        .map_err(|e| RpcError::Failed(e.to_string()))
-                };
-                let (commands, skills) = futures::join!(commands, skills);
-                merge_invocation_results(commands, skills)
-            }
-            .await;
+            let commands = async {
+                let value = engine
+                    .client()
+                    .call(methods::LIST_COMMANDS, params.clone())
+                    .await?;
+                serde_json::from_value::<Vec<SlashCommand>>(value)
+                    .map_err(|e| RpcError::Failed(e.to_string()))
+            };
+            let skills = async {
+                let value = engine
+                    .client()
+                    .call(methods::LIST_SKILLS, params.clone())
+                    .await?;
+                serde_json::from_value::<Option<Vec<commutator_proto::invocation::Skill>>>(value)
+                    .map_err(|e| RpcError::Failed(e.to_string()))
+            };
+            let (commands, skills) = futures::join!(commands, skills);
             this.update(cx, |composer, cx| {
-                if composer.slash.request != request || composer.slash.context != context {
+                if composer.slash_fetching.as_ref() != Some(&context) {
                     return;
                 }
-                composer.slash.loading = false;
-                let decoded = result.map(|(candidates, warning)| {
-                    composer.slash.error = warning;
-                    candidates
-                });
-                match decoded {
-                    Ok(candidates) => {
-                        let candidates = with_workspace_commands(
-                            candidates,
-                            composer.state.read(cx).selected_chat.is_some(),
-                        );
-                        composer.slash_cache.insert(context, candidates);
-                    }
-                    Err(err) => {
-                        composer.slash.error = Some(slash_error_message(&err, false));
-                        composer.slash_cache.insert(
-                            context,
-                            with_workspace_commands(
-                                vec![],
-                                composer.state.read(cx).selected_chat.is_some(),
-                            ),
-                        );
-                    }
+                composer.slash_fetching = None;
+                if let (Ok(commands), Ok(skills)) = (&commands, &skills) {
+                    crate::slash_catalog::put(
+                        cx,
+                        disk_key,
+                        commands.clone(),
+                        skills.clone().unwrap_or_default(),
+                    );
                 }
-                composer.refilter_slash(cx);
+                let current = composer.slash.context == context;
+                let in_chat = composer.state.read(cx).selected_chat.is_some();
+                match merge_invocation_results(commands, skills) {
+                    Ok((candidates, warning)) => {
+                        if current {
+                            composer.slash.error = warning;
+                        }
+                        composer.cache_slash(context, with_workspace_commands(candidates, in_chat));
+                    }
+                    // A prefetch's failure waits for the open to retry and show it.
+                    Err(err) if current => {
+                        composer.slash.error = Some(slash_error_message(&err, false));
+                        // The last good catalog beats an empty one.
+                        if !composer.slash_cache.contains_key(&context) {
+                            composer.cache_slash(context, with_workspace_commands(vec![], in_chat));
+                        }
+                    }
+                    Err(_) => {}
+                }
+                if current {
+                    composer.slash.loading = false;
+                    composer.refilter_slash(cx);
+                }
             })
             .ok();
         }));
-        cx.notify();
+    }
+
+    /// Discover the catalog before `/` is typed — at a chat, checkout, agent
+    /// or connection change — unless a saved one is fresh. Discovery cold-starts
+    /// the agent's CLI on its device, which takes a second or more.
+    fn prefetch_slash(&mut self, cx: &mut Context<Self>) {
+        if self.wizard.is_some() || self.pickers.read(cx).resolved(cx).harness.is_none() {
+            return;
+        }
+        let params = self.catalog_params(cx);
+        let context = format!("{}:{params}", self.completion_connection_context(cx));
+        if self.slash_prefetched == context {
+            return;
+        }
+        self.slash_prefetched = context.clone();
+        if self.slash_cache.contains_key(&context) || self.slash_fetching.as_ref() == Some(&context)
+        {
+            return;
+        }
+        let saved = self.seed_slash(&context, &params, cx);
+        if saved.is_some_and(|at| {
+            chrono::Utc::now().timestamp() - at < crate::slash_catalog::FRESH_SECS
+        }) {
+            return;
+        }
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        self.fetch_slash(context, params, engine, cx);
     }
 
     /// Re-rank the cached list for the current query (pure local filter).
@@ -8309,10 +8394,11 @@ impl Composer {
             self.slash_cache.remove(&self.slash.context);
         }
         let request = self.slash.request.wrapping_add(1);
-        self.slash_task = None;
+        // Discovery in flight keeps going: its catalog serves the next open.
         self.slash = SlashState {
             request,
             dismissed,
+            loading: self.slash_fetching.as_ref() == Some(&self.slash.context),
             harness: self.slash.harness,
             context: self.slash.context.clone(),
             ..SlashState::default()
@@ -8669,6 +8755,7 @@ impl Composer {
         self.input
             .update(cx, |input, cx| input.set_key_context(input_context, cx));
         self.on_input_edited(cx);
+        self.prefetch_slash(cx);
         cx.notify();
     }
 
@@ -13971,14 +14058,17 @@ mod tests {
                 cx.notify();
             });
             cx.run_until_parked();
+            let prefetched = std::iter::from_fn(|| requests.try_recv().ok()).collect::<Vec<_>>();
             composer.update(cx, |composer, cx| {
                 composer
                     .input
                     .update(cx, |input, cx| input.set_text("/", cx));
             });
             cx.run_until_parked();
+            let opened = std::iter::from_fn(|| requests.try_recv().ok()).collect::<Vec<_>>();
             let mut batch = Vec::new();
-            while let Ok(frame) = requests.try_recv() {
+            let frames = prefetched.into_iter().map(|frame| (frame, true));
+            for (frame, before_open) in frames.chain(opened.into_iter().map(|frame| (frame, false))) {
                 let frame: commutator_rpc::ClientFrame = serde_json::from_str(&frame).unwrap();
                 if matches!(
                     frame.method.as_deref(),
@@ -13989,6 +14079,7 @@ mod tests {
                         serde_json::to_value(harness).unwrap()
                     );
                     assert_eq!(frame.params["cwd"], format!("/worktree-{index}"));
+                    assert!(before_open, "the chat switch prefetches; `/` shares it");
                     batch.push(frame);
                 }
             }
