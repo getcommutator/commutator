@@ -1647,11 +1647,20 @@ impl PullRequestDetailPage {
                 None => el.child(div().flex_1()),
             })
             .child(
-                action("pr-external", "Open in default browser", theme)
+                action("pr-external", "Open in browser", theme)
                     .flex_none()
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |_, window, cx| {
                         cx.stop_propagation();
-                        cx.open_url(&url);
+                        // Where Settings opens web links; not open_link, which
+                        // would route a PR URL back to this view.
+                        if crate::settings::current(cx).open_web_links_in_commutator {
+                            window.dispatch_action(
+                                Box::new(crate::browser::OpenLink(url.to_string())),
+                                cx,
+                            );
+                        } else {
+                            cx.open_url(&url);
+                        }
                     }),
             )
             .child(menu)
