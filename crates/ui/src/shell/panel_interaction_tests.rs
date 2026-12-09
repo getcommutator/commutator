@@ -522,3 +522,45 @@ fn side_chat_rename_scrolls_to_its_row_in_a_docked_card(cx: &mut TestAppContext)
 fn side_chat_rename_scrolls_to_its_row_in_a_floating_card_without_motion(cx: &mut TestAppContext) {
     check_side_chat_rename_scroll(cx, 1000.0, true);
 }
+
+#[gpui::test]
+fn chat_menu_rows_and_their_submenus_take_the_first_click(cx: &mut TestAppContext) {
+    let (_dir, shell, cx) = setup(cx);
+    let open = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        change(shell, cx, |shell, _, _| {
+            shell.sidebar_notice = None;
+            shell.chat_menu.open(ChatMenuState {
+                chat_id: "b".into(),
+                tab: None,
+                position: gpui::point(px(400.0), px(200.0)),
+                page: ChatMenuPage::Root,
+            });
+        });
+        settled(shell, cx);
+    };
+    // No engine here: a row that ran says so in the notice.
+    let ran = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.sidebar_notice.as_ref().map(|n| n.to_string()))
+    };
+
+    open(&shell, cx);
+    let sleep = cx.debug_bounds("chat-menu-sleep").unwrap();
+    cx.simulate_mouse_move(sleep.center(), None, Default::default());
+    settled(&shell, cx);
+    cx.simulate_click(sleep.center(), Default::default());
+    settled(&shell, cx);
+    let hour = cx.debug_bounds("chat-sleep-hour").expect("Sleep's submenu");
+    cx.simulate_mouse_move(hour.center(), None, Default::default());
+    settled(&shell, cx);
+    cx.simulate_click(hour.center(), Default::default());
+    settled(&shell, cx);
+    assert_eq!(ran(&shell, cx).as_deref(), Some("Engine not connected"), "Sleep → In 1 Hour");
+
+    open(&shell, cx);
+    let archive = cx.debug_bounds("chat-menu-archive").unwrap();
+    cx.simulate_mouse_move(archive.center(), None, Default::default());
+    settled(&shell, cx);
+    cx.simulate_click(archive.center(), Default::default());
+    settled(&shell, cx);
+    assert_eq!(ran(&shell, cx).as_deref(), Some("Engine not connected"), "Archive");
+}

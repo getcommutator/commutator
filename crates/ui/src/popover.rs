@@ -705,7 +705,10 @@ pub fn nested_menu(id: impl Into<SharedString>, content: AnyElement, left: bool)
                     .snap_to_window_with_margin(px(8.0))
                     .child(menu_motion(id.into(), None, div().occlude().child(content))),
             )
-            .priority(2),
+            // Above every parent, a context menu included: deferred draws
+            // paint (and take the mouse) by priority alone, and under its
+            // parent the submenu's rows never got a click.
+            .priority(CONTEXT_MENU_PRIORITY + 1),
         )
         .into_any_element()
 }
