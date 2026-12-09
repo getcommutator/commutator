@@ -7970,16 +7970,11 @@ impl Transcript {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(match crate::appshots::presentation_icon(appshot) {
-                                        Some(icon) => img(icon)
-                                            .size(px(24.0))
-                                            .object_fit(ObjectFit::Contain)
-                                            .into_any_element(),
-                                        None => crate::icons::icon(crate::icons::MONITOR)
+                                    .child(
+                                        crate::icons::icon(crate::icons::MONITOR)
                                             .size(px(15.0))
-                                            .text_color(theme.text_muted)
-                                            .into_any_element(),
-                                    }),
+                                            .text_color(theme.text_muted),
+                                    ),
                             )
                             .child(
                                 div()
@@ -18257,7 +18252,7 @@ mod tests {
 
 #[cfg(feature = "appshots-fixture")]
 impl Transcript {
-    pub fn fixture_appshots_start(&mut self, cx: &mut Context<Self>) {
+    pub fn fixture_scroll_to_start(&mut self, cx: &mut Context<Self>) {
         self.list.scroll_to(gpui::ListOffset::default());
         cx.notify();
     }

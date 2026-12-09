@@ -266,7 +266,7 @@ pub struct StagedAttachment {
     pub content: AttachmentContent,
     /// The composer's chip number when a chip in the draft mentions this
     /// attachment. `None` for attachments the prompt does not reference
-    /// (appshots, drafts restored from before chips).
+    /// (drafts restored from before chips).
     pub mention: Option<u32>,
 }
 
@@ -1268,9 +1268,7 @@ mod tests {
 
     #[test]
     fn appshot_cards_follow_their_exact_image_reference() {
-        let shot = crate::appshots::tests::shot();
-        let paths = HashMap::from([(shot.screenshot.id.clone(), "/remote/a & b.png".to_string())]);
-        let body = crate::appshots::with_appshots("Look here", &[shot], &paths);
+        let body = crate::appshots::tests::legacy_prompt("Look here", "/remote/a & b.png");
         let message = with_attachments(
             &body,
             &["/remote/ordinary.png".into(), "/remote/a & b.png".into()],

@@ -39,8 +39,6 @@ fn main() -> anyhow::Result<()> {
             Launch::Window { .. } => {
                 anyhow::bail!("commutator-engine has no window: open the Commutator app")
             }
-            #[cfg(target_os = "linux")]
-            Launch::Appshot => anyhow::bail!("commutator-engine has no window: open the Commutator app"),
         },
     }
 }

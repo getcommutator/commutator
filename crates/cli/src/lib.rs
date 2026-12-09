@@ -81,9 +81,6 @@ enum Command {
     /// Live sync introspection from the running engine: per-room connection
     /// state, last pushed-frame/ack ages, rejoin/probe/resync counters.
     Sync,
-    #[cfg(target_os = "linux")]
-    /// Trigger an Appshot in the running headed instance (desktop shortcut fallback).
-    Appshot,
     /// Serve the Commutator MCP (Model Context Protocol) server on stdin/stdout,
     /// proxying to the running engine's IPC. Agents use it to create, read,
     /// and message chats. Logs go to stderr; stdout is the protocol.
@@ -306,9 +303,6 @@ pub enum Launch {
     /// No subcommand: open the window, on a conversation URL if one was
     /// given; `safe_mode` with Commutator's own interface (`--safe-mode`).
     Window { open_url: Option<String>, safe_mode: bool },
-    /// Ask the running headed instance for an Appshot (the interface's own).
-    #[cfg(target_os = "linux")]
-    Appshot,
 }
 
 /// The parser, as `binary`'s `--version` names it: `version` is the build's
@@ -395,8 +389,6 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
         Some(Command::Sync) => engine(EngineCommand::Sync),
         Some(Command::Mcp { command: None }) => engine(EngineCommand::Mcp),
         Some(Command::Mcp { command: Some(command) }) => engine(EngineCommand::McpServers(command)),
-        #[cfg(target_os = "linux")]
-        Some(Command::Appshot) => Launch::Appshot,
         Some(Command::Update { check }) => Launch::Done(
             tokio::runtime::Runtime::new()
                 .map_err(anyhow::Error::from)
@@ -429,8 +421,6 @@ impl Command {
             | Self::Status
             | Self::Sync
             | Self::Mcp { .. } => true,
-            #[cfg(target_os = "linux")]
-            Self::Appshot => false,
             Self::Update { .. } | Self::UpdateWatchdog | Self::Daemon { .. } => false,
         }
     }

@@ -140,7 +140,7 @@ async fn self_check(
     anyhow::ensure!(collapsed == (0, 0), "collapsed chips hold previews");
 
     toggle(true, cx);
-    transcript.update(cx, |t, cx| t.fixture_appshots_start(cx));
+    transcript.update(cx, |t, cx| t.fixture_scroll_to_start(cx));
     pause(cx, 8000).await;
     capture(window.into(), cx, dir, "2-expanded")?;
     let expanded = stats(cx);

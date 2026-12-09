@@ -8,11 +8,8 @@ use gpui::{
     px,
 };
 
-use crate::appshots::{AppshotCapabilities, AppshotDestination};
-use crate::popover::{self, ScrollRailHost};
+use crate::popover;
 
-#[path = "appshots.rs"]
-mod appshots_page;
 use crate::settings::widgets;
 use crate::settings::{
     ComposerSendBehavior, KeymapConfig, PullRequestDestination, SavePolicy, ShortcutId,
@@ -50,17 +47,10 @@ pub enum ShortcutsEvent {
     EscapeStopsActiveAgentChanged(bool),
     /// The composer send behavior changed — persist + re-apply.
     ComposerSendBehaviorChanged(ComposerSendBehavior),
-    AppshotsChanged {
-        enabled: bool,
-        sound_enabled: bool,
-        destination: AppshotDestination,
-    },
 }
 
 pub struct ShortcutsPage {
-    appshots_page: bool,
     general_page: bool,
-    appshots_focus_pending: bool,
     scroll: crate::settings::widgets::PageScroll,
     /// Working copy (kept in sync with the shell via change events).
     keymap: KeymapConfig,
@@ -73,15 +63,8 @@ pub struct ShortcutsPage {
     /// conflicts never persist; they're refused at record time, as in commutator.
     conflict_notice: Option<SharedString>,
     focus: FocusHandle,
-    appshots_enabled: bool,
-    appshot_sound_enabled: bool,
-    appshot_destination: AppshotDestination,
-    appshot_capabilities: AppshotCapabilities,
     send_select: widgets::SelectState,
     pull_request_destination_select: widgets::SelectState,
-    destination_select: widgets::SelectState,
-    capture_access_prompted: bool,
-    semantic_access_prompted: bool,
     /// Settings → General's thread naming card (its own title-bound picker).
     thread_naming: Entity<crate::settings::thread_naming::ThreadNamingCard>,
     worktrees: Entity<super::worktrees::WorktreeSettingsCard>,
@@ -96,17 +79,10 @@ impl ShortcutsPage {
         keymap: KeymapConfig,
         escape_stops_active_agent: bool,
         composer_send_behavior: ComposerSendBehavior,
-        appshots_enabled: bool,
-        appshot_sound_enabled: bool,
-        appshot_destination: AppshotDestination,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.on_release(|_, _| crate::appshots::set_recording(false))
-            .detach();
         Self {
-            appshots_page: false,
             general_page: false,
-            appshots_focus_pending: false,
             scroll: crate::settings::widgets::PageScroll::default(),
             keymap,
             escape_stops_active_agent,
@@ -116,15 +92,8 @@ impl ShortcutsPage {
             recording_interceptor: None,
             conflict_notice: None,
             focus: cx.focus_handle(),
-            appshots_enabled,
-            appshot_sound_enabled,
-            appshot_destination,
-            appshot_capabilities: crate::appshots::capabilities(),
             send_select: widgets::SelectState::default(),
             pull_request_destination_select: widgets::SelectState::default(),
-            destination_select: widgets::SelectState::default(),
-            capture_access_prompted: false,
-            semantic_access_prompted: false,
             thread_naming: {
                 let state = state.clone();
                 cx.new(|cx| crate::settings::thread_naming::ThreadNamingCard::new(state, cx))
@@ -134,29 +103,20 @@ impl ShortcutsPage {
         }
     }
 
-    pub fn show_appshots(&mut self, appshots: bool) {
-        self.show_section(appshots, false);
-    }
-
-    pub fn show_section(&mut self, appshots: bool, general: bool) {
-        if self.appshots_page != appshots || self.general_page != general {
+    /// This page serves Settings → General (`general`) and → Shortcuts.
+    pub fn show_general(&mut self, general: bool) {
+        if self.general_page != general {
             self.stop_recording();
             self.conflict_notice = None;
-            self.appshots_page = appshots;
             self.general_page = general;
-            self.appshots_focus_pending = appshots;
-            // One scroll state serves these pages — rewind it so each opens
+            // One scroll state serves both pages — rewind it so each opens
             // at the top instead of where the other was left.
             self.scroll.reset();
-            if appshots {
-                self.appshot_capabilities = crate::appshots::capabilities();
-            }
         }
     }
 
     fn start_recording(&mut self, id: ShortcutId, window: &mut Window, cx: &mut Context<Self>) {
         self.recording = Some(id);
-        crate::appshots::set_recording(true);
         let page = cx.entity().downgrade();
         // Bound actions run before Div key listeners. Intercept first so a
         // conflicting chord is recorded/refused instead of running its action.
@@ -180,7 +140,6 @@ impl ShortcutsPage {
         self.recording = None;
         self.recording_blur = None;
         self.recording_interceptor = None;
-        crate::appshots::set_recording(false);
     }
 
     fn commit(&mut self, cx: &mut Context<Self>) {
@@ -207,14 +166,6 @@ impl ShortcutsPage {
             cx.emit(ShortcutsEvent::ComposerSendBehaviorChanged(behavior));
             cx.notify();
         }
-    }
-
-    fn commit_appshots(&self, cx: &mut Context<Self>) {
-        cx.emit(ShortcutsEvent::AppshotsChanged {
-            enabled: self.appshots_enabled,
-            sound_enabled: self.appshot_sound_enabled,
-            destination: self.appshot_destination,
-        });
     }
 
     fn record_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
@@ -325,29 +276,13 @@ impl ShortcutsPage {
         }
     }
 
-    // Kept for the appshots half of this page (appshots.rs), whose host still
-    // carries the drag-move listener itself.
-    fn on_bar_drag_move(
-        &mut self,
-        event: &gpui::DragMoveEvent<popover::MenuScrollbarDrag>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.rail_drag_to(event.event.position.y) {
-            cx.notify();
-        }
-    }
-
-    /// The shared rail under the id of whichever page is showing. Kept as a
-    /// method because the appshots half of this page renders through it.
+    /// The shared rail under the id of whichever page is showing.
     fn render_scrollbar(
         &mut self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let id = if self.appshots_page {
-            "appshots-settings-page-scrollbar"
-        } else if self.general_page {
+        let id = if self.general_page {
             "general-settings-page-scrollbar"
         } else {
             "shortcuts-page-scrollbar"
@@ -367,8 +302,7 @@ impl popover::ScrollRailHost for ShortcutsPage {
 }
 
 /// Reset (when customized) plus the click-to-record combo chip; recording
-/// inverts it to the accent wash. Shared by Settings → Shortcuts and the
-/// Appshots page.
+/// inverts it to the accent wash.
 fn binding_control(
     id: ShortcutId,
     ix: usize,
@@ -463,30 +397,12 @@ fn refusal(
     id: ShortcutId,
     combo: &str,
 ) -> Option<SharedString> {
-    if id == ShortcutId::CaptureAppshot && crate::appshots::validate_shortcut(combo).is_err() {
-        return Some(
-            format!(
-                "Use {} with a letter, number, function key or navigation key.",
-                if cfg!(target_os = "macos") {
-                    "Control, Option or Command"
-                } else {
-                    "Control or Alt"
-                }
-            )
-            .into(),
-        );
-    }
     if send_combo_is_reserved(behavior, combo) {
         return Some(format!("{} is reserved for the composer.", display_combo(combo)).into());
     }
     conflict_owner(keymap, id, combo).map(|owner| {
-        // Name the page for shortcuts that live on their feature's page.
-        let page = match group(owner) {
-            page @ "Appshots" => format!(" in Settings → {page}"),
-            _ => String::new(),
-        };
         format!(
-            "{} is already assigned to {}{page}.",
+            "{} is already assigned to {}.",
             display_combo(combo),
             owner.label()
         )
@@ -498,7 +414,7 @@ fn refusal(
 pub fn conflict_owner(keymap: &KeymapConfig, id: ShortcutId, combo: &str) -> Option<ShortcutId> {
     ShortcutId::ALL
         .into_iter()
-        .find(|&other| other.available() && other != id && keymap.get(other) == combo)
+        .find(|&other| other != id && keymap.get(other) == combo)
 }
 
 pub fn send_combo_is_reserved(_behavior: ComposerSendBehavior, combo: &str) -> bool {
@@ -514,7 +430,7 @@ pub fn modifier_send_label(is_macos: bool) -> &'static str {
 /// extends the match and appears on the page by construction
 /// (`every_shortcut_lands_in_a_rendered_group` holds the other half: its group
 /// name must be listed here).
-const GROUP_ORDER: [&str; 8] = [
+const GROUP_ORDER: [&str; 7] = [
     "Chat",
     "Files",
     "Browser",
@@ -522,14 +438,12 @@ const GROUP_ORDER: [&str; 8] = [
     "Sessions",
     "Projects",
     "Jump to session",
-    "Appshots",
 ];
 
 /// The section a shortcut's row renders under.
 fn group(id: ShortcutId) -> &'static str {
     match id {
         ShortcutId::RandomWallpaper => "Chat",
-        ShortcutId::CaptureAppshot => "Appshots",
         ShortcutId::SaveFile => "Files",
         ShortcutId::BrowserReload => "Browser",
         ShortcutId::ToggleSidebar
@@ -547,19 +461,13 @@ fn group(id: ShortcutId) -> &'static str {
 }
 
 impl Render for ShortcutsPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Feature pages (Appshots) rebind their shortcut through the store. Read
-        // it back so a later commit here never republishes an older keymap.
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Read the keymap back from the store so a later commit here never
+        // republishes an older one.
         if self.recording.is_none()
             && let Some(store) = cx.try_global::<crate::settings::SettingsStore>()
         {
             self.keymap.clone_from(&store.current.keymap);
-        }
-        if self.appshots_page {
-            if std::mem::take(&mut self.appshots_focus_pending) {
-                window.focus(&self.focus, cx);
-            }
-            return self.render_appshots(window, cx);
         }
         let theme = Theme::of(cx).for_settings_surface();
         let recording = self.recording;
@@ -811,10 +719,6 @@ impl Render for ShortcutsPage {
         // own top margin is zeroed.
         let mut groups: Vec<gpui::AnyElement> = Vec::new();
         for name in GROUP_ORDER {
-            // Settings → Appshots owns its shortcut.
-            if name == "Appshots" {
-                continue;
-            }
             let mut card = widgets::section_card(&theme).mt_0();
             let ids = ShortcutId::ALL.into_iter().filter(|&id| group(id) == name);
             for (gx, id) in ids.enumerate() {
@@ -952,12 +856,9 @@ mod tests {
                 KeymapConfig::default(),
                 false,
                 ComposerSendBehavior::Enter,
-                false,
-                false,
-                AppshotDestination::Automatic,
                 cx,
             );
-            page.show_section(false, true);
+            page.show_general(true);
             page
         });
         cx.update(|window, cx| window.draw(cx).clear());
@@ -984,7 +885,7 @@ mod tests {
         page.update(cx, |page, _| {
             assert_eq!(page.composer_send_behavior, ComposerSendBehavior::ModEnter);
             assert!(page.escape_stops_active_agent);
-            page.show_section(false, false);
+            page.show_general(false);
         });
         cx.update(|window, cx| window.draw(cx).clear());
         assert!(cx.debug_bounds("composer-send-behavior").is_none());
@@ -992,102 +893,6 @@ mod tests {
             cx.debug_bounds("escape-stops-active-agent-toggle")
                 .is_none()
         );
-    }
-
-    #[gpui::test]
-    fn appshots_setup_can_be_enabled_and_configured_by_keyboard(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            let mut page = ShortcutsPage::new(
-                state,
-                KeymapConfig::default(),
-                false,
-                ComposerSendBehavior::default(),
-                false,
-                false,
-                AppshotDestination::Automatic,
-                cx,
-            );
-            page.show_appshots(true);
-            page
-        });
-        window
-            .update(cx, |page, w, cx| w.focus(&page.focus, cx))
-            .unwrap();
-        cx.update_window(window.into(), |_, w, cx| {
-            w.draw(cx).clear();
-        })
-        .unwrap();
-        let press = |cx: &mut gpui::TestAppContext, key: &str| {
-            cx.update_window(window.into(), |_, w, cx| {
-                w.draw(cx).clear();
-                let keystroke = gpui::Keystroke::parse(key).unwrap();
-                w.dispatch_event(
-                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
-                        keystroke: keystroke.clone(),
-                        is_held: false,
-                        prefer_character_input: false,
-                    }),
-                    cx,
-                );
-                w.dispatch_event(
-                    gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
-                    cx,
-                );
-            })
-            .unwrap();
-        };
-        press(cx, "tab");
-        press(cx, "space");
-        window
-            .update(cx, |page, _, _| assert!(page.appshots_enabled))
-            .unwrap();
-        press(cx, "tab");
-        press(cx, "enter");
-        window
-            .update(cx, |page, _, _| assert!(page.appshot_sound_enabled))
-            .unwrap();
-        // Skip the shortcut trigger; arrows open the destination dropdown on
-        // the current choice and Enter commits the highlighted one.
-        for key in ["tab", "tab", "down", "down", "enter"] {
-            press(cx, key);
-        }
-        window
-            .update(cx, |page, _, _| {
-                assert_eq!(page.appshot_destination, AppshotDestination::LastSession);
-                assert!(!page.destination_select.is_open());
-            })
-            .unwrap();
-        for key in ["space", "down", "enter"] {
-            press(cx, key);
-        }
-        window
-            .update(cx, |page, _, _| {
-                assert_eq!(page.appshot_destination, AppshotDestination::NewSession)
-            })
-            .unwrap();
-        // Escape closes without choosing.
-        for key in ["up", "up", "escape"] {
-            press(cx, key);
-        }
-        window
-            .update(cx, |page, _, _| {
-                assert_eq!(page.appshot_destination, AppshotDestination::NewSession);
-                assert!(!page.destination_select.is_open());
-            })
-            .unwrap();
-        for key in ["up", "up", "enter"] {
-            press(cx, key);
-        }
-        window
-            .update(cx, |page, _, _| {
-                assert_eq!(page.appshot_destination, AppshotDestination::LastSession)
-            })
-            .unwrap();
     }
 
     #[gpui::test]
@@ -1112,15 +917,12 @@ mod tests {
                 KeymapConfig::default(),
                 false,
                 ComposerSendBehavior::default(),
-                false,
-                true,
-                AppshotDestination::Automatic,
                 cx,
             )
         });
         window
             .update(cx, |page, window, cx| {
-                page.start_recording(ShortcutId::CaptureAppshot, window, cx)
+                page.start_recording(ShortcutId::SaveFile, window, cx)
             })
             .unwrap();
         cx.simulate_keystrokes(window.into(), &crate::settings::platform_combo("mod-n"));
@@ -1134,8 +936,8 @@ mod tests {
                         .contains("New session")
                 );
                 assert_eq!(
-                    page.keymap.capture_appshot,
-                    ShortcutId::CaptureAppshot.default_combo()
+                    page.keymap.save_file,
+                    ShortcutId::SaveFile.default_combo()
                 );
                 assert!(page.recording.is_none());
                 assert!(page.recording_interceptor.is_none());
@@ -1226,25 +1028,6 @@ mod tests {
         // A free combo conflicts with nothing.
         assert_eq!(
             conflict_owner(&keymap, ShortcutId::ToggleSidebar, "mod-shift-x"),
-            None
-        );
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn appshot_binding_participates_in_existing_conflict_checks() {
-        let mut keymap = KeymapConfig::default();
-        assert_eq!(
-            conflict_owner(&keymap, ShortcutId::CaptureAppshot, "mod-n"),
-            Some(ShortcutId::NewSession)
-        );
-        keymap.set(ShortcutId::CaptureAppshot, "mod-alt-k".into());
-        assert_eq!(
-            conflict_owner(&keymap, ShortcutId::NewSession, "mod-alt-k"),
-            Some(ShortcutId::CaptureAppshot)
-        );
-        assert_eq!(
-            conflict_owner(&keymap, ShortcutId::CaptureAppshot, "mod-alt-k"),
             None
         );
     }

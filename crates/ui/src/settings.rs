@@ -1255,14 +1255,6 @@ pub struct UiSettings {
     pub terminal_open: bool,
     /// Customizable shortcut combos (feature-inventory §1.4).
     pub keymap: KeymapConfig,
-    /// macOS viewer-side Appshot capture. Device-local because the shortcut
-    /// and TCC permissions belong to this desktop.
-    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), serde(skip))]
-    pub appshots_enabled: bool,
-    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), serde(skip))]
-    pub appshot_sound_enabled: bool,
-    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), serde(skip))]
-    pub appshot_destination: crate::appshots::AppshotDestination,
     /// Whether bare Escape stops the active agent after contextual consumers
     /// decline it. Device-local and opt-in.
     pub escape_stops_active_agent: bool,
@@ -1470,9 +1462,6 @@ impl Default for UiSettings {
             queue_follow_ups: false,
             prompt_suggestions: true,
             compact_model_picker: true,
-            appshots_enabled: false,
-            appshot_sound_enabled: true,
-            appshot_destination: crate::appshots::AppshotDestination::Automatic,
             appearance: crate::appearance::AppearanceMode::default(),
             onboarding_completed: true,
             git_history_columns: GitHistoryColumns::default(),
@@ -1554,7 +1543,6 @@ const JUMP_LABELS: [&str; JUMP_SLOTS] = [
 /// rather than panicking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ShortcutId {
-    CaptureAppshot,
     RandomWallpaper,
     SaveFile,
     BrowserReload,
@@ -1572,8 +1560,7 @@ pub enum ShortcutId {
 }
 
 impl ShortcutId {
-    pub const ALL: [ShortcutId; 14 + JUMP_SLOTS] = [
-        ShortcutId::CaptureAppshot,
+    pub const ALL: [ShortcutId; 13 + JUMP_SLOTS] = [
         ShortcutId::RandomWallpaper,
         ShortcutId::SaveFile,
         ShortcutId::BrowserReload,
@@ -1598,15 +1585,10 @@ impl ShortcutId {
         ShortcutId::JumpSession(8),
     ];
 
-    pub fn available(self) -> bool {
-        self != Self::CaptureAppshot || crate::appshots::is_desktop()
-    }
-
     /// Row label (commutator lib/shortcuts.ts `SHORTCUT_DEFINITIONS`, verbatim).
     pub fn label(self) -> &'static str {
         match self {
             ShortcutId::RandomWallpaper => "Random wallpaper",
-            ShortcutId::CaptureAppshot => "Capture Appshot",
             ShortcutId::SaveFile => "Save file",
             ShortcutId::BrowserReload => "Reload browser page",
             ShortcutId::ToggleSidebar => "Toggle left sidebar",
@@ -1633,8 +1615,6 @@ impl ShortcutId {
     pub fn default_combo_on(self, mac: bool) -> &'static str {
         match self {
             ShortcutId::RandomWallpaper => "mod-u",
-            ShortcutId::CaptureAppshot if mac => "ctrl-alt-space",
-            ShortcutId::CaptureAppshot => "mod-alt-space",
             ShortcutId::SaveFile => "mod-s",
             ShortcutId::BrowserReload => "mod-shift-r",
             ShortcutId::ToggleSidebar => "mod-b",
@@ -1680,8 +1660,6 @@ impl ShortcutId {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct KeymapConfig {
-    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), serde(skip))]
-    pub capture_appshot: String,
     pub random_wallpaper: String,
     pub save_file: String,
     pub browser_reload: String,
@@ -1746,7 +1724,6 @@ pub fn sidebar_pin_profile_key(
 impl Default for KeymapConfig {
     fn default() -> Self {
         Self {
-            capture_appshot: ShortcutId::CaptureAppshot.default_combo().into(),
             random_wallpaper: ShortcutId::RandomWallpaper.default_combo().into(),
             save_file: ShortcutId::SaveFile.default_combo().into(),
             browser_reload: ShortcutId::BrowserReload.default_combo().into(),
@@ -1768,7 +1745,6 @@ impl Default for KeymapConfig {
 impl KeymapConfig {
     pub fn get(&self, id: ShortcutId) -> &str {
         match id {
-            ShortcutId::CaptureAppshot => &self.capture_appshot,
             ShortcutId::RandomWallpaper => &self.random_wallpaper,
             ShortcutId::SaveFile => &self.save_file,
             ShortcutId::BrowserReload => &self.browser_reload,
@@ -1792,7 +1768,6 @@ impl KeymapConfig {
 
     pub fn set(&mut self, id: ShortcutId, combo: String) {
         match id {
-            ShortcutId::CaptureAppshot => self.capture_appshot = combo,
             ShortcutId::RandomWallpaper => self.random_wallpaper = combo,
             ShortcutId::SaveFile => self.save_file = combo,
             ShortcutId::BrowserReload => self.browser_reload = combo,
@@ -1904,11 +1879,10 @@ pub fn conflicted_shortcuts(keymap: &KeymapConfig) -> Vec<ShortcutId> {
         .into_iter()
         .filter(|&id| {
             let combo = keymap.get(id);
-            id.available()
-                && !combo.is_empty()
+            !combo.is_empty()
                 && ShortcutId::ALL
                     .into_iter()
-                    .any(|other| other.available() && other != id && keymap.get(other) == combo)
+                    .any(|other| other != id && keymap.get(other) == combo)
         })
         .collect()
 }
@@ -2034,8 +2008,7 @@ impl UiSettings {
             .or_default()
     }
 
-    /// Whether this session event may produce audio. Appshot capture has its
-    /// own feature-local preference once the Appshots contribution lands.
+    /// Whether this session event may produce audio.
     pub fn session_sound_enabled(&self, sound: crate::sound::Sound) -> bool {
         self.sound_enabled
             && match sound {
@@ -2104,9 +2077,6 @@ impl UiSettings {
             agents_panel_height,
             terminal_open,
             keymap,
-            appshots_enabled,
-            appshot_sound_enabled,
-            appshot_destination,
             escape_stops_active_agent,
             settings_section,
             appearance,
@@ -2230,13 +2200,6 @@ impl UiSettings {
             Ok(text) => {
                 match serde_json::from_str::<serde_json::Value>(&text).and_then(|mut value| {
                     if let Some(settings) = value.as_object_mut() {
-                        let previous_sound = settings
-                            .get("soundEnabled")
-                            .and_then(serde_json::Value::as_bool)
-                            .unwrap_or(true);
-                        settings
-                            .entry("appshotSoundEnabled")
-                            .or_insert(serde_json::Value::Bool(previous_sound));
                         // The files-editor size was the first user-facing code
                         // size; it now drives every code surface.
                         if let Some(legacy) = settings.remove("filesEditorFontSize") {
@@ -2723,84 +2686,6 @@ mod tests {
         assert_eq!(loaded.math_size, MATH_SIZE_DEFAULT);
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn appshot_shortcut_defaults_round_trip_and_reset() {
-        assert_eq!(
-            ShortcutId::CaptureAppshot.default_combo_on(true),
-            "ctrl-alt-space"
-        );
-        assert_eq!(
-            ShortcutId::CaptureAppshot.default_combo_on(false),
-            "mod-alt-space"
-        );
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            UiSettings::path(dir.path()),
-            r#"{"keymap":{"newSession":"mod-shift-n"}}"#,
-        )
-        .unwrap();
-        let mut settings = UiSettings::load(dir.path());
-        assert_eq!(
-            settings.keymap.capture_appshot,
-            ShortcutId::CaptureAppshot.default_combo()
-        );
-        assert_eq!(settings.keymap.new_session, "mod-shift-n");
-        settings
-            .keymap
-            .set(ShortcutId::CaptureAppshot, "mod-alt-k".into());
-        std::fs::write(
-            UiSettings::path(dir.path()),
-            serde_json::to_vec(&settings).unwrap(),
-        )
-        .unwrap();
-        let mut restored = UiSettings::load(dir.path());
-        assert_eq!(restored.keymap.capture_appshot, "mod-alt-k");
-        restored.keymap.reset(ShortcutId::CaptureAppshot);
-        assert_eq!(
-            restored.keymap.capture_appshot,
-            ShortcutId::CaptureAppshot.default_combo()
-        );
-    }
-
-    #[test]
-    fn appshot_settings_are_serialized_only_on_desktop() {
-        let value = serde_json::to_value(UiSettings::default()).unwrap();
-        for key in [
-            "appshotsEnabled",
-            "appshotSoundEnabled",
-            "appshotDestination",
-        ] {
-            assert_eq!(
-                value.get(key).is_some(),
-                crate::appshots::is_desktop(),
-                "{key}"
-            );
-        }
-        assert_eq!(
-            value["keymap"].get("captureAppshot").is_some(),
-            crate::appshots::is_desktop()
-        );
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn appshot_sound_migrates_mute_and_persists_independently() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(UiSettings::path(dir.path()), r#"{"soundEnabled":false}"#).unwrap();
-        let mut loaded = UiSettings::load(dir.path());
-        assert!(!loaded.appshot_sound_enabled);
-        loaded.appshot_sound_enabled = true;
-        std::fs::write(
-            UiSettings::path(dir.path()),
-            serde_json::to_vec(&loaded).unwrap(),
-        )
-        .unwrap();
-        let restored = UiSettings::load(dir.path());
-        assert!(restored.appshot_sound_enabled);
-        assert!(!restored.sound_enabled);
-    }
-
     #[test]
     fn background_cleanup_only_removes_files_owned_by_the_setting() {
         let dir = tempfile::tempdir().unwrap();
@@ -3141,16 +3026,6 @@ mod tests {
             queue_follow_ups: true,
             prompt_suggestions: false,
             compact_model_picker: true,
-            appshots_enabled: false,
-            appshot_sound_enabled: true,
-            // The destination is only persisted where Appshots exist (macOS and
-            // Linux); elsewhere the field is `serde(skip)` and reloads as the
-            // default, so the round trip must expect exactly that.
-            appshot_destination: if cfg!(any(target_os = "macos", target_os = "linux")) {
-                crate::appshots::AppshotDestination::NewSession
-            } else {
-                crate::appshots::AppshotDestination::Automatic
-            },
             appearance: crate::appearance::AppearanceMode::Light,
             git_history_columns: GitHistoryColumns {
                 author: false,

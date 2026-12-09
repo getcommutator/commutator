@@ -453,7 +453,6 @@ pub fn apply_keymap(
             platform_combo(fallback)
         }
     }
-    crate::appshots::set_shortcut(&keymap.capture_appshot);
     cx.clear_key_bindings();
     // `clear_key_bindings` also removes the contextual editing actions that
     // gpui-base installed at startup. Reinitialize the component layer before
@@ -592,7 +591,6 @@ pub enum SettingsSection {
     /// Composer and conversation behavior plus thread naming.
     #[default]
     General,
-    Appshots,
     /// Experimental features (Settings → Labs).
     Labs,
     Archived,
@@ -600,7 +598,7 @@ pub enum SettingsSection {
 
 impl SettingsSection {
     /// Sections shown in Settings. `Agents` is a legacy Accounts route alias.
-    pub const ALL: [SettingsSection; 14] = [
+    pub const ALL: [SettingsSection; 13] = [
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Notifications,
@@ -612,7 +610,6 @@ impl SettingsSection {
         SettingsSection::Devices,
         SettingsSection::Files,
         SettingsSection::Browser,
-        SettingsSection::Appshots,
         SettingsSection::Labs,
         SettingsSection::Archived,
     ];
@@ -628,12 +625,12 @@ impl SettingsSection {
     }
 
     fn visible_in_nav(self) -> bool {
-        self != Self::Agents && (self != Self::Appshots || crate::appshots::is_desktop())
+        self != Self::Agents
     }
 
     /// Where a generic "open Settings" lands for a remembered section: legacy
     /// aliases resolve to their page, and a section this build does not show
-    /// (Appshots off macOS/Linux) falls back to General.
+    /// falls back to General.
     pub(crate) fn reopenable(self) -> Self {
         let section = self.canonical();
         if section.visible_in_nav() {
@@ -658,7 +655,6 @@ impl SettingsSection {
             SettingsSection::Notifications => "notifications",
             SettingsSection::Shortcuts => "shortcuts",
             SettingsSection::General => "general",
-            SettingsSection::Appshots => "appshots",
             SettingsSection::Labs => "labs",
             SettingsSection::Archived => "archived",
         }
@@ -679,7 +675,6 @@ impl SettingsSection {
             "notifications" => SettingsSection::Notifications,
             "shortcuts" => SettingsSection::Shortcuts,
             "general" | "conversations" => SettingsSection::General,
-            "appshots" => SettingsSection::Appshots,
             "labs" => SettingsSection::Labs,
             "archived" => SettingsSection::Archived,
             _ => return None,
@@ -708,7 +703,6 @@ impl SettingsSection {
             SettingsSection::Notifications => "Notifications",
             SettingsSection::Shortcuts => "Shortcuts",
             SettingsSection::General => "General",
-            SettingsSection::Appshots => "Appshots",
             SettingsSection::Labs => "Labs",
             SettingsSection::Archived => "Archived sessions",
         }
@@ -2259,8 +2253,6 @@ pub struct Shell {
     sidebar_opened_at: u64,
     /// The panel key of the chat currently shown ("" = new-chat canvas).
     active_chat: String,
-    /// Last selected session survives opening the blank Appshot destination.
-    last_appshot_chat: Option<String>,
     /// Last rendered sidebar order (key + estimated height) — the FLIP baseline
     /// for the §1.6 resort glide.
     sidebar_prev_order: Vec<(String, f32)>,
@@ -2483,8 +2475,6 @@ impl Shell {
             state.watch_clock_transitions(cx);
             state.set_change_requests_visible(settings.sidebar_show_pull_request, cx)
         });
-        crate::appshots::set_enabled(settings.appshots_enabled);
-        crate::appshots::set_capture_sound_enabled(settings.appshot_sound_enabled);
         // Bind the customizable shortcuts from the persisted keymap.
         apply_keymap(cx, &settings.keymap, settings.composer_send_behavior);
         // Dev/testing knob: `COMMUTATOR_OPEN_ROUTE=settings[/<section>]` boots
@@ -2718,7 +2708,6 @@ impl Shell {
             panel_open_sequence: 0,
             sidebar_opened_at: 0,
             active_chat: String::new(),
-            last_appshot_chat: None,
             sidebar_prev_order: Vec::new(),
             sidebar_resort: std::collections::HashMap::new(),
             sidebar_new_keys: std::collections::HashSet::new(),
@@ -2787,59 +2776,6 @@ impl Shell {
             _transcript_events: transcript_events,
             _transcript_invalidation: transcript_invalidation,
         }
-    }
-
-    /// Route a completed viewer-side capture only after its source window is
-    /// safely captured. The explicit target key avoids relying on the
-    /// state-observation/draft-swap effect ordering when opening the canvas.
-    pub fn receive_appshot(
-        &mut self,
-        appshot: crate::appshots::CapturedAppshot,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use crate::appshots::AppshotDestination;
-
-        let selected = self.state.read(cx).selected_chat.clone();
-        let target = match self.settings.appshot_destination {
-            AppshotDestination::Automatic if selected.is_some() => selected,
-            AppshotDestination::LastSession if selected.is_some() => selected,
-            AppshotDestination::LastSession => self
-                .last_appshot_chat
-                .clone()
-                .filter(|id| self.state.read(cx).chats.iter().any(|chat| &chat.id == id)),
-            AppshotDestination::Automatic | AppshotDestination::NewSession => None,
-        };
-        if let Some(chat_id) = &target {
-            self.open_chat(chat_id.clone(), cx);
-        } else if self.settings.appshot_destination == AppshotDestination::NewSession
-            || self.state.read(cx).selected_chat.is_some()
-        {
-            // Reuse upstream's project-filter and device defaults for a new
-            // canvas. Automatic capture on an existing canvas keeps its pick.
-            self.open_new_session(None, cx);
-        } else {
-            self.set_route(Route::Chat, cx);
-        }
-        let key = target.unwrap_or_default();
-        self.composer.update(cx, |composer, cx| {
-            composer.stage_appshot_for(key, appshot, cx)
-        });
-        window.focus(&self.composer.focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    pub fn show_appshot_error(
-        &mut self,
-        message: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_route(Route::Chat, cx);
-        self.composer
-            .update(cx, |composer, cx| composer.show_appshot_error(message, cx));
-        window.focus(&self.composer.focus_handle(cx), cx);
-        cx.notify();
     }
 
     // ---- splash ----
@@ -3167,9 +3103,6 @@ impl Shell {
         // new-chat canvas is the exception: it always lands with the terminal
         // hidden.
         let selected = state.read(cx).selected_chat.clone().unwrap_or_default();
-        if !selected.is_empty() {
-            self.last_appshot_chat = Some(selected.clone());
-        }
         if selected != self.active_chat {
             self.suspend_file_images(cx);
             if !self.active_chat.is_empty() {
@@ -6154,24 +6087,18 @@ impl Shell {
                     None => Empty.into_any_element(),
                 }
             }
-            SettingsSection::Shortcuts | SettingsSection::General | SettingsSection::Appshots => {
+            SettingsSection::Shortcuts | SettingsSection::General => {
                 if self.shortcuts_page.is_none() {
                     let state = self.state.clone();
                     let keymap = self.settings.keymap.clone();
                     let escape_stops_active_agent = self.settings.escape_stops_active_agent;
                     let composer_send_behavior = self.settings.composer_send_behavior;
-                    let appshots_enabled = self.settings.appshots_enabled;
-                    let appshot_sound_enabled = self.settings.appshot_sound_enabled;
-                    let appshot_destination = self.settings.appshot_destination;
                     let page = cx.new(|cx| {
                         ShortcutsPage::new(
                             state,
                             keymap,
                             escape_stops_active_agent,
                             composer_send_behavior,
-                            appshots_enabled,
-                            appshot_sound_enabled,
-                            appshot_destination,
                             cx,
                         )
                     });
@@ -6189,17 +6116,6 @@ impl Shell {
                                 ShortcutsEvent::ComposerSendBehaviorChanged(behavior) => {
                                     this.settings.composer_send_behavior = *behavior;
                                 }
-                                ShortcutsEvent::AppshotsChanged {
-                                    enabled,
-                                    sound_enabled,
-                                    destination,
-                                } => {
-                                    this.settings.appshots_enabled = *enabled;
-                                    this.settings.appshot_sound_enabled = *sound_enabled;
-                                    crate::appshots::set_capture_sound_enabled(*sound_enabled);
-                                    this.settings.appshot_destination = *destination;
-                                    crate::appshots::set_enabled(*enabled);
-                                }
                             }
                             apply_keymap(
                                 cx,
@@ -6215,10 +6131,7 @@ impl Shell {
                 match &self.shortcuts_page {
                     Some(page) => {
                         page.update(cx, |page, _| {
-                            page.show_section(
-                                section == SettingsSection::Appshots,
-                                section == SettingsSection::General,
-                            )
+                            page.show_general(section == SettingsSection::General)
                         });
                         page.clone().into_any_element()
                     }
@@ -8223,7 +8136,6 @@ impl Shell {
             SettingsSection::Notifications => icons::BELL,
             SettingsSection::Shortcuts => icons::KEYBOARD,
             SettingsSection::General => icons::SETTINGS,
-            SettingsSection::Appshots => icons::MONITOR,
             SettingsSection::Labs => icons::MAGIC_STICK_3,
             SettingsSection::Archived => icons::ARCHIVE_MINIMALISTIC,
         };
@@ -11287,11 +11199,10 @@ impl Shell {
         let _ = (text, border);
         let has_selection = self.state.read(cx).selected_chat.is_some();
         let has_spaces = !self.state.read(cx).spaces.is_empty();
-        let has_appshots = !self.composer.read(cx).staged_appshots().is_empty();
         let no_project = self.state.read(cx).no_project;
         let transcript_geometry_ready = bottom_stack_measurement_matches(
             self.bottom_stack_has_composer.get(),
-            (has_spaces || no_project || has_appshots) && has_selection,
+            (has_spaces || no_project) && has_selection,
         );
         let ui_settings = settings::current(cx);
         let new_thread_background_setting = ui_settings.new_thread_composer_background;
@@ -11623,7 +11534,7 @@ impl Shell {
             .child({
                 let measured = self.bottom_stack.clone();
                 let measured_has_composer = self.bottom_stack_has_composer.clone();
-                let contains_composer = (has_spaces || no_project || has_appshots) && has_selection;
+                let contains_composer = (has_spaces || no_project) && has_selection;
                 let composer = self.composer.clone();
                 div()
                     .flex_none()
@@ -11650,7 +11561,7 @@ impl Shell {
                         .inset_0(),
                     )
                     .child(status)
-                    .when(has_spaces || no_project || has_appshots, |el| {
+                    .when(has_spaces || no_project, |el| {
                         let composer_opacity = self.composer_dock.borrow().opacity();
                         el.child(
                             crate::composer_dock::docked_composer(
@@ -15341,76 +15252,6 @@ mod exit_regressions {
     }
 
     #[gpui::test]
-    fn appshot_destinations_retain_last_session_and_use_new_canvas_defaults(
-        cx: &mut TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    default_harness: commutator_proto::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        window
-            .update(cx, |shell, window, cx| {
-                shell.state.update(cx, |state, cx| {
-                    state.spaces = ["a", "b"]
-                        .into_iter()
-                        .map(|id| {
-                            serde_json::from_value(serde_json::json!({
-                                "id": id, "deviceId": "local", "path": "/tmp", "gitDetected": false,
-                                "createdAt": Utc::now(),
-                            }))
-                            .unwrap()
-                        })
-                        .collect();
-                    state.chats =
-                        vec![serde_json::from_value(serde_json::json!({
-                    "id": "last", "deviceId": "local", "spaceId": "a", "archived": false,
-                    "createdAt": Utc::now(),
-                })).unwrap()];
-                    state.select_chat(Some("last".into()), cx);
-                });
-                shell.on_state_changed(&shell.state.clone(), cx);
-                shell.settings.space_filter = Some("b".into());
-                shell.open_new_session(None, cx);
-                shell.on_state_changed(&shell.state.clone(), cx);
-                assert!(shell.active_chat.is_empty());
-                shell.settings.appshot_destination =
-                    crate::appshots::AppshotDestination::LastSession;
-                shell.receive_appshot(crate::appshots::tests::shot(), window, cx);
-                assert_eq!(shell.state.read(cx).selected_chat.as_deref(), Some("last"));
-                assert_eq!(shell.composer.read(cx).appshots["last"].len(), 1);
-                shell.settings.appshot_destination =
-                    crate::appshots::AppshotDestination::NewSession;
-                shell.receive_appshot(crate::appshots::tests::shot(), window, cx);
-                assert!(shell.state.read(cx).selected_chat.is_none());
-                assert_eq!(shell.state.read(cx).selected_space.as_deref(), Some("b"));
-                assert_eq!(shell.composer.read(cx).appshots[""].len(), 1);
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
     fn pane_geometry_uses_one_animation_time_per_frame(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         cx.update(|cx| {
@@ -18228,24 +18069,6 @@ mod shortcut_focus_regressions {
 /// Native visual QA uses the production shell with isolated fixture data.
 #[cfg(feature = "appshots-fixture")]
 impl Shell {
-    pub fn fixture_appshots_settings(&mut self, open: bool, cx: &mut Context<Self>) {
-        if open {
-            self.open_settings(SettingsSection::Appshots, cx);
-        } else {
-            self.close_settings(cx);
-        }
-    }
-    pub fn fixture_appshots_composer(&self) -> Entity<Composer> {
-        self.composer.clone()
-    }
-    pub fn fixture_appshots_sidebar(&mut self, collapsed: bool, cx: &mut Context<Self>) {
-        self.settings.sidebar_collapsed = collapsed;
-        cx.notify();
-    }
-    pub fn fixture_appshots_transcript_start(&self, cx: &mut Context<Self>) {
-        self.transcript
-            .update(cx, |t, cx| t.fixture_appshots_start(cx));
-    }
     pub fn fixture_transcript(&self) -> Entity<crate::transcript::Transcript> {
         self.transcript.clone()
     }
@@ -18423,15 +18246,6 @@ mod settings_modal_regressions {
             SettingsSection::Agents.reopenable(),
             SettingsSection::Harnesses
         );
-        // Appshots is hidden off-desktop, so it cannot be reopened there.
-        assert_eq!(
-            SettingsSection::Appshots.reopenable(),
-            if crate::appshots::is_desktop() {
-                SettingsSection::Appshots
-            } else {
-                SettingsSection::General
-            }
-        );
         for section in SettingsSection::ALL {
             assert!(section.reopenable().visible_in_nav(), "{section:?}");
             assert_eq!(SettingsSection::from_slug(section.slug()), Some(section));
@@ -18458,7 +18272,6 @@ mod settings_modal_regressions {
             ("settings/conversations", SettingsSection::General),
             ("settings/files", SettingsSection::Files),
             ("settings/browser", SettingsSection::Browser),
-            ("settings/appshots", SettingsSection::Appshots),
             ("settings/labs", SettingsSection::Labs),
             ("settings/archived", SettingsSection::Archived),
         ] {
@@ -18599,13 +18412,6 @@ mod settings_modal_regressions {
                 shell.toggle_settings(cx);
                 assert_eq!(shell.route, Route::Settings(SettingsSection::General));
                 shell.close_settings(cx);
-                // A remembered section this build hides falls back as well.
-                shell.settings.settings_section = SettingsSection::Appshots;
-                shell.toggle_settings(cx);
-                assert_eq!(
-                    shell.route,
-                    Route::Settings(SettingsSection::Appshots.reopenable())
-                );
             })
             .unwrap();
     }

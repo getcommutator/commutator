@@ -195,8 +195,7 @@ impl RenderOnce for DropdownRows {
 /// `.overflow_y_scroll().track_scroll(&self.scroll.scroll)` page, with
 /// [`popover::rail`] supplying the rail and all of its listeners.
 pub struct PageScroll {
-    /// Tracked by the page's scrolling list directly — including the appshots
-    /// half of the shortcuts page, which renders from its own file.
+    /// Tracked by the page's scrolling list directly.
     pub scroll: ScrollHandle,
     bar: MenuScrollbarState,
 }
@@ -243,7 +242,7 @@ impl PageScroll {
 
     /// Rewind to the top and drop the rail's activity baseline — what a page
     /// flip must do when one [`PageScroll`] is rerouted at a different list
-    /// (shortcuts ↔ appshots), so the new page opens unscrolled and the
+    /// (shortcuts ↔ general), so the new page opens unscrolled and the
     /// offset jump is not read back as scrolling.
     pub fn reset(&mut self) {
         popover::reset_menu_scroll(&self.scroll, &mut self.bar);

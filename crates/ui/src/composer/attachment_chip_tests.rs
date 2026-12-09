@@ -603,7 +603,7 @@ fn begin_queued_edit(
     handle
         .update(cx, |composer, _, cx| {
             composer.editing_queued = Some("row".into());
-            composer.swap_in_queued_draft(text, vec![image, notes], Vec::new(), cx);
+            composer.swap_in_queued_draft(text, vec![image, notes], cx);
         })
         .unwrap();
     cx.run_until_parked();

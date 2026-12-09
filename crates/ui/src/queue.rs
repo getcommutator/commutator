@@ -246,8 +246,9 @@ fn queue_row_text(
     }
 }
 
-/// Presentation-only metadata. Never expose the observed accessibility payload.
-/// Rows show thumbnails only; these names surface as tooltips and labels.
+/// Presentation-only metadata: a legacy Appshot's app name, never its
+/// observed text. Rows show thumbnails only; these names surface as tooltips
+/// and labels.
 fn queue_attachment_labels(text: &str, paths: &[String]) -> Vec<String> {
     let presentations = crate::appshots::presentations(text);
     paths
@@ -931,10 +932,7 @@ impl Composer {
                         cx,
                     );
                 } else {
-                    this.show_appshot_error(
-                        "Could not load the image. Try opening it again.".into(),
-                        cx,
-                    );
+                    this.show_error("Could not load the image. Try opening it again.", cx);
                 }
             })
             .ok();
@@ -1479,7 +1477,6 @@ impl Composer {
                 .call(methods::BEGIN_QUEUED_MESSAGE_EDIT, params)
                 .await;
             let mut loaded_attachments = Vec::new();
-            let mut loaded_appshots = Vec::new();
             if let Ok(reply) = &result
                 && reply.get("outcome").and_then(|v| v.as_str()) == Some("acquired")
             {
@@ -1507,16 +1504,6 @@ impl Composer {
                         None => { load_failed = true; break; }
                     }
                 }
-                if !load_failed {
-                    let paths: Vec<String> = serde_json::from_value(reply["attachments"].clone()).unwrap_or_default();
-                    match crate::appshots::restore_queued_appshots(
-                        reply.get("text").and_then(|v| v.as_str()).unwrap_or_default(),
-                        &paths, &loaded_attachments,
-                    ) {
-                        Ok((ordinary, shots)) => { loaded_attachments = ordinary; loaded_appshots = shots; }
-                        Err(_) => { load_failed = true; }
-                    }
-                }
                 if load_failed {
                     let _ = engine.client().call(methods::FINISH_QUEUED_MESSAGE_EDIT, serde_json::json!({
                         "chatId": chat_id, "id": id, "leaseId": reply.get("leaseId"),
@@ -1524,7 +1511,7 @@ impl Composer {
                     })).await;
                     this.update(cx, |composer, cx| {
                         composer.queue_edit_pending_id = None;
-                        composer.failure = Some("Couldn't load the queued attachments or Appshot context. Check the connection and update the chat host.".into());
+                        composer.failure = Some("Couldn't load the queued attachments. Check the connection and update the chat host.".into());
                         cx.notify();
                     }).ok();
                     return;
@@ -1590,7 +1577,6 @@ impl Composer {
                         composer.swap_in_queued_draft(
                             text,
                             std::mem::take(&mut loaded_attachments),
-                            std::mem::take(&mut loaded_appshots),
                             cx,
                         );
                         composer.start_queue_edit_renewal(engine.clone(), cx);
@@ -1625,7 +1611,6 @@ impl Composer {
         &mut self,
         text: String,
         mut attachments: Vec<crate::attachments::StagedAttachment>,
-        appshots: Vec<crate::appshots::CapturedAppshot>,
         cx: &mut Context<Self>,
     ) {
         self.queue_edit_draft = Some((
@@ -1633,13 +1618,11 @@ impl Composer {
             self.attachments
                 .remove(&self.current_key)
                 .unwrap_or_default(),
-            self.appshots.remove(&self.current_key).unwrap_or_default(),
         ));
         self.displace_attachment_draft();
         crate::attachments::pair_with_chips(&text, &mut attachments);
         self.attachments
             .insert(self.current_key.clone(), attachments);
-        self.appshots.insert(self.current_key.clone(), appshots);
         self.focus_pending = true;
         self.input.update(cx, |input, cx| input.set_text(text, cx));
     }
@@ -1664,7 +1647,7 @@ impl Composer {
         if !self.check_reference_delivery(&text, cx) {
             return true;
         }
-        if text.trim().is_empty() && self.staged().is_empty() && self.staged_appshots().is_empty() {
+        if text.trim().is_empty() && self.staged().is_empty() {
             self.finish_queue_edit("discard", None, cx);
         } else {
             self.finish_queue_edit("commit", Some(text), cx);
@@ -1701,8 +1684,7 @@ impl Composer {
         self.queue_edit_task = None;
         self.queue_edit_renew_task = None;
         self.restore_attachment_draft();
-        if let Some((text, attachments, appshots)) = self.queue_edit_draft.take() {
-            self.appshots.insert(self.current_key.clone(), appshots);
+        if let Some((text, attachments)) = self.queue_edit_draft.take() {
             self.input.update(cx, |input, cx| input.set_text(text, cx));
             self.attachments
                 .insert(self.current_key.clone(), attachments);
@@ -1732,9 +1714,7 @@ impl Composer {
             return;
         };
         let expected = self.queue_edit_base_text_hash.clone();
-        let mut staged = self.staged().to_vec();
-        let staged_appshots = self.staged_appshots().to_vec();
-        staged.extend(staged_appshots.iter().map(|shot| shot.screenshot.clone()));
+        let staged = self.staged().to_vec();
         let mut params = serde_json::json!({
             "chatId": chat_id,
             "id": id,
@@ -1761,11 +1741,6 @@ impl Composer {
                         ).await.map_err(|err| err.to_string())?;
                         paths.push(path);
                     }
-                    let appshot_paths = staged.iter().zip(&paths)
-                        .map(|(attachment, path)| (attachment.id.clone(), path.clone())).collect();
-                    params["text"] = crate::appshots::with_appshots(
-                        params["text"].as_str().unwrap_or_default(), &staged_appshots, &appshot_paths,
-                    ).into();
                     if params["text"].as_str().is_some_and(|text| text.trim().is_empty()) && !paths.is_empty() {
                         params["text"] = crate::attachments::attachment_only_text(&paths).into();
                     }
@@ -2154,14 +2129,9 @@ mod tests {
 
     #[test]
     fn appshot_context_is_hidden_in_clean_and_legacy_queue_rows() {
-        let shot = crate::appshots::tests::shot();
         let paths: Vec<String> = vec!["/host/image.png".into()];
         for user_text in ["inspect this", ""] {
-            let body = crate::appshots::with_appshots(
-                user_text,
-                &[shot.clone()],
-                &std::collections::HashMap::from([(shot.screenshot.id.clone(), paths[0].clone())]),
-            );
+            let body = crate::appshots::tests::legacy_prompt(user_text, &paths[0]);
             let expected = if user_text.is_empty() {
                 crate::attachments::ATTACHMENT_ONLY_TEXT
             } else {
@@ -2177,23 +2147,14 @@ mod tests {
 
     #[test]
     fn attachment_labels_decode_app_names_and_preserve_ordinary_images() {
-        let shot = crate::appshots::tests::shot();
         let paths = vec![
             "/tmp/shot & detail.png".to_owned(),
             "/tmp/reference.png".to_owned(),
         ];
-        let mut shot = shot;
-        shot.app_name = "Notes & Ideas".into();
-        let body = crate::appshots::with_appshots(
-            "look",
-            &[shot.clone()],
-            &[(shot.screenshot.id.clone(), paths[0].clone())]
-                .into_iter()
-                .collect(),
-        );
+        let body = crate::appshots::tests::legacy_prompt("look", &paths[0]);
         assert_eq!(
             super::queue_attachment_labels(&body, &paths),
-            vec!["Notes & Ideas Appshot", "reference.png"]
+            vec!["Safari & Notes Appshot", "reference.png"]
         );
         assert_eq!(
             super::queue_attachment_labels(&body, &["/tmp/other.png".into()]),
@@ -2500,32 +2461,5 @@ mod scroll_tests {
         cx.run_until_parked();
         assert_eq!(transcript.offset().y, px(0.0));
         assert_eq!(queue.max_offset().y, px(0.0));
-    }
-}
-
-#[cfg(test)]
-mod appshot_edit_tests {
-    use super::*;
-    use gpui::{AppContext, TestAppContext};
-
-    #[gpui::test]
-    fn restoring_displaced_draft_keeps_appshots_and_new_captures(cx: &mut TestAppContext) {
-        let state = cx.new(|_| crate::state::AppState::new());
-        let composer = cx.new(|cx| Composer::new(state, cx));
-        composer.update(cx, |composer, cx| {
-            let original = crate::appshots::tests::shot();
-            let mut during_save = original.clone();
-            during_save.id = "during-save".into();
-            composer.queue_edit_draft = Some(("draft".into(), vec![], vec![original]));
-            composer.editing_queued = Some("row".into());
-            composer.queue_edit_finishing = true;
-            composer.stage_appshot(during_save, cx);
-            assert!(composer.staged_appshots().is_empty());
-            composer.clear_queue_edit_local(cx);
-            assert_eq!(composer.input.read(cx).text(), "draft");
-            assert_eq!(composer.staged_appshots().len(), 2);
-            assert_eq!(composer.staged_appshots()[1].id, "during-save");
-            assert!(composer.editing_queued.is_none());
-        });
     }
 }

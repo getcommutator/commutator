@@ -551,9 +551,8 @@ mod tests {
                 assert_eq!(shell.state.read(cx).chats.len(), 1, "no row yet");
                 // A draft cannot keep it: no row could reopen it.
                 let composer = shell.side_chats[&id].composer.clone();
-                composer.update(cx, |composer, cx| {
-                    composer.stage_appshot(crate::appshots::tests::shot(), cx)
-                });
+                let input = composer.read(cx).input.clone();
+                input.update(cx, |input, cx| input.set_text("draft", cx));
                 shell.close_right_surface(RightSurface::SideChat(id), window, cx);
                 assert!(!shell.side_chats.contains_key(&id));
             })
@@ -656,9 +655,8 @@ mod tests {
                 assert!(shell.overlay_owns_keyboard(cx));
                 assert!(shell.open_side_chat_pickers(cx).is_some());
                 // Closing the tab with a draft keeps it for the reopen.
-                composer.update(cx, |composer, cx| {
-                    composer.stage_appshot(crate::appshots::tests::shot(), cx)
-                });
+                let input = composer.read(cx).input.clone();
+                input.update(cx, |input, cx| input.set_text("draft", cx));
                 shell.close_right_surface(RightSurface::SideChat(id), window, cx);
                 let listed = |shell: &Shell, cx: &App| {
                     shell
