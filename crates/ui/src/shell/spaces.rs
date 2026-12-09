@@ -4917,21 +4917,31 @@ impl Shell {
                 let ix = block;
                 block += 1;
                 match frame.lifted {
-                    // The row itself at the pointer, over the menu, looking
-                    // as it does in place; a placeholder holds its slot.
+                    // The row itself at the pointer, over the menu: lifted
+                    // on the card's glass (blurred, so nothing shows through)
+                    // with a shadow. A placeholder rides to the slot it lands
+                    // in.
                     Some((lifted, at)) if lifted == ix => div()
+                        .relative()
+                        .top(px(frame.offsets[ix]))
                         .h(px(popover::PICKER_ROW_HEIGHT))
                         .flex_none()
-                        .rounded(px(Theme::CONTROL_RADIUS))
+                        .rounded(px(popover::MENU_ITEM_RADIUS))
                         .border_1()
                         .border_color(theme.border)
                         .bg(crate::theme::wash(0.04))
                         .child(
                             gpui::deferred(
-                                // The row as it is, only moved.
-                                gpui::anchored()
-                                    .position(at)
-                                    .child(div().w(px(width)).child(element)),
+                                gpui::anchored().position(at).child(crate::frost::frosted(
+                                    popover::MENU_ITEM_RADIUS,
+                                    20.0,
+                                    div()
+                                        .w(px(width))
+                                        .rounded(px(popover::MENU_ITEM_RADIUS))
+                                        .bg(popover::surface_bg(theme))
+                                        .shadow_lg()
+                                        .child(element),
+                                )),
                             )
                             .with_priority(2),
                         )
