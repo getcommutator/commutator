@@ -26,6 +26,7 @@ pub mod composer;
 pub mod devices;
 pub mod files;
 pub mod harnesses;
+pub mod labs;
 pub mod mcp;
 pub mod notifications;
 pub mod shortcuts;

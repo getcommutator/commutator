@@ -593,12 +593,14 @@ pub enum SettingsSection {
     #[default]
     General,
     Appshots,
+    /// Experimental features (Settings → Labs).
+    Labs,
     Archived,
 }
 
 impl SettingsSection {
     /// Sections shown in Settings. `Agents` is a legacy Accounts route alias.
-    pub const ALL: [SettingsSection; 13] = [
+    pub const ALL: [SettingsSection; 14] = [
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Notifications,
@@ -611,6 +613,7 @@ impl SettingsSection {
         SettingsSection::Files,
         SettingsSection::Browser,
         SettingsSection::Appshots,
+        SettingsSection::Labs,
         SettingsSection::Archived,
     ];
 
@@ -656,6 +659,7 @@ impl SettingsSection {
             SettingsSection::Shortcuts => "shortcuts",
             SettingsSection::General => "general",
             SettingsSection::Appshots => "appshots",
+            SettingsSection::Labs => "labs",
             SettingsSection::Archived => "archived",
         }
     }
@@ -676,6 +680,7 @@ impl SettingsSection {
             "shortcuts" => SettingsSection::Shortcuts,
             "general" | "conversations" => SettingsSection::General,
             "appshots" => SettingsSection::Appshots,
+            "labs" => SettingsSection::Labs,
             "archived" => SettingsSection::Archived,
             _ => return None,
         })
@@ -704,6 +709,7 @@ impl SettingsSection {
             SettingsSection::Shortcuts => "Shortcuts",
             SettingsSection::General => "General",
             SettingsSection::Appshots => "Appshots",
+            SettingsSection::Labs => "Labs",
             SettingsSection::Archived => "Archived sessions",
         }
     }
@@ -6225,6 +6231,7 @@ impl Shell {
                     .get_or_insert_with(|| cx.new(BrowserSettingsPage::new));
                 page.clone().into_any_element()
             }
+            SettingsSection::Labs => settings::labs::page(Theme::of(cx)),
             SettingsSection::Archived => {
                 if self.archived_page.is_none() {
                     let state = self.state.clone();
@@ -8217,6 +8224,7 @@ impl Shell {
             SettingsSection::Shortcuts => icons::KEYBOARD,
             SettingsSection::General => icons::SETTINGS,
             SettingsSection::Appshots => icons::MONITOR,
+            SettingsSection::Labs => icons::MAGIC_STICK_3,
             SettingsSection::Archived => icons::ARCHIVE_MINIMALISTIC,
         };
         settings::widgets::scroll_faded(
@@ -18451,6 +18459,7 @@ mod settings_modal_regressions {
             ("settings/files", SettingsSection::Files),
             ("settings/browser", SettingsSection::Browser),
             ("settings/appshots", SettingsSection::Appshots),
+            ("settings/labs", SettingsSection::Labs),
             ("settings/archived", SettingsSection::Archived),
         ] {
             assert_eq!(
