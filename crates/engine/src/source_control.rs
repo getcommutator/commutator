@@ -4926,15 +4926,24 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
     async fn a_branch_without_a_pull_request_costs_one_gh_run() {
         // (It cost two: an `owner:branch` selector `gh` can't match, then the
         // branch's own name.)
+        // The first lookup also asks once whether the repository is a fork
+        // (its PRs would be in the parent); that answer is cached.
         let source = source("feature/status", "acme", Some("main"));
-        let runner = FakeProcessRunner::with_responses([command_success(b"[]".to_vec())]);
+        let runner = FakeProcessRunner::with_responses([
+            command_success(b"[]".to_vec()),
+            command_success(b"\n".to_vec()),
+            command_success(b"[]".to_vec()),
+        ]);
         let github = GitHubCli::with_runner(runner.clone());
 
         assert_eq!(github.find_for_branch(&source).await.unwrap(), None);
+        assert_eq!(github.find_for_branch(&source).await.unwrap(), None);
 
         let requests = runner.requests();
-        assert_eq!(requests.len(), 1);
+        assert_eq!(requests.len(), 3);
         assert_eq!(requests[0].args[3], "feature/status");
+        assert_eq!(requests[1].args[..2], ["repo", "view"]);
+        assert_eq!(requests[2].args[3], "feature/status");
     }
 
     #[tokio::test]
