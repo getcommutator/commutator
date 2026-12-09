@@ -1574,10 +1574,18 @@ impl BranchHeadContext {
             .or_else(|| upstream_ref.as_deref().and_then(remote_from_upstream));
         let remote_url = non_empty(remote_url).map(str::to_owned);
         let parsed_remote = remote_url.as_deref().and_then(parse_git_remote);
+        // `git checkout -b fix/x origin/develop` tracks develop: on origin a
+        // differently named upstream is the base the branch came from, not
+        // where it's pushed, and taking it found develop's release PR.
+        // ponytail: "origin" stands for the primary remote; a fork's remote
+        // (gh pr checkout) keeps its published name.
         let upstream_branch = upstream_ref
             .as_deref()
-            .and_then(|upstream| branch_from_upstream(upstream, remote_name.as_deref()));
-        let head_branch = upstream_branch.unwrap_or(&local_branch).to_owned();
+            .and_then(|upstream| branch_from_upstream(upstream, remote_name.as_deref()))
+            .filter(|upstream| *upstream == local_branch || remote_name.as_deref() != Some("origin"))
+            .map(str::to_owned);
+        let upstream_ref = upstream_ref.filter(|_| upstream_branch.is_some());
+        let head_branch = upstream_branch.unwrap_or_else(|| local_branch.clone());
 
         // Branch names only: `gh pr list --head` doesn't take `owner:branch`
         // (it matched nothing, and cost a `gh` run on every lookup). The
@@ -5223,6 +5231,18 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
             context.head_selectors,
             ["published-name"]
         );
+    }
+
+    #[test]
+    fn base_branch_upstream_on_origin_is_not_the_head() {
+        let context = BranchHeadContext::resolve(
+            "fix/x",
+            Some("origin/develop"),
+            Some("origin"),
+            Some("git@gitlab.com:acme/mono.git"),
+        );
+        assert_eq!(context.head_branch, "fix/x");
+        assert_eq!(context.head_selectors, ["fix/x"]);
     }
 
     #[test]
