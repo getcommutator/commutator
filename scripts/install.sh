@@ -46,10 +46,22 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 curl -fsSL "$URL" -o "$TMP/commutator.tar.gz"
 tar -xzf "$TMP/commutator.tar.gz" -C "$TMP"
-mkdir -p "$BIN_DIR"
+# The layout `commutator update` (and Update in the desktop's Devices)
+# replaces: app/<version>/commutator, app/current pointing at it, and the
+# service and PATH both going through `current`. A plain binary can't update.
+APP_ROOT="$HOME/.commutator/app"
+VERSION=$("$TMP/commutator" --version | awk '{print $2}')
+[ -n "$VERSION" ] || die "the downloaded build didn't say its version"
+case "$VERSION" in
+  *-[Bb][Ee][Tt][Aa]*) DIR="beta-$VERSION" ;;
+  *) DIR="$VERSION" ;;
+esac
+mkdir -p "$APP_ROOT/$DIR" "$BIN_DIR"
+install -m 755 "$TMP/commutator" "$APP_ROOT/$DIR/commutator"
 # Stop a running service first: its binary is about to be replaced.
 systemctl --user stop commutator.service 2>/dev/null || true
-install -m 755 "$TMP/commutator" "$BIN_DIR/commutator"
+ln -sfn "$APP_ROOT/$DIR" "$APP_ROOT/current"
+ln -sf "$APP_ROOT/current/commutator" "$BIN_DIR/commutator"
 "$BIN_DIR/commutator" --version
 
 if [ -n "$CODE" ]; then

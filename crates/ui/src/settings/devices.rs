@@ -782,6 +782,8 @@ impl Render for DevicesPage {
                     r.state == UpdateState::InProgress
                 });
             let mut can_update = false;
+            // Its own line under the meta: a reason can run long.
+            let mut update_note: Option<String> = None;
             if let Some(status) = update {
                 let failed = status.update.as_ref().filter(|r| {
                     matches!(r.state, UpdateState::Failed | UpdateState::RolledBack)
@@ -809,14 +811,7 @@ impl Render for DevicesPage {
                 } else {
                     None
                 };
-                if let Some(note) = note {
-                    meta.push(
-                        div()
-                            .text_color(theme.warning_muted)
-                            .child(SharedString::from(note))
-                            .into_any_element(),
-                    );
-                }
+                update_note = note;
             }
             let update_id = device.id.clone();
             // Presence only says something about other devices.
@@ -843,7 +838,18 @@ impl Render for DevicesPage {
                         .flex_1()
                         .min_w(px(160.0))
                         .child(widgets::row_title(&theme, device.name.clone()))
-                        .child(widgets::meta_line(&theme, meta)),
+                        .child(widgets::meta_line(&theme, meta))
+                        .when_some(update_note, |el, note| {
+                            el.child(widgets::meta_line(
+                                &theme,
+                                vec![
+                                    div()
+                                        .text_color(theme.warning_muted)
+                                        .child(SharedString::from(note))
+                                        .into_any_element(),
+                                ],
+                            ))
+                        }),
                 )
                 .child(
                     div()
