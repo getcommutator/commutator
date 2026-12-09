@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// A project springing to a new slot (Shepherd's `reorder::SLIDE`).
-const SLIDE: Duration = Duration::from_millis(380);
+pub(super) const SLIDE: Duration = Duration::from_millis(380);
 /// How long a dropped order is shown, at most, before the list's own is it.
 const PENDING: Duration = Duration::from_millis(1500);
 
@@ -78,7 +78,7 @@ pub(super) struct ProjectReorder {
     /// The list's left edge and top in the window, its width, and the
     /// pointer, as last seen.
     origin: gpui::Point<Pixels>,
-    width: f32,
+    pub(super) width: f32,
     pointer_y: f32,
     /// Each project's top in the list as last laid out, before any slide.
     tops: HashMap<String, f32>,
@@ -393,6 +393,7 @@ impl Shell {
                 .layout(&blocks, SIDEBAR_LIST_GAP, cx.has_active_drag(), now, over);
         if frame.moving {
             self.motion_active.set(true);
+            self.sidebar_moving.set(true);
         }
         if let Some(dropped) = frame.dropped {
             if dropped.unfold {

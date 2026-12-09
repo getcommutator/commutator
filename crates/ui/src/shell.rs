@@ -1929,15 +1929,22 @@ struct SidebarPane {
 }
 
 impl Render for SidebarPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::transcript::record_view_frame("sidebar");
         let Some(shell) = self.shell.upgrade() else {
             return div().into_any_element();
         };
-        let inner = shell.update(cx, |shell, cx| {
+        let (inner, moving) = shell.update(cx, |shell, cx| {
             let theme = Theme::of(cx).clone();
-            shell.render_chat_sidebar(&theme, cx)
+            shell.sidebar_moving.set(false);
+            let inner = shell.render_chat_sidebar(&theme, cx);
+            (inner, shell.sidebar_moving.get())
         });
+        // This view renders after the Shell's own frame request, so a drag
+        // landing in the sidebar asks for its next frames here.
+        if moving {
+            window.request_animation_frame();
+        }
         div().size_full().child(inner).into_any_element()
     }
 }
@@ -2125,6 +2132,8 @@ pub struct Shell {
     /// A Projects sidebar project being dragged to a new place, and its
     /// rows springing around it.
     project_reorder: std::rc::Rc<std::cell::RefCell<project_reorder::ProjectReorder>>,
+    /// The sidebar filter menu's own project drag (its rows, not the sidebar's).
+    spaces_menu_reorder: std::rc::Rc<std::cell::RefCell<project_reorder::ProjectReorder>>,
     /// Global confirmation/error dialog for the Changes-pane trash action. The
     /// RPC task is retained separately so rerenders do not cancel it.
     discard_working_tree: Option<DiscardWorkingTreeFlow>,
@@ -2376,6 +2385,9 @@ pub struct Shell {
     /// Set by [`Shell::eval_tween`] when any tween is mid-flight this frame;
     /// render schedules the next animation frame off it.
     motion_active: std::cell::Cell<bool>,
+    /// Something in the (cached) sidebar pane still moves: a project reorder
+    /// in flight. Its view keeps frames coming ([`SidebarPane`]).
+    sidebar_moving: std::cell::Cell<bool>,
     /// All pane masks and chrome evaluate animation at the same frame time.
     /// A slow render must not give the native page and its titlebar different widths.
     render_time: Option<std::time::Instant>,
@@ -2642,6 +2654,7 @@ impl Shell {
             new_worktree: None,
             new_worktree_device: Default::default(),
             project_reorder: Default::default(),
+            spaces_menu_reorder: Default::default(),
             discard_working_tree: None,
             discard_working_tree_task: None,
             space_menu: popover::Popup::default(),
@@ -2760,6 +2773,7 @@ impl Shell {
             terminal_drag_anchor: None,
             reduced_motion: false,
             motion_active: std::cell::Cell::new(false),
+            sidebar_moving: std::cell::Cell::new(false),
             render_time: None,
             #[cfg(test)]
             test_time: None,

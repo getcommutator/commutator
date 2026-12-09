@@ -3381,24 +3381,6 @@ fn sidebar_count_badge(theme: &Theme, count: usize) -> gpui::Div {
         .child(SharedString::from(count.to_string()))
 }
 
-/// A project row of the sidebar filter being dragged to a new place.
-#[derive(Clone)]
-pub(super) struct SpacesMenuDrag {
-    key: String,
-    label: SharedString,
-}
-
-impl Render for SpacesMenuDrag {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::of(cx).for_popup();
-        popover::popover_card(&theme)
-            .px(px(Theme::SPACE_SM))
-            .text_size(crate::typography::ui_rems(13.0))
-            .text_color(theme.text)
-            .child(self.label.clone())
-    }
-}
-
 /// `order` (the projects as the filter lists them now) ahead of the
 /// `previous` order's other keys, which keep their places after.
 fn reordered_space_order(order: Vec<String>, previous: &[String]) -> Vec<String> {
@@ -4887,32 +4869,84 @@ impl Shell {
         cx.notify();
     }
 
-    /// A filter row dropped on another: the dragged project takes the target's
-    /// place in `space_order`, which the Projects sidebar and the composer's
-    /// project picker sort by too.
-    fn drop_spaces_menu_row(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
-        let mut order: Vec<String> = self
-            .spaces_menu_rows(cx)
-            .into_iter()
-            .filter_map(|row| match row {
-                SpacesMenuRow::Space(id) => Some(self.space_row_key(&id, cx)),
-                _ => None,
-            })
+    /// The filter's rows moved as a drag has them, as the Projects sidebar
+    /// moves its projects ([`super::project_reorder`]): the lifted row follows
+    /// the pointer within the project rows, a placeholder holds its slot and
+    /// the others spring around it. A drop writes `space_order`, which the
+    /// Projects sidebar and the composer's project picker sort by too.
+    fn reorder_spaces_menu_rows(
+        &mut self,
+        rows: Vec<(Option<String>, AnyElement)>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let blocks: Vec<(String, f32)> = rows
+            .iter()
+            .filter_map(|(key, _)| key.clone().map(|key| (key, popover::PICKER_ROW_HEIGHT)))
             .collect();
-        let (Some(from_ix), Some(to_ix)) = (
-            order.iter().position(|k| k == from),
-            order.iter().position(|k| k == to),
-        ) else {
-            return;
+        let now = self.render_time.unwrap_or_else(std::time::Instant::now);
+        let over = if self.reduced_motion {
+            std::time::Duration::ZERO
+        } else {
+            super::project_reorder::SLIDE
         };
-        if from_ix == to_ix {
-            return;
+        let frame = self.spaces_menu_reorder.borrow_mut().layout(
+            &blocks,
+            2.0,
+            cx.has_active_drag(),
+            now,
+            over,
+        );
+        if frame.moving {
+            self.motion_active.set(true);
+            self.sidebar_moving.set(true);
         }
-        let key = order.remove(from_ix);
-        order.insert(to_ix, key);
-        self.settings.space_order = reordered_space_order(order, &self.settings.space_order);
-        self.schedule_save(cx);
-        cx.notify();
+        if let Some(order) = frame.dropped.and_then(|dropped| dropped.order) {
+            self.settings.space_order = reordered_space_order(order, &self.settings.space_order);
+            self.schedule_save(cx);
+            self.motion_active.set(true);
+            cx.notify();
+        }
+        let width = self.spaces_menu_reorder.borrow().width;
+        let mut block = 0;
+        rows.into_iter()
+            .map(|(key, element)| {
+                if key.is_none() {
+                    return element;
+                }
+                let ix = block;
+                block += 1;
+                match frame.lifted {
+                    // The row itself at the pointer, over the menu, looking
+                    // as it does in place; a placeholder holds its slot.
+                    Some((lifted, at)) if lifted == ix => div()
+                        .h(px(popover::PICKER_ROW_HEIGHT))
+                        .flex_none()
+                        .rounded(px(Theme::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(crate::theme::wash(0.04))
+                        .child(
+                            gpui::deferred(
+                                // The row as it is, only moved.
+                                gpui::anchored()
+                                    .position(at)
+                                    .child(div().w(px(width)).child(element)),
+                            )
+                            .with_priority(2),
+                        )
+                        .into_any_element(),
+                    _ => match frame.offsets[ix] {
+                        0.0 => element,
+                        offset => div()
+                            .relative()
+                            .top(px(offset))
+                            .child(element)
+                            .into_any_element(),
+                    },
+                }
+            })
+            .collect()
     }
 
     fn activate_spaces_menu_row(&mut self, row: SpacesMenuRow, cx: &mut Context<Self>) {
@@ -6009,6 +6043,67 @@ impl Shell {
             })
             .collect();
 
+        // Each row, with the project key it drags by (unless a search has the
+        // list ranked by match).
+        let rows: Vec<(Option<String>, AnyElement)> = details
+            .into_iter()
+            .zip(icons)
+            .enumerate()
+            .map(|(ix, ((row, label, space, offline, selected), art))| {
+                let menu_space = match &row {
+                    SpacesMenuRow::Space(id) => Some(id.clone()),
+                    _ => None,
+                };
+                let drag_key = space
+                    .as_ref()
+                    .filter(|_| reorderable)
+                    .map(commutator_proto::view::project_key);
+                let activate = row;
+                let element = popover::picker_row(
+                    theme,
+                    selected,
+                    ix == active,
+                    format!("spaces-menu-row-{ix}"),
+                )
+                .id(("spaces-menu-row", ix))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.activate_spaces_menu_row(activate.clone(), cx);
+                }))
+                .when_some(menu_space, |el, space_id| {
+                    el.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            this.space_menu.open((space_id.clone(), event.position));
+                            cx.notify();
+                        }),
+                    )
+                })
+                .child(popover::picker_icon_slot(art))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                // Disconnected glyph, not the word (user request).
+                .when(offline, |el| {
+                    el.child(
+                        icon(icons::WIFI_OFF)
+                            .size(px(12.0))
+                            .flex_none()
+                            .text_color(theme.warning.opacity(0.8)),
+                    )
+                });
+                // No check glyph — the selected row's glass plate is the
+                // selection signal.
+                let element = match &drag_key {
+                    Some(key) => super::project_reorder::draggable(
+                        element,
+                        &self.spaces_menu_reorder,
+                        key,
+                    ),
+                    None => element,
+                };
+                (drag_key, element.into_any_element())
+            })
+            .collect();
+        let rows = self.reorder_spaces_menu_rows(rows, theme, cx);
+
         let list = popover::menu_scroll_host("spaces-menu-list-host")
             .on_hover(cx.listener(Self::on_spaces_menu_list_hover))
             .child(popover::faded_menu_list(
@@ -6019,70 +6114,7 @@ impl Shell {
                     .gap(px(2.0))
                     // Same scroll budget as the composer project menu.
                     .max_h(px(224.0))
-                    .children(details.into_iter().zip(icons).enumerate().map(
-                        |(ix, ((row, label, space, offline, selected), art))| {
-                            let menu_space = match &row {
-                                SpacesMenuRow::Space(id) => Some(id.clone()),
-                                _ => None,
-                            };
-                            // Projects drag into the sidebar's order, unless a
-                            // search has the list ranked by match.
-                            let drag_key = space
-                                .as_ref()
-                                .filter(|_| reorderable)
-                                .map(commutator_proto::view::project_key);
-                            let drag_label = label.clone();
-                            let activate = row;
-                            popover::picker_row(
-                                theme,
-                                selected,
-                                ix == active,
-                                format!("spaces-menu-row-{ix}"),
-                            )
-                            .id(("spaces-menu-row", ix))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.activate_spaces_menu_row(activate.clone(), cx);
-                            }))
-                            .when_some(menu_space, |el, space_id| {
-                                el.on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                        this.space_menu.open((space_id.clone(), event.position));
-                                        cx.notify();
-                                    }),
-                                )
-                            })
-                            .when_some(drag_key, |el, key| {
-                                let over = theme.glass_hover();
-                                el.on_drag(
-                                    SpacesMenuDrag {
-                                        key: key.clone(),
-                                        label: drag_label,
-                                    },
-                                    |drag, _, _, cx| cx.new(|_| drag.clone()),
-                                )
-                                .drag_over::<SpacesMenuDrag>(move |style, _, _, _| style.bg(over))
-                                .on_drop(cx.listener(
-                                    move |this, drag: &SpacesMenuDrag, _, cx| {
-                                        this.drop_spaces_menu_row(&drag.key, &key, cx);
-                                    },
-                                ))
-                            })
-                            .child(popover::picker_icon_slot(art))
-                            .child(div().flex_1().min_w_0().truncate().child(label))
-                            // Disconnected glyph, not the word (user request).
-                            .when(offline, |el| {
-                                el.child(
-                                    icon(icons::WIFI_OFF)
-                                        .size(px(12.0))
-                                        .flex_none()
-                                        .text_color(theme.warning.opacity(0.8)),
-                                )
-                            })
-                            // No check glyph — the selected row's glass plate
-                            // is the selection signal.
-                        },
-                    )),
+                    .children(rows),
             ))
             .children(scrollbar);
 
