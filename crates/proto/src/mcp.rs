@@ -71,6 +71,25 @@ pub struct McpPreset {
     /// redirecting to `McpServersSnapshot::client_redirect_uri` (Slack).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub client_required: bool,
+    /// A local (stdio) preset's program and arguments, run on the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+}
+
+impl McpPreset {
+    /// Points `req` at this preset's server: name, transport, address or
+    /// command, and how it signs in.
+    pub fn fill(&self, req: &mut UpsertMcpServerRequest) {
+        req.name = self.name.clone();
+        req.preset = Some(self.id.clone());
+        req.transport = self.transport;
+        req.url = (!self.url.is_empty()).then(|| self.url.clone());
+        req.command = self.command.clone();
+        req.args = self.args.clone();
+        req.auth_kind = self.auth_kind;
+    }
 }
 
 /// Redacted view of a configured MCP server (never carries secret values).

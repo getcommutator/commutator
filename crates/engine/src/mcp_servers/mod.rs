@@ -1077,7 +1077,7 @@ mod tests {
     async fn rpc_upsert_enable_disconnect_delete_and_watch() {
         let (_dir, mgr) = local_manager();
         let mut rx = mgr.watch_snapshot();
-        assert_eq!(rx.borrow().presets.len(), 10);
+        assert_eq!(rx.borrow().presets.len(), 11);
 
         // Upsert bearer remote server via RPC
         let reply = mgr

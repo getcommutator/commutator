@@ -1,8 +1,9 @@
-//! Built-in catalog of official remote MCP server presets.
+//! Built-in catalog of MCP server presets: official remote servers, plus
+//! local ones a device runs (Cua Driver).
 
 use commutator_proto::{McpAuthKind, McpPreset, McpTransport};
 
-/// Predefined catalog of popular official remote MCP servers.
+/// Predefined catalog of popular official remote MCP servers and local ones.
 ///
 /// Every one signs in with no app of the person's own: its OAuth server
 /// registers Commutator's client itself (RFC 7591), each checked on 2026-11-23 by
@@ -24,6 +25,8 @@ pub fn default_presets() -> Vec<McpPreset> {
             icon: "linear".into(),
             header_name: None,
             client_required: false,
+            command: None,
+            args: Vec::new(),
         },
         McpPreset {
             id: "notion".into(),
@@ -37,6 +40,8 @@ pub fn default_presets() -> Vec<McpPreset> {
             icon: "notion".into(),
             header_name: None,
             client_required: false,
+            command: None,
+            args: Vec::new(),
         },
         McpPreset {
             id: "sentry".into(),
@@ -51,6 +56,8 @@ pub fn default_presets() -> Vec<McpPreset> {
             icon: "sentry".into(),
             header_name: None,
             client_required: false,
+            command: None,
+            args: Vec::new(),
         },
         McpPreset {
             id: "atlassian".into(),
@@ -65,6 +72,8 @@ pub fn default_presets() -> Vec<McpPreset> {
             icon: "atlassian".into(),
             header_name: None,
             client_required: false,
+            command: None,
+            args: Vec::new(),
         },
         McpPreset {
             id: "stripe".into(),
@@ -79,6 +88,8 @@ pub fn default_presets() -> Vec<McpPreset> {
             icon: "stripe".into(),
             header_name: None,
             client_required: false,
+            command: None,
+            args: Vec::new(),
         },
         McpPreset {
             id: "supabase".into(),
@@ -93,6 +104,8 @@ pub fn default_presets() -> Vec<McpPreset> {
             icon: "supabase".into(),
             header_name: None,
             client_required: false,
+            command: None,
+            args: Vec::new(),
         },
         McpPreset {
             id: "vercel".into(),
@@ -107,6 +120,8 @@ pub fn default_presets() -> Vec<McpPreset> {
             icon: "vercel".into(),
             header_name: None,
             client_required: false,
+            command: None,
+            args: Vec::new(),
         },
         McpPreset {
             id: "cloudflare".into(),
@@ -121,6 +136,8 @@ pub fn default_presets() -> Vec<McpPreset> {
             icon: "cloudflare".into(),
             header_name: None,
             client_required: false,
+            command: None,
+            args: Vec::new(),
         },
         McpPreset {
             id: "posthog".into(),
@@ -135,6 +152,8 @@ pub fn default_presets() -> Vec<McpPreset> {
             icon: "posthog".into(),
             header_name: None,
             client_required: false,
+            command: None,
+            args: Vec::new(),
         },
         McpPreset {
             id: "context7".into(),
@@ -149,6 +168,25 @@ pub fn default_presets() -> Vec<McpPreset> {
             icon: "context7".into(),
             header_name: None,
             client_required: false,
+            command: None,
+            args: Vec::new(),
+        },
+        McpPreset {
+            id: "cua-driver".into(),
+            name: "Cua Driver".into(),
+            description: "Operate native apps on this device: read their windows, click, type \
+                          and verify. Needs cua-driver installed and its macOS permissions."
+                .into(),
+            category: "Computer Use".into(),
+            url: String::new(),
+            transport: McpTransport::Stdio,
+            auth_kind: McpAuthKind::None,
+            docs_url: "https://cua.ai/docs/cua-driver".into(),
+            icon: "cua-driver".into(),
+            header_name: None,
+            client_required: false,
+            command: Some("cua-driver".into()),
+            args: vec!["mcp".into()],
         },
     ]
 }
@@ -161,13 +199,17 @@ mod tests {
     #[test]
     fn default_presets_have_unique_ids_and_valid_urls() {
         let presets = default_presets();
-        assert_eq!(presets.len(), 10);
+        assert_eq!(presets.len(), 11);
         let mut ids = HashSet::new();
         for p in &presets {
             assert!(ids.insert(p.id.clone()), "duplicate preset id: {}", p.id);
             assert_ne!(p.id, "commutator");
             assert!(!p.name.trim().is_empty());
             assert!(!p.category.trim().is_empty());
+            if p.transport == McpTransport::Stdio {
+                assert!(p.command.is_some() && p.url.is_empty(), "{}", p.id);
+                continue;
+            }
             assert!(p.url.starts_with("https://"), "bad url for {}: {}", p.id, p.url);
             assert!(
                 p.docs_url.starts_with("https://"),

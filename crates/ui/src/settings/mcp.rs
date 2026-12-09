@@ -1906,15 +1906,12 @@ impl McpPage {
 
 /// A preset as a new server (its address and kind of sign-in its own).
 fn preset_request(preset: &McpPreset) -> UpsertMcpServerRequest {
-    UpsertMcpServerRequest {
-        name: preset.name.clone(),
-        preset: Some(preset.id.clone()),
-        transport: preset.transport,
-        url: (!preset.url.is_empty()).then(|| preset.url.clone()),
-        auth_kind: preset.auth_kind,
+    let mut request = UpsertMcpServerRequest {
         enabled: Some(true),
         ..Default::default()
-    }
+    };
+    preset.fill(&mut request);
+    request
 }
 
 // ---------------------------------------------------------------------------

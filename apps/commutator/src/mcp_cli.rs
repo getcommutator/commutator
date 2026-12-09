@@ -197,11 +197,7 @@ impl Mcp {
                     client_required(&preset.name, &snapshot.client_redirect_uri, &retry)
                 );
             }
-            request.name = preset.name.clone();
-            request.preset = Some(preset.id.clone());
-            request.transport = preset.transport;
-            request.url = Some(preset.url.clone());
-            request.auth_kind = preset.auth_kind;
+            preset.fill(&mut request);
             match preset.auth_kind {
                 McpAuthKind::Bearer => {
                     request.bearer_token =

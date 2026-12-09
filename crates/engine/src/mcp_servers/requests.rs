@@ -303,11 +303,10 @@ impl McpServers {
                 .iter()
                 .find(|p| &p.id == preset)
                 .ok_or_else(|| format!("no MCP preset '{preset}'"))?;
-            req.name = name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| p.name.clone());
-            req.preset = Some(p.id.clone());
-            req.transport = p.transport;
-            req.url = Some(p.url.clone());
-            req.auth_kind = p.auth_kind;
+            p.fill(&mut req);
+            if let Some(name) = name.clone().filter(|n| !n.trim().is_empty()) {
+                req.name = name;
+            }
         } else if let Some(url) = url {
             req.name = server_name(name.as_deref())?;
             req.transport = McpTransport::Http;
