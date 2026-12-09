@@ -799,6 +799,36 @@ impl popover::ScrollRailHost for DevicesPage {
     }
 }
 
+/// A quiet square icon button with its name as a tooltip (a row's Copy ID,
+/// Rename): one prominent action per row, the rest out of the way.
+fn icon_button(
+    theme: &Theme,
+    id: impl Into<gpui::ElementId>,
+    path: &'static str,
+    label: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(30.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.0))
+        .cursor_pointer()
+        .tab_index(0)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .tooltip(widgets::text_tooltip(label))
+        .focus_visible(|s| s.border_2().border_color(theme.accent))
+        .hover(|s| s.bg(theme.glass_hover()))
+        .child(
+            crate::icons::icon(path)
+                .size(px(15.0))
+                .text_color(theme.text_muted),
+        )
+}
+
 /// Human platform label (commutator settings.devices.tsx `platformLabel`).
 pub fn platform_label(platform: &str) -> &str {
     match platform {
@@ -876,18 +906,7 @@ impl Render for DevicesPage {
             let copy_id = device.id.clone();
             let rename_id = device.id.clone();
             let rename_name = device.name.clone();
-            let mut meta: Vec<AnyElement> = vec![
-                div()
-                    .child(SharedString::from(platform_label(&device.platform).to_string()))
-                    .into_any_element(),
-            ];
-            if let Some(version) = device.version.as_deref().filter(|v| !v.is_empty()) {
-                meta.push(
-                    div()
-                        .child(SharedString::from(format!("v{version}")))
-                        .into_any_element(),
-                );
-            }
+            let update_id = device.id.clone();
             // Another device's engine: an update to install, or one under way.
             let update = (!is_local && online)
                 .then(|| remote_updates.get(&device.id))
@@ -896,71 +915,120 @@ impl Render for DevicesPage {
                 || update.and_then(|u| u.update.as_ref()).is_some_and(|r| {
                     r.state == UpdateState::InProgress
                 });
-            let mut can_update = false;
-            // Its own line under the meta: a reason can run long.
-            let mut update_note: Option<String> = None;
-            if let Some(status) = update {
+            let can_update = !updating
+                && update.is_some_and(|status| update_route(status, &device.platform).is_some());
+            // The version, with the one on offer beside it.
+            let latest = update
+                .filter(|status| status.update_available && status.held.is_none())
+                .and_then(|status| status.latest_version.clone());
+            let mut meta: Vec<AnyElement> = vec![
+                div()
+                    .child(SharedString::from(platform_label(&device.platform).to_string()))
+                    .into_any_element(),
+            ];
+            if let Some(version) = device.version.as_deref().filter(|v| !v.is_empty()) {
+                meta.push(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(4.0))
+                        .child(SharedString::from(format!("v{version}")))
+                        .when_some(latest.clone(), |el, latest| {
+                            el.child(div().text_color(theme.text_muted.opacity(0.5)).child("→"))
+                                .child(
+                                    div()
+                                        .text_color(theme.accent)
+                                        .child(SharedString::from(format!("v{latest}"))),
+                                )
+                        })
+                        .into_any_element(),
+                );
+            }
+            if !is_local && !online {
+                meta.push(
+                    div()
+                        .child(SharedString::from(format!(
+                            "Last seen {}",
+                            format_last_seen(device.last_seen_at, now)
+                        )))
+                        .into_any_element(),
+                );
+            }
+            // A line of its own for what needs words: under way, failed, or
+            // why it can't be updated from here.
+            let status_line: Option<(String, gpui::Hsla)> = update.and_then(|status| {
                 let failed = status.update.as_ref().filter(|r| {
                     matches!(r.state, UpdateState::Failed | UpdateState::RolledBack)
                         && status.latest_version.as_deref() == Some(r.target_version.as_str())
                 });
-                let note = if updating {
-                    status
-                        .latest_version
-                        .as_ref()
-                        .map(|v| format!("updating to v{v}…"))
+                if updating {
+                    Some((
+                        match &status.latest_version {
+                            Some(v) => format!("Updating to v{v}. The engine restarts on its own."),
+                            None => "Updating. The engine restarts on its own.".to_string(),
+                        },
+                        theme.text_muted,
+                    ))
                 } else if let Some(report) = failed {
-                    Some(
-                        report
-                            .reason
-                            .clone()
-                            .unwrap_or_else(|| format!("v{} didn't install", report.target_version)),
-                    )
-                } else if status.update_available && status.held.is_none() {
-                    can_update = update_route(status, &device.platform).is_some();
-                    Some(match (&status.latest_version, &status.cannot_apply_reason) {
-                        (_, Some(reason)) if !can_update => reason.clone(),
-                        (Some(v), _) => format!("v{v} available"),
-                        (None, _) => "update available".to_string(),
-                    })
+                    Some((
+                        report.reason.clone().unwrap_or_else(|| {
+                            format!("v{} didn't install.", report.target_version)
+                        }),
+                        theme.danger_muted,
+                    ))
+                } else if latest.is_some() && !can_update {
+                    status
+                        .cannot_apply_reason
+                        .clone()
+                        .map(|reason| (reason, theme.text_muted))
                 } else {
                     None
-                };
-                update_note = note;
-            }
-            let update_id = device.id.clone();
-            // Presence only says something about other devices.
-            if !is_local {
-                meta.push(
-                    if online {
-                        div()
-                            .text_color(theme.success_muted)
-                            .child(SharedString::from("Online"))
-                            .into_any_element()
-                    } else {
-                        div()
-                            .child(SharedString::from(format!(
-                                "Last seen {}",
-                                format_last_seen(device.last_seen_at, now)
-                            )))
-                            .into_any_element()
-                    },
-                );
-            }
+                }
+            });
+            let icon = match device.platform.as_str() {
+                "macos" | "darwin" => crate::icons::LAPTOP,
+                "linux" => crate::icons::REMOTE_SERVER,
+                "ios" | "android" => crate::icons::SMARTPHONE,
+                _ => crate::icons::MONITOR,
+            };
             widgets::card_row(&theme, first)
+                .flex_nowrap()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(widgets::row_tile(&theme, icon))
+                        // Presence, for other devices: green when it's there.
+                        .when(!is_local, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .right(px(1.0))
+                                    .bottom(px(7.0))
+                                    .size(px(7.0))
+                                    .rounded_full()
+                                    .bg(if online {
+                                        theme.success
+                                    } else {
+                                        theme.text_muted.opacity(0.35)
+                                    }),
+                            )
+                        }),
+                )
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(160.0))
+                        .min_w_0()
                         .child(widgets::row_title(&theme, device.name.clone()))
                         .child(widgets::meta_line(&theme, meta))
-                        .when_some(update_note, |el, note| {
+                        .when_some(status_line, |el, (line, color)| {
                             el.child(widgets::meta_line(
                                 &theme,
                                 vec![
                                     div()
-                                        .text_color(theme.warning_muted)
-                                        .child(SharedString::from(note))
+                                        .text_color(color)
+                                        .child(SharedString::from(line))
                                         .into_any_element(),
                                 ],
                             ))
@@ -971,18 +1039,21 @@ impl Render for DevicesPage {
                         .flex_none()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(px(2.0))
                         .when(updating, |el| {
-                            el.child(crate::loaders::ring_spinner(
-                                SharedString::from(format!("device-updating-{ix}")),
-                                16.0,
-                                theme.text_muted,
-                            ))
+                            el.child(
+                                div().px(px(8.0)).child(crate::loaders::ring_spinner(
+                                    SharedString::from(format!("device-updating-{ix}")),
+                                    16.0,
+                                    theme.text_muted,
+                                )),
+                            )
                         })
-                        .when(can_update && !updating, |el| {
+                        .when(can_update, |el| {
                             el.child(
                                 widgets::text_action(&theme, widgets::ActionTone::Filled, "Update")
                                     .id(("device-update", ix))
+                                    .mr(px(4.0))
                                     .tab_index(0)
                                     .role(gpui::Role::Button)
                                     .aria_label(format!("Update the engine on {}", device.name))
@@ -993,29 +1064,18 @@ impl Render for DevicesPage {
                             )
                         })
                         .child(
-                            widgets::text_action(
+                            icon_button(
                                 &theme,
-                                widgets::ActionTone::Quiet,
-                                if id_copied { "Copied" } else { "Copy ID" },
+                                ("device-id", ix),
+                                if id_copied { crate::icons::CHECK } else { crate::icons::COPY },
+                                if id_copied { "Copied" } else { "Copy device ID" },
                             )
-                            .id(("device-id", ix))
-                            .tab_index(0)
-                            .role(gpui::Role::Button)
-                            .aria_label(format!("Copy device ID {}", device.id))
-                            .focus_visible(|s| s.border_2().border_color(theme.accent))
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.copy_id(copy_id.clone(), cx);
-                                },
-                            )),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_id(copy_id.clone(), cx);
+                            })),
                         )
                         .child(
-                            widgets::text_action(&theme, widgets::ActionTone::Filled, "Rename")
-                                .id(("device-rename", ix))
-                                .tab_index(0)
-                                .role(gpui::Role::Button)
-                                .aria_label(format!("Rename {}", device.name))
-                                .focus_visible(|s| s.border_2().border_color(theme.accent))
+                            icon_button(&theme, ("device-rename", ix), crate::icons::PEN, "Rename")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_rename(rename_id.clone(), rename_name.clone(), cx);
                                 })),
@@ -1055,7 +1115,7 @@ impl Render for DevicesPage {
         engine_meta.push(
             if engine_stale.is_some() {
                 div()
-                    .text_color(theme.warning_muted)
+                    .text_color(theme.accent)
                     .child(SharedString::from("a newer engine is installed"))
                     .into_any_element()
             } else {
@@ -1066,10 +1126,13 @@ impl Render for DevicesPage {
             },
         );
         let engine_row = widgets::card_row(&theme, local.is_empty())
+            .flex_nowrap()
+            .gap(px(12.0))
+            .child(widgets::row_tile(&theme, crate::icons::COMMUTATOR_LOGO))
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(160.0))
+                    .min_w_0()
                     .child(widgets::row_title(&theme, "Engine"))
                     .child(widgets::meta_line(&theme, engine_meta))
                     .when_some(engine_stale, |el, working| {
@@ -1091,12 +1154,14 @@ impl Render for DevicesPage {
                     } else {
                         widgets::ActionTone::Quiet
                     },
-                    "Reload engine",
+                    "Reload",
                 )
                 .id("engine-reload")
+                .flex_none()
                 .tab_index(0)
                 .role(gpui::Role::Button)
                 .aria_label("Reload engine")
+                .tooltip(widgets::text_tooltip("Restart this device's engine"))
                 .focus_visible(|s| s.border_2().border_color(theme.accent))
                 .on_click(cx.listener(|this, _, _, cx| this.reload_engine(cx))),
             )
@@ -1113,104 +1178,71 @@ impl Render for DevicesPage {
         // the server joins the account's workspace, not this one.
         let local_scope = workspace_scope == Some(WorkspaceScope::Local);
         let show_others = !local_scope || signed_in;
-        let add_server_row = signed_in.then(
-            || {
-                let minting = self.pair_task.is_some();
-                widgets::card_row(&theme, others.is_empty())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(160.0))
-                            .child(widgets::row_title(&theme, "Add a server"))
-                            .child(widgets::meta_line(
-                                &theme,
-                                vec![
-                                    div()
-                                        .child(SharedString::from(
-                                            "Install the engine on another machine with a one-time code.",
-                                        ))
-                                        .into_any_element(),
-                                ],
-                            )),
-                    )
-                    .child(div().flex_none().flex().items_center().child(
-                        if minting {
-                            crate::loaders::ring_spinner(
-                                "pair-minting",
-                                16.0,
-                                theme.text_muted,
-                            )
-                            .into_any_element()
-                        } else {
-                            widgets::text_action(&theme, widgets::ActionTone::Filled, "Add a server")
-                                .id("add-server")
-                                .tab_index(0)
-                                .role(gpui::Role::Button)
-                                .aria_label("Add a server")
-                                .focus_visible(|s| s.border_2().border_color(theme.accent))
-                                .on_click(cx.listener(|this, _, _, cx| this.add_server(cx)))
+        let minting = self.pair_task.is_some();
+        // The section's own actions sit beside its label: Update all (with
+        // two or more to update) and Add a server.
+        let others_header = div()
+            .mt(px(28.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .child(div().flex_1().child(widgets::section_label(&theme, "Other devices")))
+            .when(updatable.len() > 1, |el| {
+                let count = updatable.len();
+                el.child(
+                    widgets::text_action(&theme, widgets::ActionTone::Filled, format!("Update all ({count})"))
+                        .id("devices-update-all")
+                        .tab_index(0)
+                        .role(gpui::Role::Button)
+                        .aria_label("Update the engine on all devices")
+                        .focus_visible(|s| s.border_2().border_color(theme.accent))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.update_all(updatable.clone(), cx);
+                        })),
+                )
+            })
+            .when(signed_in, |el| {
+                el.child(
+                    widgets::ghost_action(&theme)
+                        .id("add-server")
+                        .tab_index(0)
+                        .role(gpui::Role::Button)
+                        .aria_label("Add a server")
+                        .tooltip(widgets::text_tooltip(
+                            "Install the engine on another machine with a one-time code",
+                        ))
+                        .focus_visible(|s| s.border_2().border_color(theme.accent))
+                        .child(if minting {
+                            crate::loaders::ring_spinner("pair-minting", 14.0, theme.text_muted)
                                 .into_any_element()
-                        },
-                    ))
-                    .into_any_element()
-            },
-        );
+                        } else {
+                            crate::icons::icon(crate::icons::PLUS)
+                                .size(px(14.0))
+                                .into_any_element()
+                        })
+                        .child("Add a server")
+                        .on_click(cx.listener(|this, _, _, cx| this.add_server(cx))),
+                )
+            });
         let others_block = {
             let mut block = widgets::section_card(&theme).mt(px(8.0));
-            let mut first = true;
-            if let Some(row) = add_server_row {
-                block = block.child(row);
-                first = false;
-            }
-            if updatable.len() > 1 {
-                let count = updatable.len();
-                block = block.child(
-                    widgets::card_row(&theme, first)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(160.0))
-                                .child(widgets::row_title(&theme, "Engine updates"))
-                                .child(widgets::meta_line(
-                                    &theme,
-                                    vec![
-                                        div()
-                                            .child(SharedString::from(format!(
-                                                "{count} devices have a newer engine to install."
-                                            )))
-                                            .into_any_element(),
-                                    ],
-                                )),
-                        )
-                        .child(
-                            widgets::text_action(&theme, widgets::ActionTone::Filled, "Update all")
-                                .id("devices-update-all")
-                                .tab_index(0)
-                                .role(gpui::Role::Button)
-                                .aria_label("Update the engine on all devices")
-                                .focus_visible(|s| s.border_2().border_color(theme.accent))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.update_all(updatable.clone(), cx);
-                                })),
-                        ),
-                );
-                first = false;
-            }
             if others.is_empty() {
                 block.child(
-                    widgets::card_row(&theme, first).child(
+                    widgets::card_row(&theme, true).child(
                         div()
                             .text_size(crate::typography::ui_rems(13.0))
                             .text_color(theme.text_muted)
-                            .child(SharedString::from(
-                                "Sign in on another device to see it here.",
-                            )),
+                            .child(SharedString::from(if signed_in {
+                                "No other devices yet. Add a server, or sign in on another device."
+                            } else {
+                                "Sign in on another device to see it here."
+                            })),
                     ),
                 )
             } else {
-                for (ix, device) in others.into_iter() {
-                    block = block.child(device_row(ix, device, first));
-                    first = false;
+                for (n, (ix, device)) in others.into_iter().enumerate() {
+                    block = block.child(device_row(ix, device, n == 0));
                 }
                 block
             }
@@ -1231,13 +1263,12 @@ impl Render for DevicesPage {
                         )),
                 )
             })
-            .when(!loading, |el| el.child(widgets::section_label(&theme, "This device").mt(px(28.0))))
-            .when(!loading, |el| el.child(local_block))
+            .when(!loading, |el| {
+                el.child(widgets::section_label(&theme, "This device").mt(px(28.0)))
+                    .child(local_block)
+            })
             // A local-only workspace lists no other devices, only Add a server.
-            .when(show_others && !loading, |el| {
-                el.child(widgets::section_label(&theme, "Other devices").mt(px(28.0)))
-                    .child(others_block)
-            });
+            .when(show_others && !loading, |el| el.child(others_header).child(others_block));
 
         let scrollbar = popover::rail(self, "devices-page-scrollbar", &theme, cx);
         div()
