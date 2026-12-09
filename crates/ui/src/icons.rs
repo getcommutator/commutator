@@ -311,6 +311,8 @@ icon_assets![
     (MCP_VERCEL, "mcp/vercel"),
     (MCP_CLOUDFLARE, "mcp/cloudflare"),
     (MCP_POSTHOG, "mcp/posthog"),
+    // Cua's koala, from trycua/cua (cua_logo_black_new.svg), monochrome.
+    (MCP_CUA, "mcp/cua"),
 ];
 
 /// Serves both the compact control-icon set and the complete file-identity

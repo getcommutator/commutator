@@ -439,6 +439,7 @@ pub(crate) fn brand_mark(icon: &str) -> Option<(&'static str, Option<Hsla>)> {
         "vercel" => (crate::icons::MCP_VERCEL, None),
         "cloudflare" => (crate::icons::MCP_CLOUDFLARE, rgb(0xF38020)),
         "posthog" => (crate::icons::MCP_POSTHOG, None),
+        "cua-driver" => (crate::icons::MCP_CUA, None),
         _ => return None,
     })
 }
