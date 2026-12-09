@@ -255,7 +255,7 @@ private fun ProjectChip(
         project?.groupName ?: "No project",
         leading = {
             if (project != null) ProjectTile(project.groupName, project.colorIndex.toInt(), 18.dp)
-            else ZIcon(ZIcons.Home, null, Modifier.size(16.dp))
+            else ZIcon(ZIcons.NoProject, null, Modifier.size(16.dp))
         },
         onClick = { open = true },
     )
@@ -327,7 +327,7 @@ private fun ProjectSheet(
                     selected = draft.projectId == null,
                     index = 0,
                     count = 2,
-                    leading = { IconTile(ZIcons.Home) },
+                    leading = { IconTile(ZIcons.NoProject) },
                     title = "No project",
                     supporting = "Run in a host's home folder",
                     mono = false,

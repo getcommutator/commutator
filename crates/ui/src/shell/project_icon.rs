@@ -371,7 +371,7 @@ pub(crate) enum ProjectArt {
         selected: bool,
     },
     Image(Entity<ProjectIcon>),
-    /// A chat outside any project: the project picker's No project folder.
+    /// A chat outside any project: No project's dashed bubble.
     NoProject,
 }
 
@@ -390,7 +390,7 @@ impl ProjectArt {
                 .items_center()
                 .justify_center()
                 .child(
-                    icon(icons::FOLDER)
+                    icon(icons::NO_PROJECT)
                         .size_full()
                         .text_color(theme.text_muted),
                 )

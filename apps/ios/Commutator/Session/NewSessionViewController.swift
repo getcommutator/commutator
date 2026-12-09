@@ -285,7 +285,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             }
         } else {
             let host = app.hostOptions.first { $0.id == draft.hostId }
-            chips.append(ComposerChip(id: "project", title: "No project", symbol: "tray"))
+            chips.append(ComposerChip(id: "project", title: "No project", symbol: nil, icon: NoProjectIcon.sized()))
             chips.append(ComposerChip(id: "host", title: host?.name ?? "Choose host", symbol: "desktopcomputer"))
         }
         let model = draftModel
@@ -328,7 +328,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             }
         })]
         sections.append(UIMenu(options: .displayInline, children: [
-            UIAction(title: "No Project…", image: UIImage(systemName: "tray"), state: draft.projectId == nil ? .on : .off) { [weak self] _ in
+            UIAction(title: "No Project…", image: NoProjectIcon.sized(18), state: draft.projectId == nil ? .on : .off) { [weak self] _ in
                 guard let self else { return }
                 self.draft.projectId = nil
                 self.draft.hostId = self.draft.hostId ?? self.app.hostOptions.first(where: \.online)?.id ?? self.app.hostOptions.first?.id

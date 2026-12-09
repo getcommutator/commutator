@@ -126,6 +126,20 @@ enum ProjectArt {
     }
 }
 
+/// No project's glyph: the desktop's dashed bubble (lucide
+/// `message-square-dashed`, as t3code draws its scratch project), template.
+enum NoProjectIcon {
+    static let image: UIImage? = UIImage(named: "no-project")
+
+    /// Rasterized at `side` points (buttons and menus size images intrinsically).
+    static func sized(_ side: CGFloat = 13) -> UIImage? {
+        guard let image else { return nil }
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
+            image.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+        }.withRenderingMode(.alwaysTemplate)
+    }
+}
+
 /// The desktop's `git-branch.svg` (template).
 enum BranchIcon {
     static let image: UIImage? = UIImage(named: "tool-git-branch")

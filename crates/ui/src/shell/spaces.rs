@@ -5773,10 +5773,14 @@ impl Shell {
                 self.project_icons
                     .render(&self.state, Some(space), profile, false, cx)
             }
-            None => icon(icons::FOLDER)
-                .size(px(16.0))
-                .text_color(theme.text_muted)
-                .into_any_element(),
+            None => icon(if filter.as_deref() == Some(crate::state::NO_PROJECT_FILTER) {
+                icons::NO_PROJECT
+            } else {
+                icons::FOLDER
+            })
+            .size(px(16.0))
+            .text_color(theme.text_muted)
+            .into_any_element(),
         };
         let open = self.spaces_menu.is_open();
 
@@ -6056,7 +6060,7 @@ impl Shell {
         let profile = self.active_sidebar_pin_profile_key(cx);
         let icons: Vec<AnyElement> = details
             .iter()
-            .map(|(_, _, space, _, selected)| match space {
+            .map(|(row, _, space, _, selected)| match space {
                 Some(space) => self.project_icons.render(
                     &self.state,
                     Some(space),
@@ -6064,10 +6068,14 @@ impl Shell {
                     *selected,
                     cx,
                 ),
-                None => icon(icons::FOLDER)
-                    .size(px(14.0))
-                    .text_color(theme.text_muted)
-                    .into_any_element(),
+                None => icon(if *row == SpacesMenuRow::NoProject {
+                    icons::NO_PROJECT
+                } else {
+                    icons::FOLDER
+                })
+                .size(px(14.0))
+                .text_color(theme.text_muted)
+                .into_any_element(),
             })
             .collect();
 
@@ -6798,9 +6806,9 @@ impl Shell {
                     .into_any_element(),
             )
         } else if key.starts_with("home:") {
-            // No project: the composer's folder, as a chat with none shows.
+            // No project: its dashed bubble, as a chat with none shows.
             Some(
-                icon(icons::FOLDER)
+                icon(icons::NO_PROJECT)
                     .size(px(SIDEBAR_ACTIVE_HARNESS_ICON_SIZE))
                     .text_color(theme.text_muted)
                     .into_any_element(),

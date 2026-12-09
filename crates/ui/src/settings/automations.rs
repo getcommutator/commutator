@@ -724,7 +724,7 @@ impl AutomationsPage {
     }
 
     /// A project's icon, as the sidebar draws it (its own artwork, else a
-    /// monogram); no project is a folder.
+    /// monogram); no project is No project's dashed bubble.
     fn project_lead(
         &self,
         space: Option<&commutator_proto::Space>,
@@ -735,7 +735,7 @@ impl AutomationsPage {
         let Some(space) = space else {
             let muted = theme.text_muted;
             return Box::new(move || {
-                icon(icons::FOLDER)
+                icon(icons::NO_PROJECT)
                     .size(px(size))
                     .flex_none()
                     .text_color(muted)
@@ -1119,7 +1119,7 @@ impl AutomationsPage {
                     )
                 }),
             (Some(id), None) => part(icons::FOLDER, self.space_name(id, cx)),
-            (None, _) => part(icons::FOLDER, "No project".into()),
+            (None, _) => part(icons::NO_PROJECT, "No project".into()),
         };
         let agent = div()
             .flex()

@@ -393,7 +393,7 @@ impl Shell {
             .id("session-info-project")
             .tooltip(crate::settings::widgets::text_tooltip(path))
             .into_any_element(),
-            None => info_row(&theme, row_glyph(icons::FOLDER, &theme), "No project".into())
+            None => info_row(&theme, row_glyph(icons::NO_PROJECT, &theme), "No project".into())
                 .into_any_element(),
         };
         self.ensure_session_diffs(cx);

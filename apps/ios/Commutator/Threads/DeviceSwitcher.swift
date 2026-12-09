@@ -71,7 +71,7 @@ final class DeviceSwitcher: UIView {
         }
         let none = app.activityProject == AppModel.noProjectFilter
         let name = current?.name ?? (none ? "No project" : "All projects")
-        var c = Self.pill(name, image: image?.withRenderingMode(.alwaysOriginal) ?? UIImage(systemName: none ? "tray" : "square.stack"), active: current != nil || none)
+        var c = Self.pill(name, image: image?.withRenderingMode(.alwaysOriginal) ?? (none ? NoProjectIcon.sized(16) : UIImage(systemName: "square.stack")), active: current != nil || none)
         c.imageColorTransformer = nil
         project.configuration = c
         let picks: [UIMenuElement] = [
@@ -79,7 +79,7 @@ final class DeviceSwitcher: UIView {
                 self?.app.activityProject = nil
             },
             // As New chat's picker: chats outside any project.
-            UIAction(title: "No Project", image: UIImage(systemName: "tray"), state: none ? .on : .off) { [weak self] _ in
+            UIAction(title: "No Project", image: NoProjectIcon.sized(20), state: none ? .on : .off) { [weak self] _ in
                 self?.app.activityProject = AppModel.noProjectFilter
             },
         ] + projects.map { p in

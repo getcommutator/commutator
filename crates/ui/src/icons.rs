@@ -260,6 +260,9 @@ icon_assets![
     (LUCIDE_CIRCLE_X, "lucide-circle-x"),
     (LUCIDE_CIRCLE_DOT, "lucide-circle-dot"),
     (LUCIDE_CIRCLE_DASHED, "lucide-circle-dashed"),
+    // No project, everywhere it shows (t3code's scratch-project icon; the
+    // phones ship the same drawing).
+    (NO_PROJECT, "lucide-message-square-dashed"),
     (LUCIDE_CIRCLE_SLASH, "lucide-circle-slash"),
     (LUCIDE_USER_CHECK, "lucide-user-check"),
     (LUCIDE_USER_ROUND_X, "lucide-user-round-x"),

@@ -115,7 +115,7 @@ fun ProjectTile(name: String?, colorIndex: Int, size: Dp = 40.dp, modifier: Modi
                 ),
             )
         } else {
-            dev.freethinkel.commutator.android.design.ZIcon(dev.freethinkel.commutator.android.design.ZIcons.Home, null, Modifier.size(size * 0.5f), tint = tone)
+            dev.freethinkel.commutator.android.design.ZIcon(dev.freethinkel.commutator.android.design.ZIcons.NoProject, null, Modifier.size(size * 0.5f), tint = tone)
         }
     }
 }

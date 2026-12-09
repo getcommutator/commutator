@@ -428,13 +428,13 @@ fun SessionsScreen(
                                 Box {
                                     FilterPill(filterTree?.name ?: if (noProject) "No project" else "All projects", filterTree != null || noProject, onClick = { open = true }) {
                                         if (filterTree != null) ProjectIcon(filterTree, 20.dp)
-                                        else ZIcon(if (noProject) ZIcons.Home else ZIcons.Companions, null, Modifier.size(18.dp))
+                                        else ZIcon(if (noProject) ZIcons.NoProject else ZIcons.Companions, null, Modifier.size(18.dp))
                                     }
                                     ChoiceMenu(
                                         open, { open = false },
                                         listOf(MenuSection("Project", listOf(
                                             MenuChoice("All Projects", filterTree == null && !noProject, leading = { ZIcon(ZIcons.Companions, null, Modifier.size(20.dp)) }) { model.setActivityProject(null) },
-                                            MenuChoice("No project", noProject, leading = { ZIcon(ZIcons.Home, null, Modifier.size(20.dp)) }) { model.setActivityProject(NO_PROJECT_FILTER) },
+                                            MenuChoice("No project", noProject, leading = { ZIcon(ZIcons.NoProject, null, Modifier.size(20.dp)) }) { model.setActivityProject(NO_PROJECT_FILTER) },
                                         ) + trees.map { t ->
                                             MenuChoice(t.name, filterTree?.id == t.id, leading = { ProjectIcon(t, 20.dp) }) { model.setActivityProject(t.id) }
                                         }),
@@ -830,7 +830,7 @@ private fun PlaceLine(row: SessionRow, drivenHost: String?) {
             ChatProjectTile(project, 18.dp)
         } else {
             // The picker's No project icon.
-            ZIcon(ZIcons.Home, null, Modifier.size(18.dp), tint = muted)
+            ZIcon(ZIcons.NoProject, null, Modifier.size(18.dp), tint = muted)
         }
         Spacer(Modifier.width(6.dp))
         Text(

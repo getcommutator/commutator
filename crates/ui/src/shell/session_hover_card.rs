@@ -297,7 +297,7 @@ impl Shell {
         let project_row = meta_row(
             match &project {
                 Some(_) => self.render_project_icon(chat_id, 14.0, false, cx),
-                None => glyph(icons::FOLDER),
+                None => glyph(icons::NO_PROJECT),
             },
             project.clone().unwrap_or_else(|| "No project".into()),
         )

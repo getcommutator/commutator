@@ -194,10 +194,10 @@ final class SessionCell: UICollectionViewListCell {
         let metaFont = Self.placeFont
         let tileSide = Self.tileSide
         let art = vm.projectId.flatMap { ProjectArt.tile(spaceId: $0, side: tileSide) }
-        // No project: the picker's tray, not a monogram.
+        // No project: its dashed bubble, not a monogram.
         placeTile.image = vm.hasProject
             ? art ?? ProjectTile.image(name: vm.projectName, colorIndex: vm.colorIndex, side: tileSide)
-            : UIImage(systemName: "tray", withConfiguration: UIImage.SymbolConfiguration(pointSize: tileSide * 0.8))?.withTintColor(Palette.secondary, renderingMode: .alwaysOriginal)
+            : NoProjectIcon.sized(tileSide * 0.85)?.withTintColor(Palette.secondary, renderingMode: .alwaysOriginal)
         // Desktop line 1: the project tile + "project · device".
         let placeText = NSMutableAttributedString()
         if !hidesProject {

@@ -3372,7 +3372,7 @@ impl Pickers {
         .id("project-none")
         .on_click(cx.listener(|this, _, _, cx| this.pick_no_project(cx)))
         .child(popover::picker_icon_slot(
-            crate::icons::icon(crate::icons::FOLDER)
+            crate::icons::icon(crate::icons::NO_PROJECT)
                 .size(px(16.0))
                 .text_color(theme.text_muted)
                 .into_any_element(),
@@ -4075,7 +4075,7 @@ impl Pickers {
             None => self.footer_chip(
                 PickerKind::Space,
                 "picker-project",
-                crate::icons::FOLDER,
+                crate::icons::NO_PROJECT,
                 project_label,
                 &theme,
                 cx,

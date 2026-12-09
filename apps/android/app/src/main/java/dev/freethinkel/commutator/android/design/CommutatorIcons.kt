@@ -44,6 +44,8 @@ object ZIcons {
     val Copy = R.drawable.zi_copy
     val Delete = R.drawable.zi_trash_bin_minimalistic
     val Home = R.drawable.zi_home
+    /** No project: lucide message-square-dashed, as the desktop and iOS draw it. */
+    val NoProject = R.drawable.zi_lucide_message_square_dashed
     val Folder = R.drawable.zi_folder
     val Project = R.drawable.zi_folder_with_files
     val Laptop = R.drawable.zi_laptop
