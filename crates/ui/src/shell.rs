@@ -8934,8 +8934,9 @@ impl Shell {
                             format!("chat-title-{content_id}").into(),
                             true,
                             div()
-                                // Semibold: a clear step above the other rows' Regular.
-                                .when(selected, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
+                                // Medium: SF's Medium face resolves since zui 4ff8ccd;
+                                // Semibold read too heavy.
+                                .when(selected, |el| el.font_weight(gpui::FontWeight::MEDIUM))
                                 // Under a project row (Projects view) the
                                 // title matches its 13; Agents keeps 14.
                                 .text_size(crate::typography::ui_rems(
