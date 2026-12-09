@@ -3039,7 +3039,10 @@ impl Shell {
         }
         // An explicit projectless canvas must be visible in the sidebar:
         // retaining a project filter would hide the session on its first send.
-        if state.read(cx).no_project
+        // Only after boot: the canvas restoring a remembered opt-out at
+        // launch isn't a pick, and the filter (applied below) wins over it.
+        if self.space_boot_applied
+            && state.read(cx).no_project
             && state.read(cx).selected_chat.is_none()
             && self
                 .settings
@@ -16634,6 +16637,8 @@ mod exit_regressions {
                     state.no_project = false;
                 });
                 shell.settings.space_filter = None;
+                // A running app: boot's restore has already happened.
+                shell.space_boot_applied = true;
                 shell.open_new_session(None, cx);
                 assert!(shell.state.read(cx).no_project);
                 assert!(shell.state.read(cx).selected_space.is_none());
