@@ -268,6 +268,9 @@ impl Shell {
                 .or_else(|| self.settings.space_filter.clone())
                 .filter(|id| state.space_row(id).is_some())
         };
+        // The No project filter starts its chats outside any project too.
+        let no_project_filter = target.is_none()
+            && self.settings.space_filter.as_deref() == Some(crate::state::NO_PROJECT_FILTER);
         let defaults = crate::settings::composer::ComposerDefaults::load(&self.data_dir);
         self.state.update(cx, |s, cx| {
             // Leaving a chat puts the canvas's own target back; the filter
@@ -276,6 +279,8 @@ impl Shell {
             s.select_chat(None, cx);
             if target.is_some() {
                 s.select_space(target, cx);
+            } else if no_project_filter {
+                s.select_space(None, cx);
             } else if !restores && defaults.no_project {
                 // No canvas target was set aside (e.g. after a runtime swap):
                 // fall back to the saved new-session opt-out.

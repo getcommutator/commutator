@@ -3041,7 +3041,11 @@ impl Shell {
         // retaining a project filter would hide the session on its first send.
         if state.read(cx).no_project
             && state.read(cx).selected_chat.is_none()
-            && self.settings.space_filter.take().is_some()
+            && self
+                .settings
+                .space_filter
+                .take_if(|filter| filter != crate::state::NO_PROJECT_FILTER)
+                .is_some()
         {
             self.schedule_save(cx);
         }
@@ -3058,10 +3062,12 @@ impl Shell {
                 // own last pick stands (`last_space_id` also follows opened
                 // chats, so it is only the fallback), unless opted out.
                 let exists = |id: &String| state.read(cx).space_row(id).is_some();
+                let no_project_filter = self.settings.space_filter.as_deref()
+                    == Some(crate::state::NO_PROJECT_FILTER);
                 let filter = self.settings.space_filter.clone().filter(&exists);
                 let target = match filter {
                     Some(filter) => Some(filter),
-                    None if !state.read(cx).no_project => {
+                    None if !state.read(cx).no_project && !no_project_filter => {
                         crate::settings::composer::ComposerDefaults::load(&self.data_dir)
                             .project
                             .filter(&exists)
@@ -3069,7 +3075,7 @@ impl Shell {
                     }
                     None => None,
                 };
-                if target.is_some() {
+                if target.is_some() || no_project_filter {
                     state.update(cx, |s, cx| s.select_space(target, cx));
                 }
             }
@@ -3089,6 +3095,7 @@ impl Shell {
         // fall back to "All" rather than filtering everything out.
         if state.read(cx).spaces_synced
             && let Some(filter) = self.settings.space_filter.clone()
+            && filter != crate::state::NO_PROJECT_FILTER
             && state.read(cx).space_row(&filter).is_none()
         {
             self.settings.space_filter = None;

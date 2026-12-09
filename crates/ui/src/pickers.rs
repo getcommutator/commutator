@@ -2943,7 +2943,9 @@ impl Pickers {
                 name: state.representative_space(space).display_name().to_string(),
             });
         }
-        rows.sort_by_key(|row| (row.name.to_lowercase(), row.key.clone()));
+        // The sidebar's order, dragged or not.
+        let order = crate::settings::current(cx).space_order;
+        rows.sort_by_cached_key(|row| state.project_rank(&order, &row.key));
         rows
     }
 
@@ -8309,7 +8311,8 @@ mod tests {
         });
         let pickers = cx.new(|cx| Pickers::new(state.clone(), cx));
         pickers.update(cx, |pickers, cx| {
-            // One row per repository, named for its oldest checkout.
+            // One row per repository, named for its oldest checkout, in the
+            // sidebar's order (no dragged order: as added).
             let rows: Vec<(String, String)> = pickers
                 .project_rows(cx)
                 .into_iter()
@@ -8318,8 +8321,8 @@ mod tests {
             assert_eq!(
                 rows,
                 [
-                    ("comet".into(), "repo:github.com/o/comet".into()),
-                    ("notes".into(), "notes".into())
+                    ("notes".into(), "notes".into()),
+                    ("comet".into(), "repo:github.com/o/comet".into())
                 ]
             );
             // Picking it keeps the canvas on this device's checkout.
@@ -8328,7 +8331,7 @@ mod tests {
                 pickers.state.read(cx).selected_space.as_deref(),
                 Some("laptop")
             );
-            assert_eq!(pickers.selected_project_index(cx), 0);
+            assert_eq!(pickers.selected_project_index(cx), 1);
             // The device picker offers only the project's checkouts; a device
             // holding two is told apart by path.
             let devices: Vec<(String, Option<String>)> = pickers

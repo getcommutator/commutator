@@ -567,6 +567,10 @@ pub use commutator_proto::view::{
     parse_auth_state, project_label, running_subagents, sort_active, sort_chats, sort_spaces, sort_tabs,
 };
 
+/// The sidebar filter's No project choice (`UiSettings::space_filter`):
+/// chats outside any project. Never a space id.
+pub const NO_PROJECT_FILTER: &str = "~no-project";
+
 /// What a session row shows that ticks with the clock rather than with its
 /// content: the staleness-checked indicator and running-subagent count. A
 /// change in either must repaint even when the row itself is untouched.
@@ -2163,13 +2167,17 @@ impl AppState {
     /// (clones and worktrees on every device, [`commutator_proto::view::project_key`])
     /// matches. A filter naming a space not synced here matches its own id.
     pub fn project_filter<'a>(&'a self, filter: Option<&str>) -> impl Fn(&Chat) -> bool + 'a {
-        let filter = filter.map(|id| {
+        let no_project = filter == Some(NO_PROJECT_FILTER);
+        let filter = filter.filter(|_| !no_project).map(|id| {
             (
                 id.to_owned(),
                 self.space_row(id).map(commutator_proto::view::project_key),
             )
         });
         move |chat| {
+            if no_project {
+                return chat.space_id.is_none();
+            }
             let Some((id, key)) = &filter else {
                 return true;
             };
@@ -2203,6 +2211,20 @@ impl AppState {
             )
         });
         projects
+    }
+
+    /// Where a project (by [`commutator_proto::view::project_key`]) sorts:
+    /// its place in the user's dragged `order` (`UiSettings::space_order`),
+    /// then its first checkout's place in `spaces`. The Projects sidebar, its
+    /// Chats-view filter and the composer's project picker all sort by it.
+    pub fn project_rank(&self, order: &[String], key: &str) -> (usize, usize) {
+        (
+            order.iter().position(|k| k == key).unwrap_or(usize::MAX),
+            self.spaces
+                .iter()
+                .position(|s| commutator_proto::view::project_key(s) == key)
+                .unwrap_or(usize::MAX),
+        )
     }
 
     /// A project's host tag: its one device as in [`Self::space_device_tag`],
@@ -5215,6 +5237,23 @@ mod tests {
             .map(|(_, c)| c.id.as_str())
             .collect();
         assert_eq!(overview, ["old", "new", "dangling"]);
+        let no_project: Vec<&str> = state
+            .sidebar_chats(now, Some(NO_PROJECT_FILTER))
+            .iter()
+            .map(|(_, c)| c.id.as_str())
+            .collect();
+        assert_eq!(no_project, ["dangling"]);
+    }
+
+    #[test]
+    fn project_rank_puts_the_dragged_order_first() {
+        let mut state = AppState::new();
+        state.apply_spaces(vec![space("a", "dev", "/a", 1), space("b", "dev", "/b", 2)]);
+        let key = |id: &str| commutator_proto::view::project_key(state.space_row(id).unwrap());
+        let (a, b) = (key("a"), key("b"));
+        assert!(state.project_rank(&[], &a) < state.project_rank(&[], &b));
+        let order = vec![b.clone()];
+        assert!(state.project_rank(&order, &b) < state.project_rank(&order, &a));
     }
 
     #[test]

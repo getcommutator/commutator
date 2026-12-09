@@ -3381,6 +3381,35 @@ fn sidebar_count_badge(theme: &Theme, count: usize) -> gpui::Div {
         .child(SharedString::from(count.to_string()))
 }
 
+/// A project row of the sidebar filter being dragged to a new place.
+#[derive(Clone)]
+pub(super) struct SpacesMenuDrag {
+    key: String,
+    label: SharedString,
+}
+
+impl Render for SpacesMenuDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx).for_popup();
+        popover::popover_card(&theme)
+            .px(px(Theme::SPACE_SM))
+            .text_size(crate::typography::ui_rems(13.0))
+            .text_color(theme.text)
+            .child(self.label.clone())
+    }
+}
+
+/// `order` (the projects as the filter lists them now) ahead of the
+/// `previous` order's other keys, which keep their places after.
+fn reordered_space_order(order: Vec<String>, previous: &[String]) -> Vec<String> {
+    let rest: Vec<String> = previous
+        .iter()
+        .filter(|key| !order.contains(key))
+        .cloned()
+        .collect();
+    order.into_iter().chain(rest).collect()
+}
+
 /// One activatable row of the open dropdown, in nav order. `AddSpace` names
 /// the card's pinned "New project" footer, not a list row — keyboard nav
 /// maps the list-length index to it.
@@ -3388,6 +3417,8 @@ fn sidebar_count_badge(theme: &Theme, count: usize) -> gpui::Div {
 pub(super) enum SpacesMenuRow {
     All,
     Space(String),
+    /// Chats outside any project ([`crate::state::NO_PROJECT_FILTER`]).
+    NoProject,
     AddSpace,
 }
 
@@ -3998,8 +4029,8 @@ impl Shell {
         if let Some(space_id) = filter
             && self.state.read(cx).selected_chat.is_none()
         {
-            self.state
-                .update(cx, |s, cx| s.select_space(Some(space_id), cx));
+            let space = (space_id != crate::state::NO_PROJECT_FILTER).then_some(space_id);
+            self.state.update(cx, |s, cx| s.select_space(space, cx));
         }
         self.close_spaces_menu(cx);
         self.schedule_save(cx);
@@ -4750,7 +4781,7 @@ impl Shell {
         }
     }
 
-    /// The filter's scrollable rows: "All projects", then projects matching
+    /// The filter's scrollable rows: "All projects", "No project", then projects matching
     /// the search (ranked — `popover::filter_indices`) — one row per
     /// repository across devices, carrying its local-first checkout's id. "All"
     /// only shows on an empty query (searching means hunting a project). The
@@ -4763,7 +4794,12 @@ impl Shell {
             .map(|menu| menu.search.read(cx).text().to_string())
             .unwrap_or_default();
         let state = self.state.read(cx);
-        let projects = state.projects();
+        let mut projects = state.projects();
+        // The Projects sidebar's order; rows drag to change it.
+        let order = &self.settings.space_order;
+        projects.sort_by_cached_key(|members| {
+            state.project_rank(order, &commutator_proto::view::project_key(members[0]))
+        });
         let names: Vec<String> = projects
             .iter()
             .map(|members| state.representative_space(members[0]).display_name().to_string())
@@ -4771,6 +4807,10 @@ impl Shell {
         let mut rows: Vec<SpacesMenuRow> = Vec::new();
         if query.trim().is_empty() {
             rows.push(SpacesMenuRow::All);
+        }
+        // Up with All: both pick a kind of chat, not a project.
+        if popover::filter_indices(&query, &["No project".to_string()]).len() == 1 {
+            rows.push(SpacesMenuRow::NoProject);
         }
         rows.extend(
             popover::filter_indices(&query, &names)
@@ -4830,6 +4870,10 @@ impl Shell {
         let rows = self.spaces_menu_rows(cx);
         let start = match &current {
             None => 0,
+            Some(key) if key == crate::state::NO_PROJECT_FILTER => rows
+                .iter()
+                .position(|row| *row == SpacesMenuRow::NoProject)
+                .unwrap_or(0),
             Some(key) => rows
                 .iter()
                 .position(|row| matches!(row, SpacesMenuRow::Space(s) if self.space_row_key(s, cx) == *key))
@@ -4843,10 +4887,41 @@ impl Shell {
         cx.notify();
     }
 
+    /// A filter row dropped on another: the dragged project takes the target's
+    /// place in `space_order`, which the Projects sidebar and the composer's
+    /// project picker sort by too.
+    fn drop_spaces_menu_row(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        let mut order: Vec<String> = self
+            .spaces_menu_rows(cx)
+            .into_iter()
+            .filter_map(|row| match row {
+                SpacesMenuRow::Space(id) => Some(self.space_row_key(&id, cx)),
+                _ => None,
+            })
+            .collect();
+        let (Some(from_ix), Some(to_ix)) = (
+            order.iter().position(|k| k == from),
+            order.iter().position(|k| k == to),
+        ) else {
+            return;
+        };
+        if from_ix == to_ix {
+            return;
+        }
+        let key = order.remove(from_ix);
+        order.insert(to_ix, key);
+        self.settings.space_order = reordered_space_order(order, &self.settings.space_order);
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
     fn activate_spaces_menu_row(&mut self, row: SpacesMenuRow, cx: &mut Context<Self>) {
         match row {
             SpacesMenuRow::All => self.set_space_filter(None, cx),
             SpacesMenuRow::Space(id) => self.set_space_filter(Some(id), cx),
+            SpacesMenuRow::NoProject => {
+                self.set_space_filter(Some(crate::state::NO_PROJECT_FILTER.to_owned()), cx)
+            }
             SpacesMenuRow::AddSpace => {
                 self.close_spaces_menu(cx);
                 self.open_add_space(cx);
@@ -5624,6 +5699,9 @@ impl Shell {
                         offline,
                     )
                 }
+                None if filter.as_deref() == Some(crate::state::NO_PROJECT_FILTER) => {
+                    (SharedString::from("No project"), None, false)
+                }
                 None => (SharedString::from("All projects"), None, false),
             }
         };
@@ -5844,6 +5922,7 @@ impl Shell {
             )
         };
         let rows = self.spaces_menu_rows(cx);
+        let reorderable = search.read(cx).text().trim().is_empty();
         let scrollbar = popover::rail(self, "spaces-menu-scrollbar", theme, cx);
         let filter = self.settings.space_filter.clone();
         let filter_key = self.space_filter_key(cx);
@@ -5896,6 +5975,13 @@ impl Shell {
                             )
                         }
                     },
+                    SpacesMenuRow::NoProject => (
+                        SpacesMenuRow::NoProject,
+                        SharedString::from("No project"),
+                        None,
+                        false,
+                        filter.as_deref() == Some(crate::state::NO_PROJECT_FILTER),
+                    ),
                     // spaces_menu_rows never yields this variant — the
                     // footer is rendered by the card, not the list.
                     SpacesMenuRow::AddSpace => unreachable!(),
@@ -5934,11 +6020,18 @@ impl Shell {
                     // Same scroll budget as the composer project menu.
                     .max_h(px(224.0))
                     .children(details.into_iter().zip(icons).enumerate().map(
-                        |(ix, ((row, label, _, offline, selected), art))| {
+                        |(ix, ((row, label, space, offline, selected), art))| {
                             let menu_space = match &row {
                                 SpacesMenuRow::Space(id) => Some(id.clone()),
                                 _ => None,
                             };
+                            // Projects drag into the sidebar's order, unless a
+                            // search has the list ranked by match.
+                            let drag_key = space
+                                .as_ref()
+                                .filter(|_| reorderable)
+                                .map(commutator_proto::view::project_key);
+                            let drag_label = label.clone();
                             let activate = row;
                             popover::picker_row(
                                 theme,
@@ -5958,6 +6051,22 @@ impl Shell {
                                         cx.notify();
                                     }),
                                 )
+                            })
+                            .when_some(drag_key, |el, key| {
+                                let over = theme.glass_hover();
+                                el.on_drag(
+                                    SpacesMenuDrag {
+                                        key: key.clone(),
+                                        label: drag_label,
+                                    },
+                                    |drag, _, _, cx| cx.new(|_| drag.clone()),
+                                )
+                                .drag_over::<SpacesMenuDrag>(move |style, _, _, _| style.bg(over))
+                                .on_drop(cx.listener(
+                                    move |this, drag: &SpacesMenuDrag, _, cx| {
+                                        this.drop_spaces_menu_row(&drag.key, &key, cx);
+                                    },
+                                ))
                             })
                             .child(popover::picker_icon_slot(art))
                             .child(div().flex_1().min_w_0().truncate().child(label))
