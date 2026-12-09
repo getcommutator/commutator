@@ -4763,7 +4763,7 @@ impl Shell {
         }
     }
 
-    /// The filter's scrollable rows: "All projects", "No project", then projects matching
+    /// The filter's scrollable rows: "All projects", then projects matching
     /// the search (ranked — `popover::filter_indices`) — one row per
     /// repository across devices, carrying its local-first checkout's id. "All"
     /// only shows on an empty query (searching means hunting a project). The
@@ -4787,18 +4787,36 @@ impl Shell {
             .map(|members| state.representative_space(members[0]).display_name().to_string())
             .collect();
         let mut rows: Vec<SpacesMenuRow> = Vec::new();
+        let no_project =
+            popover::filter_indices(&query, &["No project".to_string()]).len() == 1;
         if query.trim().is_empty() {
             rows.push(SpacesMenuRow::All);
-        }
-        // Up with All: both pick a kind of chat, not a project.
-        if popover::filter_indices(&query, &["No project".to_string()]).len() == 1 {
+        } else if no_project {
             rows.push(SpacesMenuRow::NoProject);
         }
+        let first_project = rows.len();
         rows.extend(
             popover::filter_indices(&query, &names)
                 .into_iter()
                 .map(|ix| SpacesMenuRow::Space(projects[ix][0].id.clone())),
         );
+        // Unsearched, No project sorts with the projects: where it was
+        // dragged to, else first under All.
+        if query.trim().is_empty() && no_project {
+            let at = order
+                .iter()
+                .position(|key| key == crate::state::NO_PROJECT_FILTER)
+                .map_or(0, |at| {
+                    projects
+                        .iter()
+                        .filter(|members| {
+                            let key = commutator_proto::view::project_key(members[0]);
+                            order.iter().position(|k| *k == key).is_some_and(|p| p < at)
+                        })
+                        .count()
+                });
+            rows.insert(first_project + at, SpacesMenuRow::NoProject);
+        }
         rows
     }
 
@@ -6064,10 +6082,11 @@ impl Shell {
                     SpacesMenuRow::Space(id) => Some(id.clone()),
                     _ => None,
                 };
-                let drag_key = space
-                    .as_ref()
-                    .filter(|_| reorderable)
-                    .map(commutator_proto::view::project_key);
+                let drag_key = match &row {
+                    SpacesMenuRow::NoProject => Some(crate::state::NO_PROJECT_FILTER.to_owned()),
+                    _ => space.as_ref().map(commutator_proto::view::project_key),
+                }
+                .filter(|_| reorderable);
                 let activate = row;
                 let element = popover::picker_row(
                     theme,
