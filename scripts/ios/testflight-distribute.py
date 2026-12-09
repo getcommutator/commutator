@@ -55,8 +55,8 @@ class Api:
                 raw = r.read()
                 return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as e:
-            # A build App Store Connect just processed may 404 for a while
-            # after it reads VALID.
+            # A build App Store Connect just processed can 404 on some routes
+            # for a while after it reads VALID (release v0.5.6, build 26).
             if e.code == 404 and retry_404 > 0:
                 print(f"{method} {path}: 404, retrying in 30s")
                 time.sleep(30)
@@ -118,11 +118,8 @@ def main():
     api.call("POST", "/betaAppReviewSubmissions", {"data": {
         "type": "betaAppReviewSubmissions",
         "relationships": {"build": {"data": {"type": "builds", "id": build_id}}}}}, ok=(409, 422))
-    # From each group's side: the build's own betaGroups relationship began
-    # 404ing in December 2026 (build 26, v0.5.6) while the build itself served.
-    for g in groups:
-        api.call("POST", f"/betaGroups/{g['id']}/relationships/builds",
-                 {"data": [{"type": "builds", "id": build_id}]}, retry_404=4)
+    api.call("POST", f"/builds/{build_id}/relationships/betaGroups",
+             {"data": [{"type": "betaGroups", "id": g["id"]} for g in groups]}, retry_404=10)
     names = ", ".join(g["attributes"]["name"] for g in groups)
     print(f"build {number} submitted to Beta App Review and added to: {names}")
 
