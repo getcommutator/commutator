@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use commutator_proto::WorkspaceScope;
-use commutator_update::{UpdateState, UpdateStatus};
+use commutator_update::{InstallMethod, UpdateState, UpdateStatus};
 use commutator_rpc::methods;
 
 use crate::composer::{ComposerInput, ComposerInputEvent};
@@ -110,6 +110,52 @@ pub fn update_ended(status: &UpdateStatus, update_id: &str) -> bool {
         _ => !status.update_available,
     }
 }
+
+/// How another device's engine takes an update from here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateRoute {
+    /// It installs the update itself (`ApplyUpdate`).
+    Apply,
+    /// A Linux server the old installer laid out as a plain binary, which
+    /// can't replace itself: run the current installer there instead, which
+    /// installs the newest release in the layout that can.
+    Reinstall,
+}
+
+/// Whether and how `status`'s update can be installed from here. Pure.
+pub fn update_route(status: &UpdateStatus, platform: &str) -> Option<UpdateRoute> {
+    if !status.update_available || status.held.is_some() {
+        return None;
+    }
+    match status.can_apply_remotely {
+        // Older engines don't say: try, and show their refusal.
+        Some(true) | None => Some(UpdateRoute::Apply),
+        Some(false)
+            if platform == "linux" && status.install == Some(InstallMethod::Unmanaged) =>
+        {
+            Some(UpdateRoute::Reinstall)
+        }
+        Some(false) => None,
+    }
+}
+
+/// The installer this app ships, run on a server in a unit of its own: it
+/// stops the engine `RunCommand` runs in, which would take a plain child down
+/// with it. `PATH` is the login shell's, which the installer writes into the
+/// engine's service for the agents it starts.
+pub fn reinstall_command() -> String {
+    use base64::Engine as _;
+    let script = base64::engine::general_purpose::STANDARD
+        .encode(include_str!("../../../../scripts/install.sh"));
+    format!(
+        "f=\"$HOME/.commutator/install.sh\" && mkdir -p \"$HOME/.commutator\" && \
+         printf %s '{script}' | base64 -d > \"$f\" && \
+         systemd-run --user --collect --quiet --setenv=PATH=\"$PATH\" sh \"$f\""
+    )
+}
+
+/// How long an update may take before the page stops waiting for it.
+const UPDATE_PATIENCE: Duration = Duration::from_secs(180);
 
 struct RenameDialog {
     device_id: String,
@@ -250,26 +296,59 @@ impl DevicesPage {
         }
     }
 
-    /// Install the newest release on another device (`ApplyUpdate`); its
-    /// `UpdateStatus` says when it's done.
+    /// Install the newest release on another device; its `UpdateStatus`
+    /// (followed through the restart) says when it's done.
     fn apply_remote_update(&mut self, device_id: String, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let route = {
+            let state = self.state.read(cx);
+            let platform = state
+                .listed_devices()
+                .find(|d| d.id == device_id)
+                .map(|d| d.platform.clone())
+                .unwrap_or_default();
+            self.remote_updates
+                .get(&device_id)
+                .and_then(|status| update_route(status, &platform))
+        };
+        let (Some(route), Some(engine)) = (route, self.state.read(cx).engine().cloned()) else {
             return;
         };
+        if self.applying.contains_key(&device_id) {
+            return;
+        }
         self.applying.insert(device_id.clone(), String::new());
         let id = device_id;
         cx.spawn(async move |this, cx| {
-            let result = engine
-                .client()
-                .call(
-                    methods::APPLY_UPDATE,
-                    serde_json::json!({ "targetDeviceId": id }),
-                )
-                .await;
-            this.update(cx, |page, cx| {
+            let result = match route {
+                UpdateRoute::Apply => engine
+                    .client()
+                    .call(
+                        methods::APPLY_UPDATE,
+                        serde_json::json!({ "targetDeviceId": id }),
+                    )
+                    .await
+                    .map(|reply| reply["updateId"].as_str().unwrap_or_default().to_owned())
+                    .map_err(|err| err.to_string()),
+                UpdateRoute::Reinstall => engine
+                    .client()
+                    .call(
+                        methods::RUN_COMMAND,
+                        serde_json::json!({
+                            "targetDeviceId": id,
+                            "command": reinstall_command(),
+                            "timeoutMs": 60_000,
+                        }),
+                    )
+                    .await
+                    .map_err(|err| err.to_string())
+                    .and_then(|outcome| match outcome["exitCode"].as_i64() {
+                        Some(0) => Ok(String::new()),
+                        _ => Err(outcome["output"].as_str().unwrap_or("").trim().to_owned()),
+                    }),
+            };
+            let asked = this.update(cx, |page, cx| {
                 match result {
-                    Ok(reply) => {
-                        let update_id = reply["updateId"].as_str().unwrap_or_default().to_owned();
+                    Ok(update_id) => {
                         // Older engines answer no id: their new version ends it.
                         let ended = page
                             .remote_updates
@@ -278,20 +357,44 @@ impl DevicesPage {
                         if ended {
                             page.applying.remove(&id);
                         } else {
-                            page.applying.insert(id.clone(), update_id);
+                            page.applying.insert(id.clone(), update_id.clone());
                         }
+                        cx.notify();
+                        Some(update_id)
                     }
                     Err(err) => {
                         page.applying.remove(&id);
                         page.error = Some(format!("Couldn't update the engine: {err}").into());
+                        cx.notify();
+                        None
                     }
                 }
-                cx.notify();
+            });
+            let Ok(Some(update_id)) = asked else {
+                return;
+            };
+            // A device that never comes back (or comes back on the old
+            // version) mustn't spin forever.
+            cx.background_executor().timer(UPDATE_PATIENCE).await;
+            this.update(cx, |page, cx| {
+                if page.applying.get(&id) == Some(&update_id) {
+                    page.applying.remove(&id);
+                    page.error =
+                        Some("The update didn't finish in time. Check the device and try again.".into());
+                    cx.notify();
+                }
             })
             .ok();
         })
         .detach();
         cx.notify();
+    }
+
+    /// Update every other device that has an update it can take from here.
+    fn update_all(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        for id in ids {
+            self.apply_remote_update(id, cx);
+        }
     }
 
     /// One read per visit. Engines that don't answer it (older, headless)
@@ -742,6 +845,18 @@ impl Render for DevicesPage {
         let copied = self.copied.clone();
         let remote_updates = self.remote_updates.clone();
         let applying = self.applying.clone();
+        // Other online devices with an update they can take from here.
+        let updatable: Vec<String> = devices
+            .iter()
+            .filter(|(d, online)| *online && local_id.as_deref() != Some(d.id.as_str()))
+            .filter(|(d, _)| !applying.contains_key(&d.id))
+            .filter(|(d, _)| {
+                remote_updates
+                    .get(&d.id)
+                    .is_some_and(|status| update_route(status, &d.platform).is_some())
+            })
+            .map(|(d, _)| d.id.clone())
+            .collect();
         let dialog = self.render_rename_dialog(window.viewport_size(), cx);
         let pair_dialog = self.render_pair_dialog(window.viewport_size(), cx);
         // Split into this device and the rest; each renders as rows in one
@@ -802,7 +917,7 @@ impl Render for DevicesPage {
                             .unwrap_or_else(|| format!("v{} didn't install", report.target_version)),
                     )
                 } else if status.update_available && status.held.is_none() {
-                    can_update = status.can_apply_remotely != Some(false);
+                    can_update = update_route(status, &device.platform).is_some();
                     Some(match (&status.latest_version, &status.cannot_apply_reason) {
                         (_, Some(reason)) if !can_update => reason.clone(),
                         (Some(v), _) => format!("v{v} available"),
@@ -1047,6 +1162,40 @@ impl Render for DevicesPage {
                 block = block.child(row);
                 first = false;
             }
+            if updatable.len() > 1 {
+                let count = updatable.len();
+                block = block.child(
+                    widgets::card_row(&theme, first)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(160.0))
+                                .child(widgets::row_title(&theme, "Engine updates"))
+                                .child(widgets::meta_line(
+                                    &theme,
+                                    vec![
+                                        div()
+                                            .child(SharedString::from(format!(
+                                                "{count} devices have a newer engine to install."
+                                            )))
+                                            .into_any_element(),
+                                    ],
+                                )),
+                        )
+                        .child(
+                            widgets::text_action(&theme, widgets::ActionTone::Filled, "Update all")
+                                .id("devices-update-all")
+                                .tab_index(0)
+                                .role(gpui::Role::Button)
+                                .aria_label("Update the engine on all devices")
+                                .focus_visible(|s| s.border_2().border_color(theme.accent))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.update_all(updatable.clone(), cx);
+                                })),
+                        ),
+                );
+                first = false;
+            }
             if others.is_empty() {
                 block.child(
                     widgets::card_row(&theme, first).child(
@@ -1222,6 +1371,35 @@ mod tests {
         assert!(!update_ended(&status, ""));
         status.update_available = false;
         assert!(update_ended(&status, ""));
+    }
+
+    #[test]
+    fn update_route_reinstalls_only_plain_linux_binaries() {
+        let status = |json: serde_json::Value| -> UpdateStatus {
+            let mut base = serde_json::json!({"currentVersion": "0.4.1", "updateAvailable": true});
+            base.as_object_mut().unwrap().extend(json.as_object().unwrap().clone());
+            serde_json::from_value(base).unwrap()
+        };
+        let unmanaged = status(serde_json::json!({"install": "unmanaged", "canApplyRemotely": false}));
+        assert_eq!(update_route(&unmanaged, "linux"), Some(UpdateRoute::Reinstall));
+        assert_eq!(update_route(&unmanaged, "macos"), None);
+        let service = status(serde_json::json!({"install": "linuxService", "canApplyRemotely": true}));
+        assert_eq!(update_route(&service, "linux"), Some(UpdateRoute::Apply));
+        let by_hand = status(serde_json::json!({"install": "startedByHand", "canApplyRemotely": false}));
+        assert_eq!(update_route(&by_hand, "linux"), None);
+        assert_eq!(update_route(&status(serde_json::json!({})), "linux"), Some(UpdateRoute::Apply));
+        let current = status(serde_json::json!({"updateAvailable": false}));
+        assert_eq!(update_route(&current, "linux"), None);
+    }
+
+    #[test]
+    fn reinstall_command_carries_the_installer() {
+        use base64::Engine as _;
+        let command = reinstall_command();
+        let encoded = command.split('\'').nth(1).unwrap();
+        let script = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
+        assert_eq!(script, include_bytes!("../../../../scripts/install.sh"));
+        assert!(command.contains("systemd-run --user"));
     }
 
     #[test]
