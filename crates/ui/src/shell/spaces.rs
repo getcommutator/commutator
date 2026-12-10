@@ -2677,6 +2677,7 @@ enum SidebarViewRow {
     ShowPullRequest,
     ShowHarness,
     ShowProjectFilter,
+    ShowAsleep,
     ShowArchived,
     ShowDevices,
 }
@@ -2859,11 +2860,13 @@ fn sidebar_working(status: ChatIndicator) -> bool {
     matches!(status, ChatIndicator::Working | ChatIndicator::Waiting)
 }
 
-const SIDEBAR_VIEW_GROUPS: [(&str, std::ops::Range<usize>); 4] = [
+const SIDEBAR_VIEW_GROUPS: [(&str, std::ops::Range<usize>); 5] = [
     ("Sidebar", 0..2),
     ("Organize", 2..5),
     ("Sort", 5..7),
-    ("Show", 7..14),
+    ("Show", 7..15),
+    // The Projects sidebar's Show: just its Asleep and Archived shelves.
+    ("Show", 13..15),
 ];
 
 /// The Compact toggle's index in the view menu's top-level item space.
@@ -2875,12 +2878,12 @@ const SIDEBAR_VIEW_DEVICES: usize = SIDEBAR_VIEW_COMPACT + 1;
 /// the Chats sidebar, so the Projects sidebar offers just the view switch.
 fn sidebar_view_menu_items(view: SidebarView) -> &'static [usize] {
     match view {
-        SidebarView::Projects => &[0, SIDEBAR_VIEW_COMPACT, SIDEBAR_VIEW_DEVICES],
+        SidebarView::Projects => &[0, 4, SIDEBAR_VIEW_COMPACT, SIDEBAR_VIEW_DEVICES],
         _ => &[0, 1, 2, 3, SIDEBAR_VIEW_COMPACT],
     }
 }
 
-const SIDEBAR_VIEW_ROWS: [SidebarViewRow; 14] = [
+const SIDEBAR_VIEW_ROWS: [SidebarViewRow; 15] = [
     SidebarViewRow::ChatsView,
     SidebarViewRow::ProjectsView,
     SidebarViewRow::ByDevice,
@@ -2894,6 +2897,7 @@ const SIDEBAR_VIEW_ROWS: [SidebarViewRow; 14] = [
     SidebarViewRow::ShowProjectIcon,
     SidebarViewRow::ShowProjectLabel,
     SidebarViewRow::ShowProjectFilter,
+    SidebarViewRow::ShowAsleep,
     SidebarViewRow::ShowArchived,
 ];
 
@@ -5136,6 +5140,9 @@ impl Shell {
             SidebarViewRow::ShowHarness => {
                 self.settings.sidebar_show_harness = !self.settings.sidebar_show_harness
             }
+            SidebarViewRow::ShowAsleep => {
+                self.settings.sidebar_show_asleep = !self.settings.sidebar_show_asleep
+            }
             SidebarViewRow::ShowArchived => {
                 self.settings.sidebar_show_archived = !self.settings.sidebar_show_archived
             }
@@ -5329,6 +5336,7 @@ impl Shell {
             "Project icon",
             "Location",
             "Project filter",
+            "Asleep",
             "Archived",
         ];
         let icons = [
@@ -5346,6 +5354,7 @@ impl Shell {
             // Location names the host: the remote glyph sidebar rows wear.
             icons::REMOTE_SERVER,
             icons::FOLDER,
+            icons::MOON,
             icons::ARCHIVE_MINIMALISTIC,
         ];
         let chats_view = view == SidebarView::Chats;
@@ -5363,6 +5372,7 @@ impl Shell {
             self.settings.sidebar_show_project_icon,
             self.settings.sidebar_show_project_label,
             self.settings.sidebar_show_project_filter,
+            self.settings.sidebar_show_asleep,
             self.settings.sidebar_show_archived,
         ];
         let values = [
@@ -5386,7 +5396,7 @@ impl Shell {
             if !items.contains(&group) {
                 continue;
             }
-            if group == 3 {
+            if group >= 3 {
                 groups.push(popover::menu_separator().into_any_element());
             }
             let open = submenu == Some(group);
@@ -6320,12 +6330,14 @@ impl Shell {
                     })
                 });
         }
-        (self.asleep_open
+        (self.settings.sidebar_show_asleep
+            && self.asleep_open
             && self
                 .asleep_sidebar_chats(Utc::now(), cx)
                 .iter()
                 .any(|(_, chat, _)| chat.id == chat_id))
-            || (self.archived_open
+            || (self.settings.sidebar_show_archived
+                && self.archived_open
                 && self
                     .archived_sidebar_chats(cx)
                     .iter()
@@ -7318,6 +7330,10 @@ impl Shell {
             .iter()
             .any(|(_, chat, _)| chat.id == chat_id)
         {
+            if !self.settings.sidebar_show_asleep {
+                self.settings.sidebar_show_asleep = true;
+                self.schedule_save(cx);
+            }
             if !self.asleep_open {
                 self.asleep_open = true;
                 self.queue_sidebar_reveal("asleep");
@@ -8670,10 +8686,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        // The Projects sidebar has no Archived shelf.
-        if !self.settings.sidebar_show_archived
-            || self.settings.sidebar_view == SidebarView::Projects
-        {
+        if !self.settings.sidebar_show_archived {
             return None;
         }
         const INITIAL: usize = ARCHIVED_INITIAL_ROWS;
@@ -8850,6 +8863,9 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if !self.settings.sidebar_show_asleep {
+            return None;
+        }
         let now = Utc::now();
         let rows = self.asleep_sidebar_chats(now, cx);
         if rows.is_empty() {

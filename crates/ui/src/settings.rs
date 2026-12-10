@@ -1183,6 +1183,8 @@ pub struct UiSettings {
     pub sidebar_show_pull_request: bool,
     /// The project filter row at the top of the sidebar.
     pub sidebar_show_project_filter: bool,
+    /// The Asleep accordion above Archived.
+    pub sidebar_show_asleep: bool,
     /// The Archived accordion below the active session list.
     pub sidebar_show_archived: bool,
     /// The sidebar's "Star on GitHub" banner was dismissed (its close button
@@ -1431,6 +1433,7 @@ impl Default for UiSettings {
             sidebar_show_branch: true,
             sidebar_show_pull_request: true,
             sidebar_show_project_filter: true,
+            sidebar_show_asleep: true,
             sidebar_show_archived: true,
             github_star_banner_dismissed: false,
             last_space_id: None,
@@ -2052,6 +2055,7 @@ impl UiSettings {
             sidebar_show_branch,
             sidebar_show_pull_request,
             sidebar_show_project_filter,
+            sidebar_show_asleep,
             sidebar_show_archived,
             github_star_banner_dismissed,
             last_space_id,
@@ -2977,6 +2981,7 @@ mod tests {
             sidebar_show_branch: false,
             sidebar_show_pull_request: false,
             sidebar_show_project_filter: false,
+            sidebar_show_asleep: false,
             sidebar_show_archived: false,
             github_star_banner_dismissed: true,
             last_space_id: Some("space-1".into()),
@@ -3376,11 +3381,13 @@ mod tests {
         assert!(settings.sidebar_show_project_label);
         assert!(settings.sidebar_show_project_filter);
         assert!(settings.sidebar_show_archived);
+        assert!(settings.sidebar_show_asleep);
         let customized = UiSettings {
             sidebar_compact: false,
             sidebar_show_project_icon: false,
             sidebar_show_project_label: false,
             sidebar_show_project_filter: false,
+            sidebar_show_asleep: false,
             sidebar_show_archived: false,
             sidebar_organization: SidebarOrganization::ByProject,
             ..settings
