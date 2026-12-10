@@ -49,6 +49,9 @@ jobs:
 
       # On a tag: the app tarball + manifest.json the updater reads, plus the dmg.
       - name: Build, sign, notarize, publish
+        # Usually ~40 min. notarytool --wait once hung 5 h connecting to
+        # Apple (v0.5.7) until the job's 6 h cap: fail early, rerun instead.
+        timeout-minutes: 90
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
