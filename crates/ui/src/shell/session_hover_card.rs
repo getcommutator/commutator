@@ -550,6 +550,65 @@ mod tests {
         }
     }
 
+    /// A click on the archive pill archives whether or not a card is up: the
+    /// press puts the card away, and the release must still land on the pill.
+    #[gpui::test]
+    fn archive_click_lands_with_a_card_shown(cx: &mut TestAppContext) {
+        for compact in [false, true] {
+            for shown in [false, true] {
+                let (shell, cx) = row_setup(cx, compact, false);
+                let row = cx.debug_bounds("chat-hover-test").unwrap().center();
+                cx.simulate_mouse_move(row, None, gpui::Modifiers::default());
+                redraw(cx);
+                if shown {
+                    wait_for_card(cx);
+                }
+                let corner = if compact {
+                    "chat-time-hover-test"
+                } else {
+                    "chat-hover-test-corner"
+                };
+                let position = cx.debug_bounds(corner).unwrap().center();
+                cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
+                redraw(cx);
+                shell.update(cx, |shell, _| shell.chat_hover_resync = false);
+                cx.simulate_click(position, gpui::Modifiers::default());
+                shell.read_with(cx, |shell, _| {
+                    assert!(
+                        shell.chat_hover_resync,
+                        "archive click missed (compact {compact}, card shown {shown})"
+                    )
+                });
+            }
+        }
+    }
+
+    /// The same in the real sidebar (a cached pane inside the whole Shell).
+    #[gpui::test]
+    fn archive_click_lands_in_the_sidebar_with_a_card_shown(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        init_test(cx, dir.path(), false);
+        // With motion, as people have it: the card drifts in.
+        cx.update(|cx| motion::set_reduced_motion(cx, false));
+        let (shell, cx) = cx.add_window_view(|_, cx| {
+            let mut shell = test_shell(dir.path(), cx);
+            shell.reduced_motion = false;
+            shell
+        });
+        redraw(cx);
+        let row = cx.debug_bounds("chat-hover-test").expect("the sidebar row").center();
+        cx.simulate_mouse_move(row, None, gpui::Modifiers::default());
+        redraw(cx);
+        wait_for_card(cx);
+        assert!(cx.debug_bounds("session-hover-card-hover-test").is_some(), "card shown");
+        let position = cx.debug_bounds("chat-hover-test-corner").unwrap().center();
+        cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
+        redraw(cx);
+        shell.update(cx, |shell, _| shell.chat_hover_resync = false);
+        cx.simulate_click(position, gpui::Modifiers::default());
+        shell.read_with(cx, |shell, _| assert!(shell.chat_hover_resync, "archive click missed"));
+    }
+
     #[gpui::test]
     fn palette_pr_badge_keeps_its_tooltip_without_a_session_card(cx: &mut TestAppContext) {
         let (shell, cx) = row_setup(cx, false, true);
