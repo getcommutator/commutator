@@ -1345,6 +1345,8 @@ fn launches_alike(warm: &RunRequest, request: &RunRequest) -> bool {
             == request.mcp.as_ref().is_some_and(McpServer::waits_on_background)
         && warm.mcp.as_ref().is_some_and(|m| m.side_chats_only())
             == request.mcp.as_ref().is_some_and(|m| m.side_chats_only())
+        // Settings → Labs changes which tools the server offers.
+        && warm.mcp.as_ref().map(McpServer::labs) == request.mcp.as_ref().map(McpServer::labs)
         && warm.commutator_mcp_only == request.commutator_mcp_only
 }
 
@@ -2803,6 +2805,22 @@ mod tests {
         assert!(launches_alike(&request(true), &request(true)));
         assert!(!launches_alike(&request(false), &request(true)));
         assert!(ClaudeHarness::new().configured_mcp_servers(&request(true)).is_empty());
+        // A warm start made before Settings → Labs changed offers other tools.
+        let with_labs = |labs: Option<&str>| RunRequest {
+            mcp: Some(McpServer {
+                name: "commutator".into(),
+                command: "commutator-engine".into(),
+                args: vec!["mcp-proxy".into()],
+                env: labs
+                    .map(|value| (McpServer::LABS_ENV.to_owned(), value.to_owned()))
+                    .into_iter()
+                    .collect(),
+                http: None,
+            }),
+            ..request(true)
+        };
+        assert!(launches_alike(&with_labs(None), &with_labs(None)));
+        assert!(!launches_alike(&with_labs(None), &with_labs(Some("request_secret"))));
     }
 
     #[test]

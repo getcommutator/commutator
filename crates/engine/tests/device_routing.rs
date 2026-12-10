@@ -965,6 +965,32 @@ async fn target_device_id_routes_over_the_relay() {
         custom_worktrees.canonicalize().unwrap()
     );
 
+    // So are B's Labs: they say what B's runs offer its agents.
+    let labs_on = client
+        .call(
+            methods::SET_LABS_SETTINGS,
+            serde_json::json!({ "targetDeviceId": "device-b", "requestSecret": true }),
+        )
+        .await
+        .expect("turn a Lab on on B");
+    assert_eq!(
+        labs_on,
+        serde_json::json!({ "requestSecret": true, "pullRequestWatch": false })
+    );
+    let labs_read = client
+        .call(
+            methods::GET_LABS_SETTINGS,
+            serde_json::json!({ "targetDeviceId": "device-b" }),
+        )
+        .await
+        .expect("read B's Labs");
+    assert_eq!(labs_read, labs_on);
+    assert_eq!(
+        core_a.sessions.labs().map(|labs| labs.get()).unwrap_or_default(),
+        commutator_proto::LabsSettings::default(),
+        "A's Labs are unchanged"
+    );
+
     // Streaming proxy: WatchDocMessages against B's doc from A's IPC surface.
     let mut stream = client
         .subscribe_scoped(

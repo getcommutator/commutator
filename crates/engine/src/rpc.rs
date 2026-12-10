@@ -2467,6 +2467,9 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_FOLDERS
             | methods::GET_WORKTREE_SETTINGS
             | methods::SET_WORKTREE_SETTINGS
+            // Labs: which experimental tools this device's runs offer.
+            | methods::GET_LABS_SETTINGS
+            | methods::SET_LABS_SETTINGS
             | methods::LIST_DRIVES
             | methods::SEARCH_HOME_FOLDERS
             | methods::RELEASE_HOME_FOLDER_SEARCH
@@ -5129,6 +5132,20 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&serde_json::json!({ "branch": branch }))
             }
             methods::GET_WORKTREE_SETTINGS => RpcReply::value(&self.repos.worktree_settings()),
+            methods::GET_LABS_SETTINGS => RpcReply::value(
+                &self.sessions.labs().map(|labs| labs.get()).unwrap_or_default(),
+            ),
+            methods::SET_LABS_SETTINGS => {
+                let settings: commutator_proto::LabsSettings = parse_params(params)?;
+                let labs = self
+                    .sessions
+                    .labs()
+                    .ok_or_else(|| RpcError::Failed("Labs aren't available on this device".into()))?;
+                let saved = labs
+                    .set(settings)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&saved)
+            }
             methods::SET_WORKTREE_SETTINGS => {
                 let settings: commutator_proto::WorktreeSettings = parse_params(params)?;
                 let status = self

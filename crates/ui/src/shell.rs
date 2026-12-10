@@ -2094,6 +2094,7 @@ pub struct Shell {
     /// polling and status re-checks.
     archived_page: Option<Entity<ArchivedPage>>,
     browser_settings_page: Option<Entity<BrowserSettingsPage>>,
+    labs_page: Option<Entity<settings::labs::LabsPage>>,
     appearance_page: Option<Entity<AppearancePage>>,
     files_settings_page: Option<Entity<FilesSettingsPage>>,
     notifications_page: Option<Entity<NotificationsPage>>,
@@ -2630,6 +2631,7 @@ impl Shell {
             devices_page: None,
             archived_page: None,
             browser_settings_page: None,
+            labs_page: None,
             appearance_page: None,
             files_settings_page: None,
             notifications_page: None,
@@ -6168,7 +6170,13 @@ impl Shell {
                     .get_or_insert_with(|| cx.new(BrowserSettingsPage::new));
                 page.clone().into_any_element()
             }
-            SettingsSection::Labs => settings::labs::page(Theme::of(cx)),
+            SettingsSection::Labs => {
+                let state = self.state.clone();
+                let page = self
+                    .labs_page
+                    .get_or_insert_with(|| cx.new(|cx| settings::labs::LabsPage::new(state, cx)));
+                page.clone().into_any_element()
+            }
             SettingsSection::Archived => {
                 if self.archived_page.is_none() {
                     let state = self.state.clone();

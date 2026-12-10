@@ -845,6 +845,17 @@ impl McpServer {
     /// ends is the agent done, and the call would only be refused).
     pub const WAITS_ON_BACKGROUND_ENV: &'static str = "COMMUTATOR_WAITS_ON_BACKGROUND";
 
+    /// The Labs tools on for this device ([`crate::LabsSettings::to_env`]),
+    /// set on Commutator's own server when any is: each is offered only then.
+    pub const LABS_ENV: &'static str = "COMMUTATOR_LABS";
+
+    pub fn labs(&self) -> crate::LabsSettings {
+        self.env
+            .get(Self::LABS_ENV)
+            .map(|value| crate::LabsSettings::from_env(value))
+            .unwrap_or_default()
+    }
+
     /// Whether this is Commutator's server for a chat's run, the only one that
     /// offers `show_visual` and `show_image`.
     pub fn offers_visuals(&self) -> bool {

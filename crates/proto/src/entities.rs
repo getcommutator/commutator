@@ -845,6 +845,44 @@ pub struct WorktreeSettings {
     pub custom_directory: Option<String>,
 }
 
+/// Settings → Labs: a device's experimental agent tools, each off until the
+/// person turns it on. A run's Commutator server is told which are on
+/// ([`crate::McpServer::LABS_ENV`]), so a change reaches new turns.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LabsSettings {
+    /// `request_secret`: an agent asks the person for a credential.
+    pub request_secret: bool,
+    /// `pull_request_watch` / `pull_request_unwatch`: a PR's news wakes the chat.
+    pub pull_request_watch: bool,
+}
+
+impl LabsSettings {
+    const REQUEST_SECRET: &'static str = "request_secret";
+    const PULL_REQUEST_WATCH: &'static str = "pull_request_watch";
+
+    /// The ones on, comma-separated (empty for none): the env value.
+    pub fn to_env(self) -> String {
+        [
+            (self.request_secret, Self::REQUEST_SECRET),
+            (self.pull_request_watch, Self::PULL_REQUEST_WATCH),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect::<Vec<_>>()
+        .join(",")
+    }
+
+    /// Inverse of [`Self::to_env`]; unknown names are ignored.
+    pub fn from_env(value: &str) -> Self {
+        let on = |name: &str| value.split(',').any(|part| part.trim() == name);
+        Self {
+            request_secret: on(Self::REQUEST_SECRET),
+            pull_request_watch: on(Self::PULL_REQUEST_WATCH),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeSettingsStatus {
@@ -2225,6 +2263,21 @@ pub struct ChatConnectivity {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn labs_settings_ride_the_env_and_default_off() {
+        assert_eq!(LabsSettings::default().to_env(), "");
+        assert_eq!(LabsSettings::from_env(""), LabsSettings::default());
+        let both = LabsSettings { request_secret: true, pull_request_watch: true };
+        assert_eq!(both.to_env(), "request_secret,pull_request_watch");
+        assert_eq!(LabsSettings::from_env(&both.to_env()), both);
+        assert_eq!(
+            LabsSettings::from_env(" pull_request_watch , someday"),
+            LabsSettings { request_secret: false, pull_request_watch: true }
+        );
+        let json: LabsSettings = serde_json::from_str(r#"{"requestSecret":true}"#).unwrap();
+        assert!(json.request_secret && !json.pull_request_watch);
+    }
 
     #[test]
     fn outside_workspace_reads_round_trip_without_breaking_older_reasons() {

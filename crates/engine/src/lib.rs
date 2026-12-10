@@ -56,6 +56,7 @@ pub(crate) mod home_index;
 mod http_error;
 pub mod instance_lock;
 pub mod keep_running;
+pub mod labs;
 pub mod heap;
 pub mod managed;
 pub mod mcp_servers;
@@ -289,6 +290,7 @@ impl EngineCore {
         let viewport_focus = desktop_notify::ViewportFocus::default();
         let mcp_servers = mcp_servers::McpServers::new(&profile);
         sessions.set_mcp_servers(mcp_servers.clone());
+        sessions.set_labs(std::sync::Arc::new(labs::Labs::open(profile.store_root())));
         sessions.set_doc_host(doc_host.clone());
         // A new version on trial may yet be undone, and recovering clears the
         // journals' marks of what to resume, which a rollback doesn't restore.

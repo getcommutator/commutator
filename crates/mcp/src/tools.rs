@@ -938,6 +938,7 @@ impl Tools {
 
     pub fn list(&self) -> Vec<ToolDef> {
         let in_chat = self.commutator.origin().chat_id.is_some();
+        let labs = self.commutator.origin().labs;
         let waits = self.waits_on_background();
         catalog()
             .into_iter()
@@ -945,9 +946,10 @@ impl Tools {
                 SHOW_VISUAL | SHOW_IMAGE => in_chat,
                 name if browser::NAMES.contains(&name) => in_chat && cfg!(target_os = "macos"),
                 WAIT_ON_BACKGROUND => waits,
-                name if pull_requests::IN_CHAT.contains(&name) => in_chat,
+                // Settings → Labs: off until the person turns them on.
+                name if pull_requests::IN_CHAT.contains(&name) => in_chat && labs.pull_request_watch,
                 name if schedules::NAMES.contains(&name) => in_chat,
-                name if secrets::NAMES.contains(&name) => in_chat,
+                name if secrets::NAMES.contains(&name) => in_chat && labs.request_secret,
                 _ => true,
             })
             .collect()
@@ -2547,6 +2549,57 @@ mod tests {
                 .unwrap();
         let report = commutator_visual::check(&SHOW_VISUAL_DESCRIPTION[start..end], 1).unwrap();
         assert_eq!(report.interactions, 2, "both tabs");
+    }
+
+    #[tokio::test]
+    async fn labs_tools_are_offered_only_once_turned_on() {
+        let world = Arc::new(World::default());
+        let chat = |labs| Origin {
+            chat_id: Some("chat-alpha-1".into()),
+            labs,
+            ..Default::default()
+        };
+        let lab_tools = [
+            "request_secret",
+            "pull_request_watch",
+            "pull_request_unwatch",
+        ];
+        let off = tools(world.clone(), chat(commutator_proto::LabsSettings::default()));
+        for name in lab_tools {
+            assert!(!off.has(name), "{name}");
+            let refused = crate::jsonrpc::handle_request(
+                &off,
+                json!(1),
+                "tools/call",
+                json!({ "name": name, "arguments": {} }),
+            )
+            .await;
+            assert!(
+                refused["error"]["message"].as_str().unwrap().contains("unknown tool"),
+                "{name}: {refused}"
+            );
+        }
+        assert!(off.has("pull_request_read") && off.has("pull_request_respond"));
+
+        let secrets = tools(
+            world.clone(),
+            chat(commutator_proto::LabsSettings { request_secret: true, pull_request_watch: false }),
+        );
+        assert!(secrets.has("request_secret") && !secrets.has("pull_request_watch"));
+        let both = tools(
+            world.clone(),
+            chat(commutator_proto::LabsSettings { request_secret: true, pull_request_watch: true }),
+        );
+        assert!(lab_tools.iter().all(|name| both.has(name)));
+        // Outside a chat they stay hidden, whatever Labs says.
+        let outside = tools(
+            world,
+            Origin {
+                labs: commutator_proto::LabsSettings { request_secret: true, pull_request_watch: true },
+                ..Default::default()
+            },
+        );
+        assert!(lab_tools.iter().all(|name| !outside.has(name)));
     }
 
     #[tokio::test]

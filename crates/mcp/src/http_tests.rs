@@ -46,6 +46,10 @@ fn origin(chat: &str) -> Origin {
         device_id: Some("d".into()),
         side_chats_only: false,
         waits_on_background: true,
+        labs: commutator_proto::LabsSettings {
+            request_secret: true,
+            pull_request_watch: true,
+        },
     }
 }
 

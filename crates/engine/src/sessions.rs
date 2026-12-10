@@ -277,6 +277,9 @@ struct Inner {
     /// Managed external MCP servers stamped into runs and served through the
     /// loopback MCP Gateway (absent in bare tests).
     mcp_servers: OnceLock<Arc<crate::mcp_servers::McpServers>>,
+    /// Settings → Labs: which experimental tools a run's Commutator server
+    /// offers (all off when unset, as in bare tests).
+    labs: OnceLock<Arc<crate::labs::Labs>>,
     /// Per chat: who has its transcript open now, and when the last left.
     viewers: Arc<Viewers>,
     journal: Arc<RunJournal>,
@@ -489,6 +492,7 @@ impl SessionsEngine {
                 ipc_token_file: Mutex::new(None),
                 mcp_endpoint: Mutex::new(None),
                 mcp_servers: OnceLock::new(),
+                labs: OnceLock::new(),
                 viewers: Arc::default(),
                 journal,
                 registry,
@@ -630,6 +634,16 @@ impl SessionsEngine {
     /// (gateway) and stdio servers stamped into `extra_mcp`.
     pub fn set_mcp_servers(&self, mcp_servers: Arc<crate::mcp_servers::McpServers>) {
         let _ = self.inner.mcp_servers.set(mcp_servers);
+    }
+
+    /// Wire Settings → Labs: runs' Commutator servers offer the tools it turns on.
+    pub fn set_labs(&self, labs: Arc<crate::labs::Labs>) {
+        let _ = self.inner.labs.set(labs);
+    }
+
+    /// Settings → Labs, when wired.
+    pub fn labs(&self) -> Option<Arc<crate::labs::Labs>> {
+        self.inner.labs.get().cloned()
     }
 
     /// Wire the doc host (called once at engine assembly; the two services are mutually
@@ -3154,6 +3168,10 @@ impl Inner {
                 "1".to_owned(),
             );
         }
+        let labs = self.labs.get().map(|labs| labs.get()).unwrap_or_default();
+        if labs != commutator_proto::LabsSettings::default() {
+            env.insert(commutator_proto::McpServer::LABS_ENV.to_owned(), labs.to_env());
+        }
         let endpoint = lock(&self.mcp_endpoint).clone();
         if let Some(endpoint) = endpoint {
             let origin = commutator_mcp::Origin {
@@ -3161,6 +3179,7 @@ impl Inner {
                 device_id: Some(self.device_id.clone()),
                 side_chats_only,
                 waits_on_background: waits,
+                labs,
             };
             match endpoint.grant(origin) {
                 Ok(grant) => {

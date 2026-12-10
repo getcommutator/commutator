@@ -50,6 +50,9 @@ pub struct Origin {
     /// ends, so it may say it waits on that work
     /// ([`commutator_proto::McpServer::WAITS_ON_BACKGROUND_ENV`]).
     pub waits_on_background: bool,
+    /// The experimental tools its device turned on in Settings → Labs
+    /// ([`commutator_proto::McpServer::LABS_ENV`]).
+    pub labs: commutator_proto::LabsSettings,
 }
 
 impl Origin {
@@ -68,6 +71,9 @@ impl Origin {
             waits_on_background: read(commutator_proto::McpServer::WAITS_ON_BACKGROUND_ENV)
                 .as_deref()
                 == Some("1"),
+            labs: read(commutator_proto::McpServer::LABS_ENV)
+                .map(|value| commutator_proto::LabsSettings::from_env(&value))
+                .unwrap_or_default(),
         }
     }
 }
