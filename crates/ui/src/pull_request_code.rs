@@ -397,6 +397,19 @@ impl PullRequestDetailPage {
             .filter_map(|f| Some((diff.files.get(f)?.0.clone(), *diff.hashes.get(f)?)))
             .collect();
         crate::pull_request_viewed::set(cx, &self.viewed_key(), &marks, viewed);
+        // GitHub's Files tab shows the marks too. Best effort: an older engine
+        // or a failed write only leaves the web as it was.
+        if let Some(engine) = self.state.read(cx).engine().cloned() {
+            let mut params = self.params(false);
+            params["action"] = "viewed".into();
+            params["paths"] = marks.iter().map(|(path, _)| path.as_str()).collect();
+            params["viewed"] = viewed.into();
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = engine.client().call(methods::ACT_ON_CHANGE_REQUEST, params).await;
+                })
+                .detach();
+        }
         for f in files {
             if viewed {
                 self.review.collapsed.insert(f);

@@ -1390,6 +1390,8 @@ impl GitHubCli {
             A::Draft => mr("update", &["--draft"]),
             A::Close => mr("close", &[]),
             A::Reopen => mr("reopen", &[]),
+            // GitLab keeps Viewed marks in the reader's browser: nothing to write.
+            A::Viewed { .. } => return Ok(()),
             A::DisableAutoMerge => {
                 let endpoint =
                     Self::gitlab_endpoint(project, iid, "/cancel_merge_when_pipeline_succeeds");

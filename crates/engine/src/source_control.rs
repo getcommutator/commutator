@@ -578,6 +578,10 @@ impl GitHubCli {
     /// `gh`'s own first line, which says why (conflicts, a branch rule).
     pub async fn act(&self, url: &str, action: &ChangeRequestAction) -> Result<(), ActError> {
         if let Some((project, iid)) = gitlab::merge_request_url(url) {
+            // (Nothing written, so nothing to load again.)
+            if matches!(action, ChangeRequestAction::Viewed { .. }) {
+                return Ok(());
+            }
             let done = self.gitlab_act(&project, iid, action).await;
             self.evict_detail(&gitlab_url(&project, iid)).await;
             return done;
@@ -589,6 +593,10 @@ impl GitHubCli {
             ChangeRequestAction::Draft => vec!["pr".into(), "ready".into(), url.clone(), "--undo".into()],
             ChangeRequestAction::Close => vec!["pr".into(), "close".into(), url.clone()],
             ChangeRequestAction::Reopen => vec!["pr".into(), "reopen".into(), url.clone()],
+            // Nothing the cached detail shows.
+            ChangeRequestAction::Viewed { paths, viewed } => {
+                return self.set_files_viewed(&url, paths, *viewed).await.map_err(ActError::Request);
+            }
             ChangeRequestAction::DisableAutoMerge => vec!["pr".into(), "merge".into(), url.clone(), "--disable-auto".into()],
             ChangeRequestAction::Merge { method, auto } => {
                 let mut args = vec!["pr".into(), "merge".into(), url.clone(), format!("--{}", method.flag())];
@@ -802,6 +810,43 @@ impl GitHubCli {
             .await;
         self.evict_detail(&url).await;
         value?["data"][mutation]["thread"]["isResolved"].as_bool().ok_or(ChangeRequestError::Decode)
+    }
+
+    /// GitHub's `markFileAsViewed` / `unmarkFileAsViewed` for each of `paths`.
+    async fn set_files_viewed(&self, url: &str, paths: &[String], viewed: bool) -> Result<(), ChangeRequestError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let output = self
+            .runner
+            .run(ProcessRequest {
+                args: vec!["pr".into(), "view".into(), url.into(), "--json".into(), "id".into()],
+                ..github_request()
+            })
+            .await
+            .map_err(classify_run_error)?;
+        if !output.success {
+            return Err(classify_github_failure(&output.stderr));
+        }
+        let id = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+            .ok()
+            .and_then(|value| value["id"].as_str().map(str::to_owned))
+            .ok_or(ChangeRequestError::Decode)?;
+        let mutation = if viewed { "markFileAsViewed" } else { "unmarkFileAsViewed" };
+        // One request per 50 files, each file its own aliased mutation.
+        for chunk in paths.chunks(50) {
+            let mut variables = serde_json::json!({ "pr": id });
+            let (mut declared, mut body) = (String::new(), String::new());
+            for (i, path) in chunk.iter().enumerate() {
+                declared.push_str(&format!(",$p{i}:String!"));
+                body.push_str(&format!(
+                    " m{i}: {mutation}(input:{{pullRequestId:$pr,path:$p{i}}}) {{ clientMutationId }}"
+                ));
+                variables[format!("p{i}")] = serde_json::json!(path);
+            }
+            self.graphql_write(&format!("mutation($pr:ID!{declared}) {{{body} }}"), variables).await?;
+        }
+        Ok(())
     }
 
     /// One GraphQL write, its body on stdin.
@@ -2453,6 +2498,8 @@ pub enum ChangeRequestAction {
     Draft,
     Close,
     Reopen,
+    /// The reader's Viewed marks on files, as GitHub's Files tab keeps them.
+    Viewed { paths: Vec<String>, viewed: bool },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
@@ -2764,6 +2811,35 @@ mod tests {
     }
 
     const PR: &str = "https://github.com/acme/commutator/pull/7";
+
+    #[tokio::test]
+    async fn viewed_marks_go_to_github_by_the_pull_requests_id() {
+        let runner = FakeProcessRunner::with_responses([
+            command_success(br#"{"id":"PR_kwDO1"}"#.to_vec()),
+            command_success(br#"{"data":{}}"#.to_vec()),
+        ]);
+        let github = GitHubCli::with_runner(runner.clone());
+        let action: ChangeRequestAction = serde_json::from_value(
+            serde_json::json!({"action": "viewed", "paths": ["a.rs", "docs/b.md"], "viewed": true}),
+        )
+        .unwrap();
+        github.act(PR, &action).await.unwrap();
+        let requests = runner.requests();
+        assert_eq!(requests[0].args, ["pr", "view", PR, "--json", "id"]);
+        let asked = stdin_json(&requests[1]);
+        assert_eq!(
+            asked["query"],
+            "mutation($pr:ID!,$p0:String!,$p1:String!) { m0: markFileAsViewed(input:{pullRequestId:$pr,path:$p0}) { clientMutationId } m1: markFileAsViewed(input:{pullRequestId:$pr,path:$p1}) { clientMutationId } }"
+        );
+        assert_eq!(
+            asked["variables"],
+            serde_json::json!({ "pr": "PR_kwDO1", "p0": "a.rs", "p1": "docs/b.md" })
+        );
+        // No files, nothing asked.
+        let none = ChangeRequestAction::Viewed { paths: Vec::new(), viewed: false };
+        github.act(PR, &none).await.unwrap();
+        assert_eq!(runner.requests().len(), 2);
+    }
 
     #[tokio::test]
     async fn actions_run_gh_and_say_why_a_refusal_failed() {

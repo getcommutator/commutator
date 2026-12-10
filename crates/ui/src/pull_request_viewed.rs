@@ -3,7 +3,8 @@
 //! later push to it reads as Changed instead of silently staying ticked.
 //!
 //! Kept on this machine in `{data_dir}/pull-request-viewed.json`.
-// ponytail: local only; GitHub's own viewed state (markFileAsViewed) would sync it to the web.
+// ponytail: a mark is also sent to GitHub (`set_viewed`), but GitHub's own
+// state isn't read back: a file ticked on the web isn't ticked here.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
