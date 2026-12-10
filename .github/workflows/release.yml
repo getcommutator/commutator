@@ -163,12 +163,13 @@ jobs:
         run: |
           gh release upload "$GITHUB_REF_NAME" commutator-*-android-*.apk commutator-*-linux-*.tar.gz \
             Commutator-*-windows.zip Commutator-*-windows-setup.exe commutator-*-windows-*.exe --repo "$GITHUB_REPOSITORY"
-          # The Windows updater installs only a file manifest.json lists with its sha256: add the exe to the
-          # macOS job's manifest, after the exe itself is up.
+          # The updaters install only a file manifest.json lists with its sha256: add the Windows exe and
+          # the Linux tarballs (`commutator update` on a server) to the macOS job's manifest, after they're up.
           gh release download "$GITHUB_REF_NAME" -p manifest.json --repo "$GITHUB_REPOSITORY"
-          EXE=$(echo commutator-*-windows-*.exe)
-          jq --arg f "$EXE" --arg s "$(sha256sum "$EXE" | cut -d' ' -f1)" '.files[$f] = {sha256: $s}' manifest.json > m.json
-          mv m.json manifest.json
+          for f in commutator-*-windows-*.exe commutator-*-linux-*.tar.gz; do
+            jq --arg f "$f" --arg s "$(sha256sum "$f" | cut -d' ' -f1)" '.files[$f] = {sha256: $s}' manifest.json > m.json
+            mv m.json manifest.json
+          done
           gh release upload "$GITHUB_REF_NAME" manifest.json --clobber --repo "$GITHUB_REPOSITORY"
 
   # Whether the iOS app changed since the previous tag: apps/ios, scripts/ios, or a crate the iOS core links.
