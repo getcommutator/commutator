@@ -60,6 +60,20 @@ pub(super) const INSTRUMENT: &str = r#"(() => {
     return send.apply(this, arguments);
   };
   try { performance.setResourceTimingBufferSize(1000); } catch {}
+  // The web view shows no dialogs of its own (alert does nothing, confirm is
+  // false, prompt null). They are answered here as `A.dialog` says (dismissed
+  // unless browser_dialog said otherwise) and kept in the console.
+  // ponytail: the answer lasts as long as the page; keep it per tab if agents
+  // need it across navigations.
+  A.dialog = { accept: false, text: null };
+  const asked = (kind, message, answer) => { keep(A.log, { t: Date.now(), level: 'dialog', text: `${kind}(${JSON.stringify(String(message ?? ''))}) → ${answer}` }); };
+  window.alert = message => { asked('alert', message, 'closed'); };
+  window.confirm = message => { asked('confirm', message, A.dialog.accept ? 'accepted' : 'dismissed'); return A.dialog.accept; };
+  window.prompt = (message, value) => {
+    const answer = A.dialog.accept ? String(A.dialog.text ?? value ?? '') : null;
+    asked('prompt', message, answer === null ? 'dismissed' : JSON.stringify(answer));
+    return answer;
+  };
 })();"#;
 
 /// A string as a JS literal.
@@ -113,6 +127,17 @@ pub(crate) fn console_script(clear: bool) -> String {
 })()"#
         .into()
 }
+
+/// How the page's next `confirm` and `prompt` are answered.
+pub(crate) fn dialog_script(accept: bool, text: Option<&str>) -> String {
+    let text = text.map_or("null".into(), js);
+    format!(
+        "(() => {{ const A = window.__commutatorAgent; if (!A || !A.dialog) return 'this page loaded before its dialogs were answered here: reload it'; A.dialog = {{ accept: {accept}, text: {text} }}; return 'ok'; }})()"
+    )
+}
+
+/// The page's viewport and colour scheme, as JSON.
+pub(crate) const VIEWPORT: &str = "JSON.stringify({ width: innerWidth, height: innerHeight, colorScheme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light' })";
 
 /// Starts `code` in the page as run `id`, its outcome kept in
 /// `window.__commutatorRuns[id]` for [`poll_script`]. As an expression, or
@@ -179,6 +204,23 @@ impl BrowserSurface {
         }
     }
 
+    /// Sizes the page to `size` points inside its panel (`None`: fills it),
+    /// never larger than the panel.
+    pub(crate) fn set_viewport(&mut self, size: Option<(f32, f32)>, cx: &mut gpui::Context<Self>) {
+        self.viewport = size;
+        cx.notify();
+    }
+
+    /// Overrides the page's `prefers-color-scheme` (`None`: the app's own).
+    pub(crate) fn set_color_scheme(&self, dark: Option<bool>) {
+        #[cfg(target_os = "macos")]
+        if let Some(native) = &self.native {
+            native.handle().borrow().set_color_scheme(dark);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = dark;
+    }
+
     /// The page as its viewport shows it, as a PNG.
     pub(crate) fn screenshot(&self) -> Option<oneshot::Receiver<Result<Vec<u8>, String>>> {
         #[cfg(target_os = "macos")]
@@ -198,6 +240,12 @@ impl BrowserSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dialogs_answer_goes_in_as_literals() {
+        assert!(dialog_script(true, Some("it's")).contains(r#"A.dialog = { accept: true, text: "it's" }"#));
+        assert!(dialog_script(false, None).contains("A.dialog = { accept: false, text: null }"));
+    }
 
     #[test]
     fn eval_wraps_code_both_ways() {

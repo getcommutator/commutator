@@ -1064,6 +1064,24 @@ impl Host {
     pub fn set_zoom(&self, zoom: f64) {
         let _ = self.web.zoom(zoom);
     }
+    /// The appearance the page reads as `prefers-color-scheme` (`None`: the
+    /// window's).
+    pub fn set_color_scheme(&self, dark: Option<bool>) {
+        unsafe {
+            let appearance: *mut AnyObject = match dark {
+                Some(dark) => {
+                    let name = objc2_foundation::NSString::from_str(if dark {
+                        "NSAppearanceNameDarkAqua"
+                    } else {
+                        "NSAppearanceNameAqua"
+                    });
+                    msg_send![class!(NSAppearance), appearanceNamed: &*name]
+                }
+                None => std::ptr::null_mut(),
+            };
+            let _: () = msg_send![&*self.view, setAppearance: appearance];
+        }
+    }
     pub fn hard_reload(&self) {
         self.observer.ivars().error.borrow_mut().take();
         let _: Option<Retained<AnyObject>> = unsafe { msg_send![&*self.view, reloadFromOrigin] };

@@ -839,8 +839,8 @@ impl Render for BrowserSurface {
                 let native = native.handle();
                 let resize_inset = self.resize_inset;
                 let right_occlusion = self.right_occlusion;
-                body.child(
-                    gpui::canvas(
+                let viewport = self.viewport;
+                let page = gpui::canvas(
                         |_, _, _| (),
                         move |bounds, _, window, cx| {
                             let native = std::rc::Rc::downgrade(&native);
@@ -857,10 +857,20 @@ impl Render for BrowserSurface {
                                 }
                             });
                         },
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
+                    );
+                // An agent's viewport: that size at the panel's top, centred,
+                // and never past the panel's own.
+                body.child(match viewport {
+                    Some((width, height)) => div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .justify_center()
+                        .items_start()
+                        .child(page.w(px(width)).h(px(height)).max_w_full().max_h_full())
+                        .into_any_element(),
+                    None => page.absolute().inset_0().into_any_element(),
+                })
             }
         } else {
             body.child(self.empty_body(&theme, cx))

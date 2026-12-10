@@ -257,6 +257,56 @@ async fn carry_out(
                 }
             }
         }
+        "viewport" => {
+            let (id, browser) = find(this, &chat, tab.as_deref(), cx)?;
+            let side = |key: &str| request[key].as_f64().map(|v| v.clamp(200.0, 4000.0) as f32);
+            let size = match (side("width"), side("height")) {
+                (Some(width), Some(height)) => Some(Some((width, height))),
+                (None, None) => request["reset"].as_bool().unwrap_or(false).then_some(None),
+                _ => return Err("browser_viewport takes width and height together".into()),
+            };
+            let scheme = match request["color_scheme"].as_str() {
+                None => None,
+                Some("system") => Some(None),
+                Some("light") => Some(Some(false)),
+                Some("dark") => Some(Some(true)),
+                Some(other) => return Err(format!("unknown color_scheme {other:?}: system, light or dark")),
+            };
+            browser.update(cx, |b, cx| {
+                if let Some(size) = size {
+                    b.set_viewport(size, cx);
+                }
+                if let Some(scheme) = scheme {
+                    b.set_color_scheme(scheme);
+                }
+            });
+            // A frame to lay the page out at its new size.
+            if size.is_some() || scheme.is_some() {
+                cx.background_executor().timer(POLL * 2).await;
+            }
+            let read = run_js(&browser, agent::VIEWPORT, cx).await?;
+            let mut read: Value = agent::js_string(&read)
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .ok_or("the page didn't answer")?;
+            read["tab"] = json!(format!("tab-{id}"));
+            if let Some(Some((width, height))) = size
+                && (read["width"].as_f64() != Some(f64::from(width.round()))
+                    || read["height"].as_f64() != Some(f64::from(height.round())))
+            {
+                read["note"] = json!("The panel is smaller than that (or the page is zoomed): this is the size the page has.");
+            }
+            Ok(read)
+        }
+        "dialog" => {
+            let accept = request["accept"].as_bool().ok_or("browser_dialog needs accept")?;
+            let (_, browser) = find(this, &chat, tab.as_deref(), cx)?;
+            let said = run_js(&browser, &agent::dialog_script(accept, text("text").as_deref()), cx).await?;
+            match agent::js_string(&said).as_deref() {
+                Some("ok") => Ok(json!({ "accept": accept })),
+                Some(why) => Err(why.to_string()),
+                None => Err("the page didn't answer".into()),
+            }
+        }
         "console" => {
             let (_, browser) = find(this, &chat, tab.as_deref(), cx)?;
             let clear = request["clear"].as_bool().unwrap_or(false);

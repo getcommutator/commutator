@@ -17,7 +17,9 @@ pub(super) const BROWSER_EVAL: &str = "browser_eval";
 pub(super) const BROWSER_CONSOLE: &str = "browser_console";
 pub(super) const BROWSER_NETWORK: &str = "browser_network";
 pub(super) const BROWSER_SCREENSHOT: &str = "browser_screenshot";
-pub(super) const NAMES: [&str; 9] = [
+pub(super) const BROWSER_VIEWPORT: &str = "browser_viewport";
+pub(super) const BROWSER_DIALOG: &str = "browser_dialog";
+pub(super) const NAMES: [&str; 11] = [
     BROWSER_TABS,
     BROWSER_OPEN,
     BROWSER_CLOSE,
@@ -27,6 +29,8 @@ pub(super) const NAMES: [&str; 9] = [
     BROWSER_CONSOLE,
     BROWSER_NETWORK,
     BROWSER_SCREENSHOT,
+    BROWSER_VIEWPORT,
+    BROWSER_DIALOG,
 ];
 
 fn tab() -> Value {
@@ -106,6 +110,28 @@ pub(super) fn catalog() -> Vec<ToolDef> {
             name: BROWSER_SCREENSHOT,
             description: "A screenshot of a tab's page as you see it in its viewport, returned to you as an image.",
             input_schema: object(json!({ "tab": tab() }), &[]),
+        },
+        ToolDef {
+            name: BROWSER_VIEWPORT,
+            description: "Size a tab's page like a device and set its colour scheme, to check a responsive layout or a dark theme: `width` and `height` in CSS pixels (a phone is 390 × 844, a tablet 820 × 1180), `reset: true` to fill the panel again, `color_scheme` `light`, `dark` or `system` for `prefers-color-scheme`. The page is never larger than the panel the person has open. Returns the page's actual `width`, `height` and `colorScheme`; with no arguments, only reads them.",
+            input_schema: object(
+                json!({
+                    "tab": tab(),
+                    "width": { "type": "integer", "minimum": 200, "maximum": 4000 },
+                    "height": { "type": "integer", "minimum": 200, "maximum": 4000 },
+                    "reset": { "type": "boolean" },
+                    "color_scheme": { "type": "string", "enum": ["system", "light", "dark"] }
+                }),
+                &[],
+            ),
+        },
+        ToolDef {
+            name: BROWSER_DIALOG,
+            description: "Say how a tab's page gets its `confirm` and `prompt` dialogs answered from now until it navigates or reloads: `accept: true` confirms (a prompt returns `text`, else its default), `accept: false` dismisses, as every page starts. No dialog is shown; each one and its answer is in browser_console. Call it before the click that asks.",
+            input_schema: object(
+                json!({ "tab": tab(), "accept": { "type": "boolean" }, "text": { "type": "string", "description": "What a prompt returns when accepted." } }),
+                &["accept"],
+            ),
         },
     ]
 }

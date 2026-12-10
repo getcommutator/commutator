@@ -161,6 +161,8 @@ pub struct BrowserSurface {
     presentation: Presentation,
     /// The page's zoom, 1 unless changed in the `…` menu.
     zoom: f64,
+    /// An agent's viewport for the page, in points (browser_viewport).
+    viewport: Option<(f32, f32)>,
     /// The toolbar's `…` menu, open at this point.
     menu: Option<gpui::Point<gpui::Pixels>>,
     /// While the user picks elements on the page for the chat.
@@ -256,6 +258,7 @@ impl BrowserSurface {
             fixture_preview_open: Default::default(),
             presentation: Presentation::Hidden,
             zoom: 1.0,
+            viewport: None,
             menu: None,
             annotations: None,
             _focus_subs: focus_subs,
