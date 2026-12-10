@@ -2190,6 +2190,7 @@ dependencies = [
  "pulldown-cmark",
  "raw-window-handle",
  "reqwest",
+ "ring",
  "roxmltree 0.21.2",
  "rust-embed",
  "serde",

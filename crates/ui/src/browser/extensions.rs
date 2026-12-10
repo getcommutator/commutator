@@ -82,7 +82,6 @@ pub fn store_id(text: &str) -> Option<String> {
 
 /// A CRX's ZIP: what follows its header, CRX3's (`Cr24`, version, header size, a protobuf of signatures) or CRX2's
 /// (`Cr24`, version, key and signature sizes, then both).
-// ponytail: the signatures aren't checked; the download is HTTPS from Google, and the user chose the extension
 pub fn strip_crx(crx: &[u8]) -> Result<&[u8], String> {
     let word = |at: usize| crx.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
     if !crx.starts_with(b"Cr24") {
@@ -97,6 +96,100 @@ pub fn strip_crx(crx: &[u8]) -> Result<&[u8], String> {
         .and_then(|at| crx.get(at..))
         .filter(|zip| zip.starts_with(b"PK"))
         .ok_or_else(|| "a CRX of a version or shape Commutator doesn't read".into())
+}
+
+/// A protobuf message's length-delimited fields, as (number, bytes); `None` for one with any other kind of field
+/// (a CRX3 header and what it holds have none).
+fn proto_fields(mut data: &[u8]) -> Option<Vec<(u64, &[u8])>> {
+    fn varint(data: &mut &[u8]) -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let (&byte, rest) = data.split_first()?;
+            *data = rest;
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Some(value);
+            }
+        }
+        None
+    }
+    let mut fields = Vec::new();
+    while !data.is_empty() {
+        let tag = varint(&mut data)?;
+        let len = usize::try_from(varint(&mut data)?).ok()?;
+        if tag & 7 != 2 || len > data.len() {
+            return None;
+        }
+        let (value, rest) = data.split_at(len);
+        fields.push((tag >> 3, value));
+        data = rest;
+    }
+    Some(fields)
+}
+
+/// One DER element: its tag, its contents, and what follows it.
+fn der(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, rest) = data.split_first()?;
+    let (&first, rest) = rest.split_first()?;
+    let (len, rest) = if first < 0x80 {
+        (first as usize, rest)
+    } else {
+        let bytes = (first & 0x7f) as usize;
+        if bytes == 0 || bytes > 4 || rest.len() < bytes {
+            return None;
+        }
+        (rest[..bytes].iter().fold(0usize, |len, b| len << 8 | *b as usize), &rest[bytes..])
+    };
+    (len <= rest.len()).then(|| (tag, &rest[..len], &rest[len..]))
+}
+
+/// The RSAPublicKey inside a SubjectPublicKeyInfo (SEQUENCE { SEQUENCE algorithm, BIT STRING key }), which is what
+/// ring verifies with.
+fn rsa_key(spki: &[u8]) -> Option<&[u8]> {
+    let (0x30, info, _) = der(spki)? else { return None };
+    let (0x30, _, rest) = der(info)? else { return None };
+    let (0x03, bits, _) = der(rest)? else { return None };
+    bits.strip_prefix(&[0])
+}
+
+/// Checks that a CRX3 is extension `id` as its developer packed it: the header names `id`, and the RSA key `id` is
+/// the hash of signed that header and the ZIP (Chromium's rule for the key an extension must carry).
+pub fn verify_crx3(crx: &[u8], id: &str) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let bad = || "the extension's signature doesn't check out".to_string();
+    let word = |at: usize| crx.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    if !crx.starts_with(b"Cr24") || word(4) != Some(3) {
+        return Err("not a signed Chrome extension (CRX3) file".into());
+    }
+    let zip_at = word(8).and_then(|header| header.checked_add(12)).filter(|at| *at <= crx.len()).ok_or_else(bad)?;
+    let (header, zip) = (&crx[12..zip_at], &crx[zip_at..]);
+    let fields = proto_fields(header).ok_or_else(bad)?;
+    fn part<'a>(fields: &[(u64, &'a [u8])], number: u64) -> Option<&'a [u8]> {
+        fields.iter().find(|(n, _)| *n == number).map(|(_, v)| *v)
+    }
+    // signed_header_data { crx_id }
+    let signed = part(&fields, 10000).ok_or_else(bad)?;
+    let crx_id = proto_fields(signed).and_then(|signed| part(&signed, 1)).ok_or_else(bad)?;
+    let named: String = crx_id.iter().flat_map(|b| [b >> 4, b & 15]).map(|n| (b'a' + n) as char).collect();
+    if named != id {
+        return Err(format!("the Chrome Web Store sent another extension ({named})"));
+    }
+    let mut message = b"CRX3 SignedData\0".to_vec();
+    message.extend((signed.len() as u32).to_le_bytes());
+    message.extend(signed);
+    message.extend(zip);
+    // sha256_with_rsa { public_key, signature }, one per signer: the developer's key is the one the id names.
+    let signed_by_id = fields.iter().filter(|(n, _)| *n == 2).any(|(_, proof)| {
+        let Some(proof) = proto_fields(proof) else { return false };
+        let (Some(key), Some(signature)) = (part(&proof, 1), part(&proof, 2)) else { return false };
+        Sha256::digest(key)[..16] == *crx_id
+            && rsa_key(key).is_some_and(|key| {
+                ring::signature::UnparsedPublicKey::new(&ring::signature::RSA_PKCS1_2048_8192_SHA256, key)
+                    .verify(&message, signature)
+                    .is_ok()
+            })
+    });
+    signed_by_id.then_some(()).ok_or_else(bad)
 }
 
 /// Fetches `url` (redirects followed), on a runtime of its own: [`install_from_store`] blocks a background thread.
@@ -133,6 +226,7 @@ pub fn install_from_store(id: &str) -> Result<PathBuf, String> {
     if crx.is_empty() {
         return Err(format!("the Chrome Web Store has no extension {id}"));
     }
+    verify_crx3(&crx, id)?;
     let zip = strip_crx(&crx)?;
     std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
     let (archive, unpacked, folder) = (dir().join(format!(".{id}.zip")), dir().join(format!(".{id}.new")), dir().join(id));
@@ -769,6 +863,26 @@ mod webkit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `fixture.crx`: a one-file ZIP packed and signed with a throwaway key, whose id this is.
+    #[test]
+    fn a_crx_is_checked_against_its_id_and_signature() {
+        let crx = include_bytes!("fixture.crx").to_vec();
+        let id = "pcfefilpmapmehlcjaglbinikadoglbf";
+        assert_eq!(verify_crx3(&crx, id), Ok(()));
+        assert!(strip_crx(&crx).is_ok());
+        let other = verify_crx3(&crx, "dbepggeogbaibhgnhhndojpepiihcmeb").unwrap_err();
+        assert!(other.contains("another extension"), "{other}");
+        // A byte of the ZIP, of the signature, or a cut-off file: refused.
+        let mut tampered = crx.clone();
+        *tampered.last_mut().unwrap() ^= 1;
+        assert!(verify_crx3(&tampered, id).is_err());
+        let mut forged = crx.clone();
+        forged[400] ^= 1;
+        assert!(verify_crx3(&forged, id).is_err());
+        assert!(verify_crx3(&crx[..40], id).is_err());
+        assert!(verify_crx3(b"Cr24\x02\0\0\0", id).is_err());
+    }
 
     #[test]
     fn reads_install_links() {
