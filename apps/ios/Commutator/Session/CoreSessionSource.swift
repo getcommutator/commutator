@@ -334,7 +334,7 @@ final class CoreSessionSource: SessionSource {
         let host = (name: app?.deviceName(hostDevice) ?? "This computer", symbol: "desktopcomputer")
         // No model of its own: it runs the default, so that's the one ticked.
         let current = row.model ?? defaultModel(for: row)?.id
-        return ModelPickerViewController.sheet(tabs: tabs, harness: harness, model: current, host: host, note: note) { [weak self] pickedHarness, model in
+        return ModelPickerViewController.sheet(tabs: tabs, harness: harness, model: current, host: host, note: note, client: client) { [weak self] pickedHarness, model in
             guard let self else { return }
             // Re-checked at the pick: a turn may have started since the
             // sheet opened with other providers' tabs.

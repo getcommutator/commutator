@@ -1767,6 +1767,8 @@ impl Pickers {
         if kind == PickerKind::HarnessModel {
             // Favorites may have been starred from the other picker.
             self.reload_defaults();
+            // …or on another device.
+            self.sync_model_favorites(cx);
         }
         if kind == PickerKind::HarnessModel && self.title.is_some() {
             // Each open browses from the saved agent's tab.
@@ -2738,14 +2740,98 @@ impl Pickers {
         }
     }
 
+    /// Replace the local star cache with the account's list. The first time,
+    /// stars made here before favorites synced are pushed up instead of lost.
+    fn sync_model_favorites(&mut self, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine(cx) else {
+            return;
+        };
+        let local = (!self.defaults.favorites_synced).then(|| self.defaults.favorites.clone());
+        cx.spawn(async move |this, cx| {
+            let mut remote: Vec<commutator_proto::ModelFavorite> = match engine
+                .client()
+                .call(methods::LIST_MODEL_FAVORITES, serde_json::json!({}))
+                .await
+                .map(serde_json::from_value)
+            {
+                Ok(Ok(list)) => list,
+                // An older engine: keep the local stars.
+                _ => return,
+            };
+            for fav in local.into_iter().flatten() {
+                if remote.contains(&fav) {
+                    continue;
+                }
+                let reply = engine
+                    .client()
+                    .call(
+                        methods::MUTATE,
+                        serde_json::json!({
+                            "op": "setModelFavorite", "harness": fav.harness,
+                            "model": fav.model, "favorite": true,
+                        }),
+                    )
+                    .await;
+                match reply.map(serde_json::from_value) {
+                    Ok(Ok(list)) => remote = list,
+                    _ => return,
+                }
+            }
+            this.update(cx, |pickers, cx| pickers.land_model_favorites(remote, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn push_model_favorite(
+        &mut self,
+        harness: HarnessId,
+        model: &str,
+        favorite: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.defaults.favorites_synced {
+            // Not merged yet: the next sync pushes local stars.
+            return;
+        }
+        let Some(engine) = self.engine(cx) else {
+            return;
+        };
+        let params = serde_json::json!({
+            "op": "setModelFavorite", "harness": harness, "model": model, "favorite": favorite,
+        });
+        cx.spawn(async move |this, cx| {
+            match engine.client().call(methods::MUTATE, params).await.map(serde_json::from_value) {
+                Ok(Ok(list)) => {
+                    this.update(cx, |pickers, cx| pickers.land_model_favorites(list, cx)).ok();
+                }
+                Ok(Err(err)) => tracing::warn!(error = %err, "model favorite reply unreadable"),
+                Err(err) => tracing::warn!(error = %err, "model favorite not synced"),
+            }
+        })
+        .detach();
+    }
+
+    fn land_model_favorites(&mut self, list: Vec<commutator_proto::ModelFavorite>, cx: &mut Context<Self>) {
+        self.reload_defaults();
+        if self.defaults.favorites_synced && self.defaults.favorites == list {
+            return;
+        }
+        self.defaults.favorites = list;
+        self.defaults.favorites_synced = true;
+        self.persist_defaults();
+        self.catalog_rev += 1;
+        cx.notify();
+    }
+
     /// Star/unstar a model and persist it with the sticky defaults.
     fn toggle_model_favorite(&mut self, harness: HarnessId, model: &str, cx: &mut Context<Self>) {
         self.reload_defaults();
         let keyboard_row = (self.compact_model_picker(cx) && self.compact_keyboard)
             .then(|| self.model_rows(cx).get(self.active).cloned())
             .flatten();
-        self.defaults.toggle_favorite(harness, model);
+        let favorite = self.defaults.toggle_favorite(harness, model);
         self.persist_defaults();
+        self.push_model_favorite(harness, model, favorite, cx);
         self.catalog_rev += 1;
         // Pointer interactions retain the selected-row highlight after sorting.
         self.active = self.selected_model_index(cx);

@@ -622,6 +622,19 @@ impl WorkspaceHost {
         Ok(())
     }
 
+    pub fn model_favorites(&self) -> Vec<commutator_proto::ModelFavorite> {
+        self.read(|doc| doc.model_favorites())
+    }
+
+    pub fn set_model_favorite(
+        &self,
+        harness: HarnessId,
+        model: &str,
+        favorite: bool,
+    ) -> Result<(), EngineError> {
+        Ok(self.mutate(|doc| doc.set_model_favorite(harness, model, favorite))?)
+    }
+
     // ── watches (WatchChats / WatchDevices / merged WatchSessions) ──────────
 
     pub fn watch_chats(&self) -> watch::Receiver<Vec<Chat>> {

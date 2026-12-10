@@ -32,14 +32,9 @@ pub struct RememberedModel {
     pub label: String,
 }
 
-/// One starred model in the picker (t3code client-settings `favorites`,
-/// keyed `provider:model`) — harness + model id, insertion-ordered.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FavoriteModel {
-    pub harness: HarnessId,
-    pub model: String,
-}
+/// One starred model in the picker — harness + model id, insertion-ordered.
+/// Same shape as the synced workspace rows.
+pub type FavoriteModel = commutator_proto::ModelFavorite;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -73,6 +68,10 @@ pub struct ComposerDefaults {
     pub no_project: bool,
     /// Starred models (the picker's favorites rail), in starring order.
     pub favorites: Vec<FavoriteModel>,
+    /// Whether `favorites` was merged into the account's synced list once.
+    /// Before that, stars made on this machine are pushed up; after, the
+    /// engine's list replaces this cache.
+    pub favorites_synced: bool,
     /// Last access mode picked; `None` = never picked (full access, as
     /// before modes). Clamped per harness by `AccessMode::honored_by`.
     pub access: Option<commutator_proto::AccessMode>,

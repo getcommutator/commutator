@@ -987,6 +987,12 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func markSeen(chatId: String) 
     
     /**
+     * The account's starred models, oldest first (empty when no engine
+     * answers).
+     */
+    func modelFavorites() async  -> [ModelFavorite]
+    
+    /**
      * Reorder a pin between neighbours (`None` at either end).
      */
     func movePin(chatId: String, after: String?, before: String?) throws 
@@ -1065,6 +1071,11 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
      * Any chat row (archived and child chats included).
      */
     func sessionRow(chatId: String)  -> SessionRow?
+    
+    /**
+     * Star or unstar a model for every device; the new list.
+     */
+    func setModelFavorite(harness: String, model: String, favorite: Bool) async throws  -> [ModelFavorite]
     
     /**
      * OS network path: `false` only for a definitive "unsatisfied".
@@ -1632,6 +1643,27 @@ open func markSeen(chatId: String)  {try! rustCall() {
 }
     
     /**
+     * The account's starred models, oldest first (empty when no engine
+     * answers).
+     */
+open func modelFavorites()async  -> [ModelFavorite]  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_model_favorites(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeModelFavorite.lift,
+            errorHandler: nil
+            
+        )
+}
+    
+    /**
      * Reorder a pin between neighbours (`None` at either end).
      */
 open func movePin(chatId: String, after: String?, before: String?)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
@@ -1879,6 +1911,25 @@ open func sessionRow(chatId: String) -> SessionRow?  {
         FfiConverterString.lower(chatId),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Star or unstar a model for every device; the new list.
+     */
+open func setModelFavorite(harness: String, model: String, favorite: Bool)async throws  -> [ModelFavorite]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_set_model_favorite(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(harness),FfiConverterString.lower(model),FfiConverterBool.lower(favorite)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeModelFavorite.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
     
     /**
@@ -9170,6 +9221,63 @@ public func FfiConverterTypeMaterialColors_lift(_ buf: RustBuffer) throws -> Mat
 #endif
 public func FfiConverterTypeMaterialColors_lower(_ value: MaterialColors) -> RustBuffer {
     return FfiConverterTypeMaterialColors.lower(value)
+}
+
+
+/**
+ * A starred model, shared by every device of the account.
+ */
+public struct ModelFavorite: Equatable, Hashable {
+    public var harness: String
+    public var model: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(harness: String, model: String) {
+        self.harness = harness
+        self.model = model
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ModelFavorite: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeModelFavorite: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ModelFavorite {
+        return
+            try ModelFavorite(
+                harness: FfiConverterString.read(from: &buf), 
+                model: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ModelFavorite, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.harness, into: &buf)
+        FfiConverterString.write(value.model, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeModelFavorite_lift(_ buf: RustBuffer) throws -> ModelFavorite {
+    return try FfiConverterTypeModelFavorite.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeModelFavorite_lower(_ value: ModelFavorite) -> RustBuffer {
+    return FfiConverterTypeModelFavorite.lower(value)
 }
 
 
@@ -22047,6 +22155,31 @@ fileprivate struct FfiConverterSequenceTypeMarkdownRun: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeModelFavorite: FfiConverterRustBuffer {
+    typealias SwiftType = [ModelFavorite]
+
+    public static func write(_ value: [ModelFavorite], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeModelFavorite.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ModelFavorite] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ModelFavorite]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeModelFavorite.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeModelInfo: FfiConverterRustBuffer {
     typealias SwiftType = [ModelInfo]
 
@@ -23928,6 +24061,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_commutator_mobile_checksum_method_coreclient_mark_seen() != 36846) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_model_favorites() != 16174) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_commutator_mobile_checksum_method_coreclient_move_pin() != 15925) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23989,6 +24125,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_session_row() != 64618) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_set_model_favorite() != 37221) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_set_network_online() != 36560) {

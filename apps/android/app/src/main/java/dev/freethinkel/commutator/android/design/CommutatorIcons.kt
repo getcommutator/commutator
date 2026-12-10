@@ -38,6 +38,8 @@ object ZIcons {
     val Context = R.drawable.zi_widget
     val Warning = R.drawable.zi_danger_triangle
     val Pin = R.drawable.zi_pin
+    val Star = R.drawable.zi_star
+    val StarFilled = R.drawable.zi_star_bold
     val Archive = R.drawable.zi_archive_minimalistic
     val Unarchive = R.drawable.zi_archive_up_minimalistic
     val Rename = R.drawable.zi_pen

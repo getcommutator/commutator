@@ -812,6 +812,19 @@ pub struct ModelOption {
     pub default_choice: String,
 }
 
+/// A starred model, shared by every device of the account.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ModelFavorite {
+    pub harness: String,
+    pub model: String,
+}
+
+impl From<commutator_proto::ModelFavorite> for ModelFavorite {
+    fn from(f: commutator_proto::ModelFavorite) -> Self {
+        Self { harness: f.harness.as_str().to_owned(), model: f.model }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ModelInfo {
     pub id: String,

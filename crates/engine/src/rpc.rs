@@ -895,6 +895,13 @@ enum MutateParams {
     ChangeSidebarPin {
         change: commutator_proto::SidebarPinChange,
     },
+    /// Star or unstar a model in the pickers, for every device of the account.
+    #[serde(rename_all = "camelCase")]
+    SetModelFavorite {
+        harness: HarnessId,
+        model: String,
+        favorite: bool,
+    },
     /// Full-config replace on the chat row (commutator `SetChatConfig`): the
     /// composer's mid-session model / reasoning / options changes, LWW-synced
     /// so they survive restarts and reach every device.
@@ -1644,7 +1651,7 @@ impl EngineRpc {
             match params["op"].as_str() {
                 // This device's own sidebar, and what only the account or
                 // the chat's own host may change.
-                Some("changeSidebarPin" | "removeDevice" | "setChatHost") => return None,
+                Some("changeSidebarPin" | "setModelFavorite" | "removeDevice" | "setChatHost") => return None,
                 Some("createChat") => {
                     return match params["spaceId"].as_str() {
                         Some(space) => workspace.peer_space_host(space),
@@ -2081,6 +2088,10 @@ impl EngineRpc {
             MutateParams::ChangeSidebarPin { change } => {
                 self.workspace.change_sidebar_pin(&change).map_err(failed)
             }
+            MutateParams::SetModelFavorite { harness, model, favorite } => self
+                .workspace
+                .set_model_favorite(harness, &model, favorite)
+                .map_err(failed),
             MutateParams::SetChatConfig { chat_id, config } => {
                 tracing::debug!(target: "first_word", chat = %chat_id, "set chat config");
                 // A chat may change provider between turns, never during one:
@@ -4144,6 +4155,7 @@ impl RpcService for EngineRpc {
                 }
                 Ok(RpcReply::Stream(watch_stream(merged)))
             }
+            methods::LIST_MODEL_FAVORITES => RpcReply::value(&self.workspace.model_favorites()),
             methods::LOCAL_DEVICE => {
                 RpcReply::value(&serde_json::json!({ "deviceId": self.doc_host.device_id() }))
             }
@@ -4221,7 +4233,11 @@ impl RpcService for EngineRpc {
             methods::MUTATE => {
                 let p: MutateParams = parse_params(params)?;
                 let sidebar_pins = matches!(&p, MutateParams::ChangeSidebarPin { .. });
+                let favorites = matches!(&p, MutateParams::SetModelFavorite { .. });
                 self.mutate(p)?;
+                if favorites {
+                    return RpcReply::value(&self.workspace.model_favorites());
+                }
                 if sidebar_pins {
                     return RpcReply::value(&serde_json::json!({
                         "ok": true, "sidebarPreferences": self.workspace.sidebar_preferences_snapshot(),

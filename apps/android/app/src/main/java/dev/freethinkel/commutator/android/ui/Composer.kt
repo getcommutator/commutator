@@ -118,7 +118,7 @@ fun Composer(
             picker = true
         }
     }
-    SessionModelPicker(client, c, row, picker, onDismiss = { picker = false })
+    SessionModelPicker(client, c, row, picker, onFavoriteError = { model.toast(it) }, onDismiss = { picker = false })
     val focus = remember { FocusRequester() }
     var error by remember { mutableStateOf<String?>(null) }
     var delivery by remember { mutableStateOf(Delivery.Queue) }
@@ -459,7 +459,7 @@ private fun gate(item: QueueItem): String? = when (val g = item.gate) {
  * the others it offers, each noting the chat continues there.
  */
 @Composable
-private fun SessionModelPicker(client: CoreClient, c: ComposerState, row: SessionRow?, open: Boolean, onDismiss: () -> Unit) {
+private fun SessionModelPicker(client: CoreClient, c: ComposerState, row: SessionRow?, open: Boolean, onFavoriteError: (String) -> Unit, onDismiss: () -> Unit) {
     val harness = row?.harness ?: "claude-code"
     fun setConfig(change: (ChatConfig) -> ChatConfig) {
         val current = client.sessionConfig(c.chatId) ?: ChatConfig(harness, row?.model, row?.reasoning, emptyMap(), SandboxLevel.WORKSPACE_WRITE)
@@ -503,6 +503,8 @@ private fun SessionModelPicker(client: CoreClient, c: ComposerState, row: Sessio
             host = c.host.name ?: "This computer",
             hostIcon = ZIcons.Laptop,
             note = note,
+            client = client,
+            onFavoriteError = onFavoriteError,
             onPick = { picked, model ->
                 // Re-checked at the pick: a turn may have started since the sheet opened.
                 if (picked == harness || canSwitch) {

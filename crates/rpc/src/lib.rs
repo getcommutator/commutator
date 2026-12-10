@@ -177,6 +177,10 @@ pub mod methods {
     pub const REMOVE_HELD_SEND: &str = "RemoveHeldSend";
     pub const WATCH_CHATS: &str = "WatchChats";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
+    /// The account's starred models (`commutator_proto::ModelFavorite` list,
+    /// oldest star first). `Mutate {op: setModelFavorite, harness, model,
+    /// favorite}` changes one and answers with the new list.
+    pub const LIST_MODEL_FAVORITES: &str = "ListModelFavorites";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";
     /// Spaces registry (device+folder pairs) from the workspace doc.

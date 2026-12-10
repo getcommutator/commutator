@@ -1272,6 +1272,36 @@ impl Client {
         }
     }
 
+    /// The account's starred models, oldest star first. Shared by every
+    /// device, so any reachable engine answers.
+    pub async fn model_favorites(&self) -> Result<Vec<commutator_proto::ModelFavorite>> {
+        let value = self
+            .inner
+            .host_rpc("", commutator_rpc::methods::LIST_MODEL_FAVORITES, serde_json::json!({}))
+            .await?;
+        serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))
+    }
+
+    /// Star or unstar a model; answers with the new list.
+    pub async fn set_model_favorite(
+        &self,
+        harness: commutator_proto::HarnessId,
+        model: &str,
+        favorite: bool,
+    ) -> Result<Vec<commutator_proto::ModelFavorite>> {
+        let value = self
+            .inner
+            .host_rpc(
+                "",
+                commutator_rpc::methods::MUTATE,
+                serde_json::json!({
+                    "op": "setModelFavorite", "harness": harness, "model": model, "favorite": favorite,
+                }),
+            )
+            .await?;
+        serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))
+    }
+
     pub async fn list_refs(&self, device_id: &str, repo_path: &str) -> Result<Vec<RepoRef>> {
         match self.inner.backend() {
             Backend::Demo(demo) => demo.list_refs(repo_path).await,

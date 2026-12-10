@@ -366,6 +366,34 @@ impl CoreClient {
             .collect()
     }
 
+    /// The account's starred models, oldest first (empty when no engine
+    /// answers).
+    pub async fn model_favorites(&self) -> Vec<ModelFavorite> {
+        let client = self.client.clone();
+        on_runtime(async move { client.model_favorites().await })
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// Star or unstar a model for every device; the new list.
+    pub async fn set_model_favorite(
+        &self,
+        harness: String,
+        model: String,
+        favorite: bool,
+    ) -> CoreResult<Vec<ModelFavorite>> {
+        let harness = serde_json::from_value(serde_json::Value::String(harness))
+            .map_err(|_| zc::ClientError::InvalidArgument("unknown harness".into()))?;
+        let client = self.client.clone();
+        let list =
+            on_runtime(async move { client.set_model_favorite(harness, &model, favorite).await })
+                .await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
     /// The device's last-known harnesses, without asking it (static list
     /// only for a device never seen): what a picker opens on.
     pub fn cached_harnesses(&self, device_id: String) -> Vec<HarnessInfo> {

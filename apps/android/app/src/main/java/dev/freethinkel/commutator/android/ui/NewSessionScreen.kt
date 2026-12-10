@@ -225,6 +225,8 @@ fun NewSessionScreen(
                     host = project?.deviceName ?: hosts.firstOrNull { it.id == draft.hostId }?.name ?: "This computer",
                     hostIcon = ZIcons.Laptop,
                     openAtStart = model.launch.companion == "model-picker",
+                    client = client,
+                    onFavoriteError = { model.toast(it) },
                 ) { draft = it }
                 val efforts = choice?.model?.reasoningLevels.orEmpty()
                 if (efforts.isNotEmpty()) {
@@ -468,6 +470,8 @@ private fun ModelChip(
     host: String,
     @androidx.annotation.DrawableRes hostIcon: Int,
     openAtStart: Boolean = false,
+    client: uniffi.commutator_core.CoreClient? = null,
+    onFavoriteError: (String) -> Unit = {},
     onPick: (dev.freethinkel.commutator.android.core.NewSessionDraft) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
@@ -496,6 +500,8 @@ private fun ModelChip(
             draft.model ?: choice?.model?.id,
             host = host,
             hostIcon = hostIcon,
+            client = client,
+            onFavoriteError = onFavoriteError,
             onPick = { harness, row ->
                 onPick(draft.copy(harness = harness, model = row.id, effort = if (harness != draft.harness) null else draft.effort))
             },

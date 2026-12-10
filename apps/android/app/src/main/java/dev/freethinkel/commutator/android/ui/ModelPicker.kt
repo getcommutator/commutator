@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -84,6 +85,10 @@ import dev.freethinkel.commutator.android.design.ZIcon
 import dev.freethinkel.commutator.android.design.ZIcons
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import uniffi.commutator_core.CoreClient
+import uniffi.commutator_core.CoreException
+import uniffi.commutator_core.ModelFavorite
+import uniffi.commutator_core.modelLabel
 
 /** One model in the picker. */
 data class ModelPickerRow(val id: String, val label: String, val detail: String?)
@@ -109,12 +114,20 @@ suspend fun <T> within(ms: Long, block: suspend () -> T): T? {
 /** A list this long gets a search field (OpenCode can offer hundreds). */
 private const val SEARCH_THRESHOLD = 12
 
+/** The Favorites page's key in the pager (no harness has this slug). */
+private const val FAVORITES = "★favorites"
+
 /**
  * The model picker (iOS `ModelPickerViewController`): a sheet sized to its
  * list. A left-aligned title says where the chat runs; with more than one
  * provider a switcher sits over swipeable pages (the current provider
  * first). Models sit right on the sheet — no cards, no rules — and the
  * current one is held in a soft accent tint with a check.
+ *
+ * With a [client], each model has a star: the account's favorites, shared
+ * by all its devices. Starred models lead their provider's list, and with
+ * more than one provider a Favorites page comes first, listing the starred
+ * models of every provider here.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -125,6 +138,9 @@ fun ModelPickerSheet(
     host: String,
     @DrawableRes hostIcon: Int,
     note: String? = null,
+    client: CoreClient? = null,
+    /** A star that didn't save (it's been put back). */
+    onFavoriteError: (String) -> Unit = {},
     onPick: (harness: String, row: ModelPickerRow) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -132,10 +148,45 @@ fun ModelPickerSheet(
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     val start = tabs.indexOfFirst { it.harness == harness }.coerceAtLeast(0)
-    val pager = rememberPagerState(initialPage = start) { tabs.size }
+    val withFavorites = client != null && tabs.size > 1
+    val pages = if (withFavorites) listOf(ModelPickerTab(FAVORITES, "Favorites") { emptyList() }) + tabs else tabs
+    val pager = rememberPagerState(initialPage = start + if (withFavorites) 1 else 0) { pages.size }
     val rows = remember { mutableStateMapOf<String, List<ModelPickerRow>>() }
     var current by remember { mutableStateOf(harness to model) }
     var picked by remember { mutableStateOf(false) }
+    // A Favorites page that arrives with the host's providers goes in front: stay on the page shown.
+    var hadFavorites by remember { mutableStateOf(withFavorites) }
+    LaunchedEffect(withFavorites) {
+        if (withFavorites && !hadFavorites) pager.scrollToPage(pager.currentPage + 1)
+        hadFavorites = withFavorites
+    }
+
+    // Favorites: read when the picker opens; a star shows at once and the server's list settles it.
+    var favorites by remember { mutableStateOf<List<ModelFavorite>>(emptyList()) }
+    var favoritesRead by remember { mutableStateOf(false) }
+    LaunchedEffect(client) {
+        val c = client ?: return@LaunchedEffect
+        within(15_000) { c.modelFavorites() }?.let { favorites = it }
+        favoritesRead = true
+    }
+    fun toggleFavorite(h: String, row: ModelPickerRow) {
+        val c = client ?: return
+        val star = favorites.none { it.harness == h && it.model == row.id }
+        fun show(on: Boolean) {
+            val rest = favorites.filterNot { it.harness == h && it.model == row.id }
+            favorites = if (on) rest + ModelFavorite(h, row.id) else rest
+        }
+        show(star)
+        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        scope.launch {
+            try {
+                favorites = c.setModelFavorite(h, row.id, star)
+            } catch (e: CoreException) {
+                show(!star)
+                onFavoriteError(if (star) "Couldn't star ${row.label}" else "Couldn't unstar ${row.label}")
+            }
+        }
+    }
 
     // The current provider first, then the rest, so a swipe lands on a loaded
     // list; a provider that joins later (the host's list arrived) loads then.
@@ -172,11 +223,21 @@ fun ModelPickerSheet(
         }
     }
 
+    // The starred models this host runs, oldest star first (one its provider no longer lists drops out).
+    val favoriteRows = favorites.mapNotNull { f ->
+        val tab = tabs.firstOrNull { it.harness == f.harness } ?: return@mapNotNull null
+        val list = rows[f.harness]
+        val row = if (list == null) ModelPickerRow(f.model, modelLabel(f.harness, f.model), null)
+        else list.firstOrNull { it.id == f.model } ?: return@mapNotNull null
+        tab to row
+    }
+    val starred = favorites.groupBy({ it.harness }, { it.model }).mapValues { it.value.toSet() }
+
     // Tall enough for the longest provider's list, up to most of the screen.
     val screen = LocalConfiguration.current.screenHeightDp.dp
-    val longest = tabs.indices.maxOfOrNull { ix ->
-        val list = rows[tabs[ix].harness]
-        val notice = if ((tabs[ix].footer ?: if (ix == start) note else null) != null) 72 else 0
+    val longest = pages.maxOfOrNull { tab ->
+        val list = if (tab.harness == FAVORITES) favoriteRows else rows[tab.harness]
+        val notice = if ((tab.footer ?: if (tab === tabs.getOrNull(start)) note else null) != null) 72 else 0
         val search = if ((list?.size ?: 0) > SEARCH_THRESHOLD) 64 else 0
         (list?.size ?: 4).coerceAtMost(14) * 66 + notice + search + 24
     } ?: 300
@@ -216,9 +277,9 @@ fun ModelPickerSheet(
                 }
             }, size = 40.dp, container = MaterialTheme.colorScheme.surfaceContainerHighest)
         }
-        if (tabs.size > 1) {
+        if (pages.size > 1) {
             ProviderSwitcher(
-                tabs,
+                pages,
                 pager,
                 onSelect = { ix -> scope.launch { pager.animateScrollToPage(ix, animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.86f, stiffness = 380f)) } },
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp),
@@ -226,14 +287,68 @@ fun ModelPickerSheet(
         }
         Spacer(Modifier.height(10.dp))
         HorizontalPager(pager, modifier = Modifier.fillMaxWidth().height(pagerHeight), beyondViewportPageCount = 1, verticalAlignment = Alignment.Top) { ix ->
-            val tab = tabs[ix]
-            ProviderPage(
-                tab,
-                rows[tab.harness],
-                notice = tab.footer ?: if (ix == start) note else null,
-                current = current,
-                onPick = { pick(tab, it) },
-            )
+            val tab = pages[ix]
+            if (tab.harness == FAVORITES) {
+                FavoritesPage(
+                    favoriteRows,
+                    loading = !favoritesRead || favorites.isNotEmpty() && tabs.any { rows[it.harness] == null },
+                    current = current,
+                    onPick = { (t, row) -> pick(t, row) },
+                    onStar = { (t, row) -> toggleFavorite(t.harness, row) },
+                )
+            } else {
+                ProviderPage(
+                    tab,
+                    rows[tab.harness],
+                    notice = tab.footer ?: if (tab === tabs.getOrNull(start)) note else null,
+                    current = current,
+                    starred = if (client != null) starred[tab.harness].orEmpty() else null,
+                    onPick = { pick(tab, it) },
+                    onStar = { toggleFavorite(tab.harness, it) },
+                )
+            }
+        }
+    }
+}
+
+/** The starred models of every provider here, each under its provider's mark; picking one switches to it. */
+@Composable
+private fun FavoritesPage(
+    rows: List<Pair<ModelPickerTab, ModelPickerRow>>,
+    loading: Boolean,
+    current: Pair<String, String?>,
+    onPick: (Pair<ModelPickerTab, ModelPickerRow>) -> Unit,
+    onStar: (Pair<ModelPickerTab, ModelPickerRow>) -> Unit,
+) {
+    LazyColumn(
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        when {
+            rows.isEmpty() && loading -> items(2) { Skeleton(it) }
+            rows.isEmpty() -> item("empty") {
+                Column(Modifier.fillMaxWidth().padding(top = 40.dp).padding(horizontal = 24.dp)) {
+                    Text("No favorites yet", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.outline)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Star a model to keep it here, on all your devices.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                }
+            }
+            else -> items(rows, key = { (t, row) -> t.harness + "\u0000" + row.id }) { entry ->
+                val (t, row) = entry
+                ModelRow(
+                    row.copy(detail = t.label),
+                    t.harness == current.first && row.id == current.second,
+                    starred = true,
+                    harness = t.harness,
+                    onStar = { onStar(entry) },
+                    modifier = Modifier.animateItem(),
+                ) { onPick(entry) }
+            }
         }
     }
 }
@@ -245,12 +360,17 @@ private fun ProviderPage(
     rows: List<ModelPickerRow>?,
     notice: String?,
     current: Pair<String, String?>,
+    /** This provider's starred model ids, or null without favorites (no stars shown). */
+    starred: Set<String>?,
     onPick: (ModelPickerRow) -> Unit,
+    onStar: (ModelPickerRow) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
-    val visible = remember(rows, query) {
+    val visible = remember(rows, query, starred) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) rows.orEmpty() else rows.orEmpty().filter { it.label.lowercase().contains(q) || it.id.lowercase().contains(q) }
+        val matches = if (q.isEmpty()) rows.orEmpty() else rows.orEmpty().filter { it.label.lowercase().contains(q) || it.id.lowercase().contains(q) }
+        // Starred models lead, in the provider's own order.
+        if (starred.isNullOrEmpty()) matches else matches.sortedBy { it.id !in starred }
     }
     Column(Modifier.fillMaxSize()) {
         if ((rows?.size ?: 0) > SEARCH_THRESHOLD) {
@@ -293,16 +413,33 @@ private fun ProviderPage(
                     )
                 }
                 else -> items(visible, key = { it.id }) { row ->
-                    ModelRow(row, tab.harness == current.first && row.id == current.second) { onPick(row) }
+                    ModelRow(
+                        row,
+                        tab.harness == current.first && row.id == current.second,
+                        starred = starred?.contains(row.id),
+                        onStar = { onStar(row) },
+                        modifier = Modifier.animateItem(),
+                    ) { onPick(row) }
                 }
             }
         }
     }
 }
 
-/** A model: its name over a line or two of what it's for. The current one sits in a soft accent tint with a check. */
+/**
+ * A model: its name over a line or two of what it's for. The current one sits in a soft accent tint with a check.
+ * With [starred] set, a star after it stars or unstars it; with [harness], its provider's mark leads.
+ */
 @Composable
-private fun ModelRow(row: ModelPickerRow, current: Boolean, onClick: () -> Unit) {
+private fun ModelRow(
+    row: ModelPickerRow,
+    current: Boolean,
+    starred: Boolean? = null,
+    harness: String? = null,
+    onStar: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scheme = MaterialTheme.colorScheme
@@ -322,7 +459,7 @@ private fun ModelRow(row: ModelPickerRow, current: Boolean, onClick: () -> Unit)
         interactionSource = interaction,
         shape = RoundedCornerShape(18.dp),
         color = plate,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .scale(scale)
             .semantics {
@@ -330,7 +467,11 @@ private fun ModelRow(row: ModelPickerRow, current: Boolean, onClick: () -> Unit)
                 selected = current
             },
     ) {
-        Row(Modifier.padding(start = 14.dp, end = 16.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(start = 14.dp, end = if (starred != null) 4.dp else 16.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (harness != null) {
+                HarnessMark(harness, 18.dp, tint = scheme.onSurfaceVariant)
+                Spacer(Modifier.width(12.dp))
+            }
             Column(Modifier.weight(1f)) {
                 Text(row.label, style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
                 row.detail?.takeIf { it.isNotEmpty() }?.let {
@@ -340,6 +481,16 @@ private fun ModelRow(row: ModelPickerRow, current: Boolean, onClick: () -> Unit)
             }
             Spacer(Modifier.width(12.dp))
             ZIcon(ZIcons.Check, null, Modifier.size(20.dp).alpha(check), tint = scheme.primary)
+            if (starred != null) {
+                IconButton(onClick = onStar, modifier = Modifier.size(40.dp)) {
+                    ZIcon(
+                        if (starred) ZIcons.StarFilled else ZIcons.Star,
+                        if (starred) "Unstar ${row.label}" else "Star ${row.label}",
+                        Modifier.size(20.dp),
+                        tint = if (starred) scheme.primary else scheme.outline,
+                    )
+                }
+            }
         }
     }
 }
@@ -433,7 +584,11 @@ private fun ProviderSwitcher(tabs: List<ModelPickerTab>, pager: PagerState, onSe
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        HarnessMark(tab.harness, 16.dp, tint = color)
+                        if (tab.harness == FAVORITES) {
+                            ZIcon(ZIcons.StarFilled, null, Modifier.size(16.dp), tint = color)
+                        } else {
+                            HarnessMark(tab.harness, 16.dp, tint = color)
+                        }
                         Spacer(Modifier.width(7.dp))
                         // The tab is short on room: "Claude", not "Claude Code".
                         Text(

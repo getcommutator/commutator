@@ -421,7 +421,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             return ModelPickerTab(harness: h, label: first.harnessLabel) { rows }
         }
         let host = (name: app.deviceName(deviceId), symbol: "desktopcomputer")
-        return ModelPickerViewController.sheet(tabs: tabs, harness: draft.harness, model: draft.model, host: host) { [weak self] harness, model in
+        return ModelPickerViewController.sheet(tabs: tabs, harness: draft.harness, model: draft.model, host: host, client: app.client) { [weak self] harness, model in
             guard let self else { return }
             if harness != self.draft.harness { self.draft.effort = nil }
             self.draft.harness = harness

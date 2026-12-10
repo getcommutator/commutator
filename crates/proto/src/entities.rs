@@ -34,6 +34,15 @@ pub struct SidebarPreferences {
     pub pinned_session_ids: Vec<String>,
 }
 
+/// A starred model in the model pickers, shared by every device of the
+/// account (workspace doc `modelFavorites` rows).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelFavorite {
+    pub harness: HarnessId,
+    pub model: String,
+}
+
 /// Watch payload for pins. `initialized` records known cached state, including
 /// an empty list; `synced` records receipt of an authoritative registry state.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

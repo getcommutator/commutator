@@ -16,15 +16,33 @@ struct ModelPickerRow: Equatable {
     let detail: String?
 }
 
+/// A model on a page: the favorites page mixes providers, so each row
+/// carries its own.
+private struct Entry {
+    let harness: String
+    let row: ModelPickerRow
+    var key: String { harness + "\n" + row.id }
+}
+
 /// The model picker: a glass sheet sized to its list. A left-aligned title
 /// says where the chat runs; with more than one provider a switcher sits over
 /// swipeable pages (the current provider first). Models sit right on the
 /// glass — no cards, no rules — and the current one is held in a soft accent
-/// tint.
+/// tint. Each model has a star: the account's favorites (shared by all its
+/// devices) float to the top of their provider's list, and with more than
+/// one provider a Favorites page comes first, listing them all.
 final class ModelPickerViewController: UIViewController, UIScrollViewDelegate {
+    static let favoritesTab = "favorites"
+
     private let tabs: [ModelPickerTab]
     private let host: (name: String, symbol: String)
     private let onPick: (_ harness: String, _ model: ModelPickerRow) -> Void
+    private let client: CoreClient?
+    /// Nil until loaded; oldest star first.
+    private var favorites: [ModelFavorite]?
+    /// Star toggles still on their way: until none is, an answer's list
+    /// may already be stale.
+    private var favoritesPending = 0
 
     private var selected: Int
     private var pages: [Page] = []
@@ -35,8 +53,9 @@ final class ModelPickerViewController: UIViewController, UIScrollViewDelegate {
     private var picked = false
 
     /// The picker in its sheet, ready to present.
-    static func sheet(tabs: [ModelPickerTab], harness: String, model: String?, host: (name: String, symbol: String), note: String? = nil, onPick: @escaping (String, ModelPickerRow) -> Void) -> UIViewController {
-        let picker = ModelPickerViewController(tabs: tabs, harness: harness, model: model, host: host, note: note, onPick: onPick)
+    /// `client`: where favorites are read and starred; nil shows no stars.
+    static func sheet(tabs: [ModelPickerTab], harness: String, model: String?, host: (name: String, symbol: String), note: String? = nil, client: CoreClient? = nil, onPick: @escaping (String, ModelPickerRow) -> Void) -> UIViewController {
+        let picker = ModelPickerViewController(tabs: tabs, harness: harness, model: model, host: host, note: note, client: client, onPick: onPick)
         picker.modalPresentationStyle = .pageSheet
         if let sheet = picker.sheetPresentationController {
             sheet.detents = [
@@ -53,13 +72,16 @@ final class ModelPickerViewController: UIViewController, UIScrollViewDelegate {
         return picker
     }
 
-    private init(tabs: [ModelPickerTab], harness: String, model: String?, host: (name: String, symbol: String), note: String?, onPick: @escaping (String, ModelPickerRow) -> Void) {
-        self.tabs = tabs
+    private init(tabs: [ModelPickerTab], harness: String, model: String?, host: (name: String, symbol: String), note: String?, client: CoreClient?, onPick: @escaping (String, ModelPickerRow) -> Void) {
+        // Favorites across providers only where the pick can switch provider.
+        let favorites = ModelPickerTab(harness: Self.favoritesTab, label: "Favorites") { [] }
+        self.tabs = client != nil && tabs.count > 1 ? [favorites] + tabs : tabs
         self.host = host
         self.onPick = onPick
-        self.selected = tabs.firstIndex { $0.harness == harness } ?? 0
+        self.client = client
+        self.selected = self.tabs.firstIndex { $0.harness == harness } ?? 0
         super.init(nibName: nil, bundle: nil)
-        pages = tabs.enumerated().map { ix, tab in
+        pages = self.tabs.enumerated().map { ix, tab in
             Page(tab: tab, current: (harness, model), notice: tab.footer ?? (ix == selected ? note : nil))
         }
     }
@@ -81,9 +103,18 @@ final class ModelPickerViewController: UIViewController, UIScrollViewDelegate {
         view.addSubview(pager)
         for page in pages {
             page.onPick = { [weak self] harness, row in self?.pick(harness, row) }
-            page.onLoaded = { [weak self] in self?.refit() }
+            page.onLoaded = { [weak self] in
+                // Its names now label the favorites from it.
+                self?.favoritesPage?.setEntries(self?.favoriteEntries())
+                self?.refit()
+            }
+            if client != nil {
+                page.isFavorite = { [weak self] harness, model in self?.isFavorite(harness, model) ?? false }
+                page.onToggleFavorite = { [weak self] harness, model in self?.toggleFavorite(harness, model) }
+            }
             pager.addSubview(page)
         }
+        loadFavorites()
 
         var top = header.bottomAnchor
         if tabs.count > 1 {
@@ -239,6 +270,76 @@ final class ModelPickerViewController: UIViewController, UIScrollViewDelegate {
         refit()
     }
 
+    // MARK: Favorites
+
+    private var favoritesPage: Page? {
+        tabs.first?.harness == Self.favoritesTab ? pages.first : nil
+    }
+
+    private func loadFavorites() {
+        guard let client else { return }
+        Task { @MainActor [weak self] in
+            let list = await client.modelFavorites()
+            guard let self, self.favoritesPending == 0 else { return }
+            self.favorites = list
+            self.favoritesChanged()
+        }
+    }
+
+    private func isFavorite(_ harness: String, _ model: String) -> Bool {
+        favorites?.contains { $0.harness == harness && $0.model == model } ?? false
+    }
+
+    /// Starred at once; the answer's list replaces it, or a failure puts
+    /// it back.
+    private func toggleFavorite(_ harness: String, _ model: String) {
+        guard let client else { return }
+        let on = !isFavorite(harness, model)
+        setFavorite(harness, model, on)
+        UISelectionFeedbackGenerator().selectionChanged()
+        favoritesPending += 1
+        Task { @MainActor [weak self] in
+            do {
+                let list = try await client.setModelFavorite(harness: harness, model: model, favorite: on)
+                guard let self else { return }
+                self.favoritesPending -= 1
+                guard self.favoritesPending == 0 else { return }
+                self.favorites = list
+                self.favoritesChanged()
+            } catch {
+                guard let self else { return }
+                self.favoritesPending -= 1
+                self.setFavorite(harness, model, !on)
+                Toast.show(on ? "Couldn't add to favorites" : "Couldn't remove from favorites", in: self.view.window)
+            }
+        }
+    }
+
+    private func setFavorite(_ harness: String, _ model: String, _ on: Bool) {
+        var list = favorites ?? []
+        list.removeAll { $0.harness == harness && $0.model == model }
+        if on { list.append(ModelFavorite(harness: harness, model: model)) }
+        favorites = list
+        favoritesChanged()
+    }
+
+    private func favoritesChanged() {
+        favoritesPage?.setEntries(favoriteEntries())
+        for page in pages { page.favoritesChanged() }
+        refit()
+    }
+
+    /// The favorites of the providers here, named from their loaded lists
+    /// (the id until one has loaded).
+    private func favoriteEntries() -> [Entry]? {
+        guard let favorites else { return nil }
+        return favorites.compactMap { f in
+            guard let ix = tabs.firstIndex(where: { $0.harness == f.harness }) else { return nil }
+            let known = pages.indices.contains(ix) ? pages[ix].row(f.model) : nil
+            return Entry(harness: f.harness, row: ModelPickerRow(id: f.model, label: known?.label ?? f.model, detail: tabs[ix].label))
+        }
+    }
+
     // MARK: Picking
 
     private func pick(_ harness: String, _ row: ModelPickerRow) {
@@ -268,11 +369,16 @@ private final class Page: UIView, UICollectionViewDelegate, UISearchTextFieldDel
     let tab: ModelPickerTab
     var onPick: ((String, ModelPickerRow) -> Void)?
     var onLoaded: (() -> Void)?
+    /// Nil: no stars.
+    var isFavorite: ((String, String) -> Bool)?
+    var onToggleFavorite: ((String, String) -> Void)?
     let list: UICollectionView
     private var current: (harness: String, model: String?)
     private let notice: String?
-    private var rows: [ModelPickerRow]?
-    private var byId: [String: ModelPickerRow] = [:]
+    private var entries: [Entry]?
+    private var byKey: [String: Entry] = [:]
+    /// The Favorites page: its entries come from the picker, not a load.
+    private var isFavorites: Bool { tab.harness == ModelPickerViewController.favoritesTab }
     private var query = ""
     private var data: UICollectionViewDiffableDataSource<Int, Item>!
     private var started = false
@@ -320,9 +426,10 @@ private final class Page: UIView, UICollectionViewDelegate, UISearchTextFieldDel
     required init?(coder: NSCoder) { fatalError() }
 
     private func configureData() {
-        let modelCell = UICollectionView.CellRegistration<ModelCell, String> { [weak self] cell, _, id in
-            guard let self, let row = self.byId[id] else { return }
-            cell.configure(row, current: self.tab.harness == self.current.harness && id == self.current.model)
+        let modelCell = UICollectionView.CellRegistration<ModelCell, String> { [weak self] cell, _, key in
+            guard let self, let entry = self.byKey[key] else { return }
+            cell.configure(entry.row, current: self.isCurrent(entry), favorite: self.isFavorite?(entry.harness, entry.row.id))
+            cell.onStar = { [weak self] in self?.onToggleFavorite?(entry.harness, entry.row.id) }
         }
         let placeholderCell = UICollectionView.CellRegistration<SkeletonCell, Int> { cell, _, ix in
             cell.configure(seed: ix)
@@ -342,27 +449,49 @@ private final class Page: UIView, UICollectionViewDelegate, UISearchTextFieldDel
     }
 
     func load() {
-        guard !started else { return }
+        guard !started, !isFavorites else { return }
         started = true
         Task { @MainActor [weak self] in
             guard let self else { return }
             var seen = Set<String>()
             let rows = await self.tab.load().filter { seen.insert($0.id).inserted }
-            self.rows = rows
-            self.byId = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
             if rows.count > Self.searchThreshold { self.addSearch() }
-            self.apply(animated: true)
+            self.setEntries(rows.map { Entry(harness: self.tab.harness, row: $0) })
             self.onLoaded?()
         }
+    }
+
+    func setEntries(_ entries: [Entry]?) {
+        self.entries = entries
+        byKey = Dictionary((entries ?? []).map { ($0.key, $0) }) { a, _ in a }
+        apply(animated: true)
+    }
+
+    /// One of this provider's loaded models.
+    func row(_ id: String) -> ModelPickerRow? {
+        byKey[Entry(harness: tab.harness, row: ModelPickerRow(id: id, label: "", detail: nil)).key]?.row
+    }
+
+    /// Stars redrawn, and the starred moved to the top.
+    func favoritesChanged() {
+        guard entries != nil else { return }
+        apply(animated: true)
+        var snap = data.snapshot()
+        snap.reconfigureItems(snap.itemIdentifiers)
+        data.apply(snap, animatingDifferences: false)
+    }
+
+    private func isCurrent(_ entry: Entry) -> Bool {
+        entry.harness == current.harness && entry.row.id == current.model
     }
 
     func setCurrent(_ current: (harness: String, model: String?)) {
         self.current = current
         for cell in list.visibleCells {
             guard let cell = cell as? ModelCell, let ip = list.indexPath(for: cell),
-                  case .model(let id) = data.itemIdentifier(for: ip), let row = byId[id] else { continue }
+                  case .model(let key) = data.itemIdentifier(for: ip), let entry = byKey[key] else { continue }
             UIView.animate(withDuration: 0.2) {
-                cell.configure(row, current: self.tab.harness == current.harness && id == current.model)
+                cell.configure(entry.row, current: self.isCurrent(entry), favorite: self.isFavorite?(entry.harness, entry.row.id))
             }
         }
     }
@@ -373,28 +502,30 @@ private final class Page: UIView, UICollectionViewDelegate, UISearchTextFieldDel
         return list.collectionViewLayout.collectionViewContentSize.height + listTop.constant
     }
 
-    private var visible: [ModelPickerRow] {
-        let all = rows ?? []
+    /// Matching the search; the starred first, in the list's own order.
+    private var visible: [Entry] {
+        let all = entries ?? []
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return all }
-        return all.filter { $0.label.lowercased().contains(q) || $0.id.lowercased().contains(q) }
+        let found = q.isEmpty ? all : all.filter { $0.row.label.lowercased().contains(q) || $0.row.id.lowercased().contains(q) }
+        guard let starred = isFavorite, !isFavorites else { return found }
+        return found.filter { starred($0.harness, $0.row.id) } + found.filter { !starred($0.harness, $0.row.id) }
     }
 
     private func apply(animated: Bool) {
         var snap = NSDiffableDataSourceSnapshot<Int, Item>()
         snap.appendSections([0])
-        if rows == nil {
+        if entries == nil {
             snap.appendItems((0..<4).map(Item.placeholder))
         } else {
-            snap.appendItems(visible.map { .model($0.id) })
+            snap.appendItems(visible.map { .model($0.key) })
         }
         data.apply(snap, animatingDifferences: animated && !UIAccessibility.isReduceMotionEnabled)
-        list.backgroundView = rows != nil && visible.isEmpty ? emptyLabel() : nil
+        list.backgroundView = entries != nil && visible.isEmpty ? emptyLabel() : nil
     }
 
     private func emptyLabel() -> UIView {
         let label = UILabel()
-        label.text = query.isEmpty ? "No models available" : "No matches"
+        label.text = isFavorites ? "Star a model to keep it here" : query.isEmpty ? "No models available" : "No matches"
         label.font = Fonts.ui(.sans, 15)
         label.textColor = Palette.tertiary
         label.textAlignment = .center
@@ -436,8 +567,8 @@ private final class Page: UIView, UICollectionViewDelegate, UISearchTextFieldDel
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: false)
-        guard case .model(let id) = data.itemIdentifier(for: indexPath), let row = byId[id] else { return }
-        onPick?(tab.harness, row)
+        guard case .model(let key) = data.itemIdentifier(for: indexPath), let entry = byKey[key] else { return }
+        onPick?(entry.harness, entry.row)
     }
 
     func collectionView(_ collectionView: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool {
@@ -448,10 +579,13 @@ private final class Page: UIView, UICollectionViewDelegate, UISearchTextFieldDel
 
 /// A model: its name over one or two lines of what it's for. The current
 /// one sits in a soft accent tint with an accent check; a press dims in.
+/// A star before the check stars it for every device.
 private final class ModelCell: UICollectionViewCell {
+    var onStar: (() -> Void)?
     private let plate = UIView()
     private let name = UILabel()
     private let detail = UILabel()
+    private let star = UIButton(configuration: .plain())
     private let check = UIImageView(image: UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)))
     private var isCurrent = false
 
@@ -468,10 +602,14 @@ private final class ModelCell: UICollectionViewCell {
         check.contentMode = .center
         check.setContentHuggingPriority(.required, for: .horizontal)
         check.setContentCompressionResistancePriority(.required, for: .horizontal)
+        star.addAction(UIAction { [weak self] _ in self?.onStar?() }, for: .touchUpInside)
+        star.setContentHuggingPriority(.required, for: .horizontal)
+        star.setContentCompressionResistancePriority(.required, for: .horizontal)
+        star.accessibilityIdentifier = "model-picker-star"
         let text = UIStackView(arrangedSubviews: [name, detail])
         text.axis = .vertical
         text.spacing = 3
-        let row = UIStackView(arrangedSubviews: [text, check])
+        let row = UIStackView(arrangedSubviews: [text, star, check])
         row.alignment = .center
         row.spacing = 12
         for v in [plate, row] as [UIView] {
@@ -488,22 +626,37 @@ private final class ModelCell: UICollectionViewCell {
             row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
             row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
             check.widthAnchor.constraint(equalToConstant: 20),
+            star.widthAnchor.constraint(equalToConstant: 36),
+            star.heightAnchor.constraint(equalToConstant: 36),
         ])
         isAccessibilityElement = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ row: ModelPickerRow, current: Bool) {
+    /// `favorite` nil: no star.
+    func configure(_ row: ModelPickerRow, current: Bool, favorite: Bool?) {
         name.text = row.label
         detail.text = row.detail
         detail.isHidden = (row.detail ?? "").isEmpty
         isCurrent = current
         check.alpha = current ? 1 : 0
+        star.isHidden = favorite == nil
+        var c = UIButton.Configuration.plain()
+        c.image = UIImage(systemName: favorite == true ? "star.fill" : "star", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
+        c.baseForegroundColor = favorite == true ? Palette.accent : Palette.tertiary
+        c.contentInsets = .zero
+        star.configuration = c
         updatePlate()
         accessibilityLabel = [row.label, row.detail].compactMap { $0 }.joined(separator: ", ")
-        accessibilityValue = current ? "Current" : nil
+        accessibilityValue = [current ? "Current" : nil, favorite == true ? "Favorite" : nil].compactMap { $0 }.joined(separator: ", ")
         accessibilityIdentifier = "model-picker-row-\(row.id)"
+        accessibilityCustomActions = favorite.map { on in
+            [UIAccessibilityCustomAction(name: on ? "Remove from Favorites" : "Add to Favorites") { [weak self] _ in
+                self?.onStar?()
+                return true
+            }]
+        }
     }
 
     override var accessibilityTraits: UIAccessibilityTraits {
@@ -796,7 +949,9 @@ final class ProviderSegment: UIControl {
         full.textColor = Palette.text
         nameWidth = ceil(full.intrinsicContentSize.width)
         super.init(frame: .zero)
-        icon.image = BrandMarks.image(for: harness, side: Self.logo)
+        icon.image = harness == ModelPickerViewController.favoritesTab
+            ? UIImage(systemName: "star.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium))
+            : BrandMarks.image(for: harness, side: Self.logo)
         icon.tintColor = Palette.text
         icon.contentMode = .scaleAspectFit
         for v in [icon, muted, full] as [UIView] {
