@@ -1373,6 +1373,17 @@ async fn recover_stale_journal_settles_chips_in_completed_local_entries() {
             parts: vec![
                 spawn_chip(&format!("{id}-running"), SubagentStatus::Running),
                 spawn_chip(&format!("{id}-done"), SubagentStatus::Done),
+                // A secret request the crash left waiting on the person.
+                MessagePart::Secret {
+                    id: format!("sec-{id}"),
+                    request_id: id.into(),
+                    label: "Token".into(),
+                    reason: String::new(),
+                    url: None,
+                    fields: Vec::new(),
+                    host_key: "hk".into(),
+                    status: commutator_proto::SecretStatus::Pending,
+                },
             ],
             created_at: 1,
             device_id: device.into(),
@@ -1416,6 +1427,10 @@ async fn recover_stale_journal_settles_chips_in_completed_local_entries() {
         all.iter()
             .all(|e| e.status == Some(MessageStatus::Complete))
     );
+    // This device's request is cancelled; another device's is its own to settle.
+    use commutator_proto::SecretStatus;
+    assert_eq!(secret_status(&core, "local"), Some(SecretStatus::Cancelled));
+    assert_eq!(secret_status(&core, "remote"), Some(SecretStatus::Pending));
     core.shutdown().await;
 }
 
@@ -4169,6 +4184,12 @@ async fn a_secret_request_is_answered_sealed_and_ends_with_its_turn() {
     };
     assert_eq!(status, SecretStatus::Pending);
     assert_eq!(read(&id).await.unwrap()["status"], "pending");
+    // A second request beside it: the chat waits until both are settled.
+    let other = ask("Sentry token").await.expect("RequestSecret")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait_for(|| secret_part(&core, &other).is_some(), "the request beside it").await;
 
     let values = std::collections::BTreeMap::from([
         ("token".to_string(), "hunter2".to_string()),
@@ -4203,6 +4224,20 @@ async fn a_secret_request_is_answered_sealed_and_ends_with_its_turn() {
         "the part to read saved",
     )
     .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        core.sessions.session_status(CHAT).map(|s| s.status),
+        Some(SessionStatus::AwaitingInput),
+        "the other request still waits on the person"
+    );
+    queue_as_viewer(
+        handle.doc(),
+        "cmd-secret-other",
+        SessionCommandPayload::AnswerSecret {
+            request_id: other.clone(),
+            sealed: None,
+        },
+    );
     wait_for(
         || {
             core.sessions.session_status(CHAT).map(|s| s.status)
@@ -4211,6 +4246,7 @@ async fn a_secret_request_is_answered_sealed_and_ends_with_its_turn() {
         "the turn to carry on",
     )
     .await;
+    assert_eq!(secret_status(&core, &other), Some(SecretStatus::Declined));
     // The same envelope again is refused; the first answer stands.
     queue_as_viewer(
         handle.doc(),

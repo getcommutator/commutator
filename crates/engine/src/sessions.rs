@@ -6254,7 +6254,14 @@ async fn drive_run(
                 inner.set_status(&chat_id, SessionStatus::AwaitingInput, false);
             }
             AgentEvent::SecretResolved { .. } => {
-                inner.set_status(&chat_id, SessionStatus::Working, false);
+                // Another request of the turn may still wait on the person.
+                let waiting = asked_secrets.iter().any(|id| {
+                    inner.secrets().status(&chat_id, id)
+                        == Some(commutator_proto::SecretStatus::Pending)
+                });
+                if !waiting {
+                    inner.set_status(&chat_id, SessionStatus::Working, false);
+                }
             }
             _ => {}
         }

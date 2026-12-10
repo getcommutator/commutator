@@ -602,6 +602,8 @@ pub mod capability_errors {
     pub const TOOL_OUTPUT_UNAVAILABLE: &str = "tool_output.unavailable";
     /// `ReadToolOutput`: the command has no result yet.
     pub const TOOL_OUTPUT_NOT_FINISHED: &str = "tool_output.not_finished";
+    /// `GetSecretRequest`: the engine holds no such request (it restarted).
+    pub const SECRET_REQUEST_UNKNOWN: &str = "secret_request.unknown";
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -186,6 +186,18 @@ final class SecretPanel: UIView, UITextFieldDelegate {
             answered = false
             failure.isHidden = false
             onHeightChange?()
+        } else {
+            // Sent, but the host may never apply it (offline, the command
+            // lost): a panel still showing this request unlatches for a retry.
+            // A second answer to a settled request is refused by the host.
+            let asked = prompt
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+                guard let self, self.answered, self.prompt == asked else { return }
+                self.answered = false
+                self.failure.isHidden = false
+                self.onHeightChange?()
+                self.refreshSave()
+            }
         }
         inputs.forEach { $0.field.text = nil }
         endEditing(true)

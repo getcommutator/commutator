@@ -20,6 +20,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +49,16 @@ fun SecretPanel(request: SecretRequest, onAnswer: (Map<String, String>?) -> Bool
     // One answer per request: once the core took one, the buttons stay off
     // until the request settles and the panel goes (as on iOS).
     var answered by remember(request.requestId) { mutableStateOf(false) }
+    // Sent, but the host may never apply it (offline, the command lost): a
+    // panel still up unlatches for a retry. The host refuses a second answer
+    // to a settled request.
+    LaunchedEffect(answered) {
+        if (answered) {
+            kotlinx.coroutines.delay(15_000)
+            answered = false
+            failed = true
+        }
+    }
     val uriHandler = LocalUriHandler.current
     // Only https links open; the button shows the parsed host.
     val link = request.url?.let { runCatching { Uri.parse(it) }.getOrNull() }

@@ -879,6 +879,17 @@ impl ChatDocHandle {
                         self.doc
                             .update_subagent_chip(id, None, Some("failed"), None)?;
                 }
+                // Its agent is gone with the engine: nobody can read an answer.
+                if let MessagePart::Secret {
+                    request_id,
+                    status: commutator_proto::SecretStatus::Pending,
+                    ..
+                } = part
+                {
+                    chips_changed |= self
+                        .doc
+                        .settle_secret(request_id, commutator_proto::SecretStatus::Cancelled)?;
+                }
             }
             if entry.status == Some(MessageStatus::Streaming)
                 && self

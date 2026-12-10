@@ -23,8 +23,6 @@ const MAX_TIMEOUT_SECS: u64 = 3600;
 const POLL: Duration = Duration::from_secs(1);
 /// Grace past the request's own timeout, for the engine to settle it.
 const GRACE_SECS: u64 = 5;
-/// The engine's refusal for a request it doesn't hold.
-const UNKNOWN_REQUEST: &str = "No such secret request";
 
 pub(super) fn catalog() -> Vec<ToolDef> {
     vec![ToolDef {
@@ -121,7 +119,9 @@ fn shape(report: Value, fields: &[SecretField]) -> Value {
 /// longer knows (it restarted mid-wait) was never answered.
 fn polled(report: Result<Value, RpcError>, fields: &[SecretField]) -> Result<Value, String> {
     let report = match report {
-        Err(error) if error.to_string().contains(UNKNOWN_REQUEST) => {
+        Err(RpcError::Capability(code))
+            if code == commutator_rpc::capability_errors::SECRET_REQUEST_UNKNOWN =>
+        {
             json!({ "status": "cancelled" })
         }
         report => report.map_err(plain)?,
@@ -264,16 +264,11 @@ mod tests {
     /// The engine forgot the request mid-wait (it restarted): not answered.
     #[test]
     fn a_forgotten_request_reads_cancelled() {
-        // In process, and as it reads over the wire.
-        for error in [
-            RpcError::BadParams("No such secret request".into()),
-            RpcError::Failed("bad params: No such secret request".into()),
-        ] {
-            assert_eq!(
-                polled(Err(error), &[]),
-                Ok(json!({ "status": "cancelled", "note": "Not answered" }))
-            );
-        }
+        let unknown = commutator_rpc::capability_errors::SECRET_REQUEST_UNKNOWN;
+        assert_eq!(
+            polled(Err(RpcError::Capability(unknown.into())), &[]),
+            Ok(json!({ "status": "cancelled", "note": "Not answered" }))
+        );
         assert_eq!(
             polled(Err(RpcError::Failed("boom".into())), &[]),
             Err("boom".to_owned())

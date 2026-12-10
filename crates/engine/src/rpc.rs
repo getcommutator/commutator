@@ -732,7 +732,8 @@ const SECRET_MAX_TIMEOUT_SECS: u64 = 3600;
 fn secret_error(err: crate::secrets::SecretError) -> RpcError {
     use crate::secrets::SecretError as E;
     match err {
-        E::Invalid(_) | E::Unknown => RpcError::BadParams(err.to_string()),
+        E::Unknown => RpcError::Capability(capability_errors::SECRET_REQUEST_UNKNOWN.into()),
+        E::Invalid(_) => RpcError::BadParams(err.to_string()),
         E::NotPending(_) | E::Unavailable | E::Io => RpcError::Failed(err.to_string()),
     }
 }

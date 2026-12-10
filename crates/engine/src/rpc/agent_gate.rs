@@ -79,6 +79,10 @@ impl EngineRpc {
         let Caller::Agent { chat } = commutator_rpc::caller() else {
             return Ok(params);
         };
+        // The gate writes into `params` below, which panics on an array or a string.
+        if !params.is_object() && !params.is_null() {
+            return Err(RpcError::BadParams("params must be an object".into()));
+        }
         // What an agent waits on is its own chat's to say, whatever it sends.
         if method == methods::AWAIT_BACKGROUND {
             let Some(chat) = chat else {
@@ -275,6 +279,24 @@ mod tests {
 
     fn agent(chat: &str) -> Caller {
         Caller::Agent { chat: Some(chat.into()) }
+    }
+
+    /// The gate writes its chat into `params`; an array there is refused,
+    /// not indexed (which panics).
+    #[tokio::test]
+    async fn an_agents_params_that_arent_an_object_are_refused() {
+        let (_temp, core) = core().await;
+        let rpc = core.rpc_service();
+        for method in [methods::REQUEST_SECRET, methods::AWAIT_BACKGROUND, methods::MUTATE] {
+            for params in [json!([1]), json!("x"), json!(1)] {
+                let refused =
+                    with_caller(agent("any"), async { rpc.agent_gate(method, params) }).await;
+                assert!(
+                    matches!(refused, Err(commutator_rpc::RpcError::BadParams(_))),
+                    "{method}: {refused:?}"
+                );
+            }
+        }
     }
 
     /// Residual (2): a sandboxed or supervised agent can't make a
