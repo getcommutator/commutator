@@ -117,7 +117,6 @@ pub(super) fn stream(
 
 /// A Markdown or Mermaid file's whole text, when its patch holds all of it:
 /// an added file, one hunk from `-0,0`.
-// ponytail: added files only; a modified one would need the head blob fetched.
 fn full_source(diff: &ParsedDiff, file: usize) -> Option<String> {
     let (path, start) = diff.files.get(file)?;
     if !crate::files::markdown_preview::is_markdown(path) {
@@ -136,6 +135,20 @@ fn full_source(diff: &ParsedDiff, file: usize) -> Option<String> {
             .collect::<Vec<_>>()
             .join("\n"),
     )
+}
+
+/// A Markdown or Mermaid file with something to preview: any but a deleted
+/// one (a modified file's text is read at the head, see
+/// [`PullRequestDetailPage::open_markdown_preview`]).
+fn previewable(diff: &ParsedDiff, file: usize) -> bool {
+    let Some((path, start)) = diff.files.get(file) else {
+        return false;
+    };
+    let end = diff.files.get(file + 1).map_or(diff.rows.len(), |(_, end)| *end);
+    crate::files::markdown_preview::is_markdown(path)
+        && !diff.rows[*start..end]
+            .iter()
+            .any(|row| row.role == RowRole::Notice && &*row.text == "Deleted file")
 }
 
 /// Height of the divider above a file header; the first file has none.
@@ -1060,7 +1073,7 @@ impl PullRequestDetailPage {
             )
             .child(counts(additions, deletions, 12.0, theme))
             .child(self.viewed_toggle(file, prefix, theme, cx))
-            .when(full_source(self.parsed_diff(), file).is_some(), |el| {
+            .when(previewable(self.parsed_diff(), file), |el| {
                 el.child(action("pr-preview", "Preview", theme).on_click(cx.listener(
                     move |page, _, _, cx| {
                         cx.stop_propagation();
@@ -1077,14 +1090,52 @@ impl PullRequestDetailPage {
             .into_any_element()
     }
 
-    /// The Preview sheet over the page, for an added Markdown or Mermaid file.
+    /// The Preview sheet over the page, for a Markdown or Mermaid file. An
+    /// added file's text is in the patch; a modified one's is read at the
+    /// pull request's head through the engine, and the sheet opens once it's in.
     fn open_markdown_preview(&mut self, file: usize, cx: &mut Context<Self>) {
         let diff = self.parsed_diff();
-        let (Some(source), Some((path, _))) = (full_source(diff, file), diff.files.get(file))
-        else {
+        let Some((path, _)) = diff.files.get(file) else {
             return;
         };
         let path = path.clone();
+        if let Some(source) = full_source(diff, file) {
+            self.show_markdown_preview(path, source, cx);
+            return;
+        }
+        let rev = self.detail.as_ref().map(|d| d.head_ref_oid.clone()).unwrap_or_default();
+        let Some(engine) = self.state.read(cx).engine().cloned().filter(|_| !rev.is_empty())
+        else {
+            crate::toast::error(cx, "Connect to the pull request’s device first.");
+            return;
+        };
+        let mut params = self.params(false);
+        params["path"] = path.clone().into();
+        params["ref"] = rev.into();
+        cx.spawn(async move |page, cx| {
+            let result = engine.client().call(methods::GET_CHANGE_REQUEST_FILE, params).await;
+            let _ = page.update(cx, |page, cx| {
+                use base64::Engine as _;
+                let source = result.as_ref().ok().and_then(|value| {
+                    let data = value["data"].as_str()?;
+                    let bytes = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+                    String::from_utf8(bytes).ok()
+                });
+                match (source, result) {
+                    (Some(source), _) => page.show_markdown_preview(path, source, cx),
+                    (None, Err(commutator_rpc::RpcError::UnknownMethod(_))) => crate::toast::error(
+                        cx,
+                        "Update Commutator on the pull request’s device to preview this file.",
+                    ),
+                    (None, Err(error)) => crate::toast::error(cx, super::failure_reason(&error)),
+                    (None, Ok(_)) => crate::toast::error(cx, "This file couldn’t be read."),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn show_markdown_preview(&mut self, path: String, source: String, cx: &mut Context<Self>) {
         let view = cx.new(|cx| {
             let mut view = crate::files::markdown_preview::MarkdownPreview::new(
                 path.clone(),
@@ -1741,6 +1792,15 @@ mod tests {
         assert_eq!(source("README.md").as_deref(), Some("# Title\nbody"));
         assert_eq!(source("docs/a.md"), None);
         assert_eq!(source("new.rs"), None);
+        // A modified one previews too (read at the head), a deleted one doesn't.
+        let gone = ParsedDiff::new(
+            "diff --git a/old.md b/old.md\ndeleted file mode 100644\n--- a/old.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n".to_owned(),
+        );
+        let can = |diff: &ParsedDiff, name: &str| {
+            previewable(diff, diff.files.iter().position(|(path, _)| path == name).unwrap())
+        };
+        assert!(can(&parsed, "README.md") && can(&parsed, "docs/a.md"));
+        assert!(!can(&parsed, "new.rs") && !can(&gone, "old.md"));
     }
 
     #[test]
