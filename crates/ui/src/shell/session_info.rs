@@ -69,15 +69,6 @@ impl SessionDiffs {
     }
 
     fn remember(&mut self) {
-        // ponytail: temporary diagnostics for the sidebar's vanishing totals.
-        tracing::info!(
-            diffs = ?self
-                .diffs
-                .iter()
-                .map(|d| (d.cwd.as_str(), d.checkout_id.get(..8), d.additions, d.deletions))
-                .collect::<Vec<_>>(),
-            "sidebar-diffs: frame"
-        );
         for diff in &self.diffs {
             let totals = (diff.additions, diff.deletions);
             self.last.insert(diff.checkout_id.clone(), totals);
@@ -166,7 +157,6 @@ impl Shell {
         let Some(engine) = engine else {
             return;
         };
-        tracing::info!(?target, "sidebar-diffs: rewatch");
         self.session_diffs.diffs.clear();
         self.session_diffs.target = Some(target.clone());
         self.session_diffs._watch = Some(cx.spawn(async move |this, cx| {
