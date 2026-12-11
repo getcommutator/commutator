@@ -2114,6 +2114,29 @@ pub struct ComposerInput {
 }
 
 impl ComposerInput {
+    /// A folder can't be attached: its path goes into the text at the caret
+    /// instead (pasted or dropped). Returns the paths that aren't folders.
+    pub(crate) fn insert_folder_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<PathBuf> {
+        let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) =
+            paths.into_iter().partition(|path| path.is_dir());
+        if !folders.is_empty() {
+            let text = folders
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(" ");
+            self.last_edit = None;
+            self.replace_text_in_range(None, &text, window, cx);
+            self.last_edit = None;
+        }
+        files
+    }
+
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self::with_context(placeholder, GENERIC_COMPOSER_CONTEXT, cx)
     }
@@ -3340,19 +3363,7 @@ impl ComposerInput {
             return;
         }
         if !paths.is_empty() {
-            // A folder can't be attached: its path goes into the text instead.
-            let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) =
-                paths.into_iter().partition(|path| path.is_dir());
-            if !folders.is_empty() {
-                let text = folders
-                    .iter()
-                    .map(|path| path.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                self.last_edit = None;
-                self.replace_text_in_range(None, &text, window, cx);
-                self.last_edit = None;
-            }
+            let files = self.insert_folder_paths(paths, window, cx);
             if !files.is_empty() {
                 cx.emit(ComposerInputEvent::PastedPaths(files));
             }
@@ -6640,6 +6651,22 @@ impl Composer {
             },
             cx,
         );
+    }
+
+    /// Files dropped from outside the app: folders go in as their paths,
+    /// as a pasted folder does; everything else is staged.
+    pub(crate) fn add_dropped_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files = self
+            .input
+            .update(cx, |input, cx| input.insert_folder_paths(paths, window, cx));
+        if !files.is_empty() {
+            self.add_paths(files, cx);
+        }
     }
 
     /// Add a file-tree or file-tab drop through the existing file-mention

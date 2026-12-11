@@ -378,10 +378,10 @@ fn staged_names(composer: &Entity<Composer>, cx: &App) -> Vec<String> {
 
 /// A mixed drop from outside the app lands in the conversation it is released
 /// over, main or side chat: the archive and the image are staged with chips in
-/// that draft, and the folder and the oversize file are both named in that
-/// composer's error notice. Composers not yet dropped on stay untouched.
+/// that draft, the folder goes into its text as its path, and the oversize
+/// file is named in that composer's error notice. Composers not yet dropped on stay untouched.
 #[gpui::test]
-fn external_file_drops_stage_files_and_refuse_folders_and_oversize_files(cx: &mut TestAppContext) {
+fn external_file_drops_stage_files_insert_folder_paths_and_refuse_oversize_files(cx: &mut TestAppContext) {
     use commutator_proto::attachment_mentions::attachment_mention_link;
     let (shell, cx) = setup_with_shell(cx, true);
     let (_files, paths) = external_files();
@@ -420,7 +420,8 @@ fn external_file_drops_stage_files_and_refuse_folders_and_oversize_files(cx: &mu
             assert_eq!(
                 text(&dropped, cx),
                 format!(
-                    "{} {} ",
+                    "{} {} {} ",
+                    _files.path().join("folder").display(),
                     attachment_mention_link(1, Some("notes.zip")),
                     attachment_mention_link(2, None)
                 ),
@@ -428,7 +429,7 @@ fn external_file_drops_stage_files_and_refuse_folders_and_oversize_files(cx: &mu
             );
             assert_eq!(
                 dropped.read(cx).visible_failure().as_deref(),
-                Some("folder is not a file. huge.bin is too large (24 MB max)."),
+                Some("huge.bin is too large (24 MB max)."),
                 "target={target:?}"
             );
             for other in targets[n + 1..].iter().map(|other| composer(shell, *other)) {

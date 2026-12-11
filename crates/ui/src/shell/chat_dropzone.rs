@@ -15,9 +15,9 @@ impl Shell {
         div()
             .id(id)
             .relative()
-            .on_drop(cx.listener(move |_, paths: &gpui::ExternalPaths, _, cx| {
+            .on_drop(cx.listener(move |_, paths: &gpui::ExternalPaths, window, cx| {
                 images.update(cx, |composer, cx| {
-                    composer.add_paths(paths.paths().to_vec(), cx)
+                    composer.add_dropped_paths(paths.paths().to_vec(), window, cx)
                 });
                 cx.notify();
             }))
