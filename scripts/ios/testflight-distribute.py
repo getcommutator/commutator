@@ -112,8 +112,14 @@ def main():
     api.call("POST", "/betaAppReviewSubmissions", {"data": {
         "type": "betaAppReviewSubmissions",
         "relationships": {"build": {"data": {"type": "builds", "id": build_id}}}}}, ok=(409, 422))
-    api.call("POST", f"/builds/{build_id}/relationships/betaGroups",
-             {"data": [{"type": "betaGroups", "id": g["id"]} for g in groups]})
+    # A VALID build can still 404 here for a few minutes (v0.5.8); retry before giving up.
+    body = {"data": [{"type": "betaGroups", "id": g["id"]} for g in groups]}
+    for attempt in range(10):
+        if api.call("POST", f"/builds/{build_id}/relationships/betaGroups", body, ok=(404,)) is not None:
+            break
+        if attempt == 9:
+            sys.exit(f"build {build_id} still not found when adding beta groups")
+        time.sleep(60)
     names = ", ".join(g["attributes"]["name"] for g in groups)
     print(f"build {number} submitted to Beta App Review and added to: {names}")
 
