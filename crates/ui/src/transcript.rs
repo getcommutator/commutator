@@ -45,7 +45,7 @@ use commutator_proto::{HarnessId, ToolCall};
 
 use crate::markdown::mermaid_cache::{self, MermaidCache};
 use crate::markdown::parser::{
-    Block, BlockTree, IncrementalParser, InlineRun, InlineStyle, parse_full,
+    Block, BlockTree, IncrementalParser, InlineRun, InlineStyle, parse_message,
 };
 use crate::markdown::render::{self, RenderCache, RenderOptions};
 use commutator_proto::chat_mentions::CHAT_MENTION_SCHEME;
@@ -1351,7 +1351,7 @@ thread_local! { static FORBID_ROW_PREPARATION: std::cell::Cell<bool> = const { s
 ///
 /// `parse` maps `(part_key, text)` to a block tree — the entity supplies
 /// incremental parsers for live parts and a cache for complete ones; tests pass
-/// a plain `parse_full`.
+/// a plain `parse_message`.
 /// `compact` is the transcript's compact mode: every working step of the
 /// turn — tool calls, thoughts, and the narration text between them — folds
 /// into ONE collapsed [`RowKind::ToolGroup`], so only the reply text (the
@@ -1422,7 +1422,7 @@ pub fn rows_for_entry(
         }
         let tree = mentions
             .is_empty()
-            .then(|| Arc::new(crate::markdown::parser::parse_message(&user_markdown_source(&text))));
+            .then(|| Arc::new(parse_message(&user_markdown_source(&text))));
         return vec![Row {
             id: entry.id.clone().into(),
             version: (raw.len() as u64) << 1 | pending as u64,
@@ -2224,7 +2224,7 @@ pub fn parse_for_row(
             Some(parser) if parser.source() == text => {
                 (Arc::new(parser.tree().clone()), ParseOutcome::Handoff)
             }
-            _ => (Arc::new(parse_full(text)), ParseOutcome::Full),
+            _ => (Arc::new(parse_message(text)), ParseOutcome::Full),
         };
         tree_cache.insert(key.to_string(), (text.len(), tree.clone()));
         (tree, outcome)
@@ -2904,7 +2904,7 @@ impl TranscriptPreparation {
                 historical.insert(
                     entry.id.clone(),
                     rows_for_entry(&prefix, false, false, &mut |_, text| {
-                        Arc::new(parse_full(text))
+                        Arc::new(parse_message(text))
                     }),
                 );
             }
@@ -5288,7 +5288,7 @@ impl Transcript {
                     &historical,
                     false,
                     self.compact_mode,
-                    &mut |_, text| Arc::new(parse_full(text)),
+                    &mut |_, text| Arc::new(parse_message(text)),
                 ));
             }
             // A normal opening snapshot is entirely historical. Share its
@@ -13721,7 +13721,7 @@ mod tests {
     }
 
     fn parse(_: &str, text: &str) -> Arc<BlockTree> {
-        Arc::new(parse_full(text))
+        Arc::new(parse_message(text))
     }
 
     fn assistant(id: &str, status: MessageStatus, parts: Vec<MessagePart>) -> SessionMessageEntry {
@@ -14680,7 +14680,7 @@ mod tests {
     }
 
     fn thought_of(text: &str) -> Vec<Vec<InlineRun>> {
-        thought_lines(&parse_full(text))
+        thought_lines(&parse_message(text))
     }
 
     fn line_chars(line: &[InlineRun]) -> usize {

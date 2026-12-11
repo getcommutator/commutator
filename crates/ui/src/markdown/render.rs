@@ -32,6 +32,9 @@ pub const MD_BLOCK_GAP: f32 = 12.0;
 /// Body text size / line height: 15 on 24 (a 1.6 leading).
 pub const MD_TEXT_SIZE: f32 = 15.0;
 pub const MD_LINE_HEIGHT: f32 = 24.0;
+/// Extra room between the lines of a paragraph a hard break splits (chat
+/// messages keep their newlines): less than [`MD_BLOCK_GAP`], just apart.
+pub const MD_LINE_GAP: f32 = 4.0;
 /// Default code block metrics; the rendered size comes from the theme.
 pub const CODE_TEXT_SIZE: f32 = 12.5;
 pub const CODE_LINE_HEIGHT: f32 = 18.0;
@@ -2486,6 +2489,42 @@ fn text_element(
                     bold_default,
                     top_ix,
                     ix.wrapping_mul(4099).wrapping_add(line_ix + 2000),
+                    opts,
+                    theme,
+                    window,
+                )
+            }))
+            .into_any_element();
+    }
+    // Hard breaks (every newline of a chat message): one element per line,
+    // a little apart, so lines like `A. …` / `B. …` read as separate items.
+    if runs.iter().any(|run| run.text.contains('\n')) {
+        let mut lines: Vec<Vec<InlineRun>> = vec![Vec::new()];
+        for run in runs {
+            for (n, piece) in run.text.split('\n').enumerate() {
+                if n > 0 {
+                    lines.push(Vec::new());
+                }
+                if !piece.is_empty() {
+                    lines.last_mut().unwrap().push(InlineRun {
+                        text: piece.into(),
+                        style: run.style.clone(),
+                    });
+                }
+            }
+        }
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(MD_LINE_GAP * opts.scale))
+            .children(lines.iter().enumerate().map(|(line_ix, line)| {
+                text_element(
+                    line,
+                    size / opts.scale,
+                    line_height / opts.scale,
+                    bold_default,
+                    top_ix,
+                    ix.wrapping_mul(4099).wrapping_add(line_ix + 3000),
                     opts,
                     theme,
                     window,

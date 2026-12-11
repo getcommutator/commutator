@@ -157,11 +157,15 @@ pub fn parse_full(source: &str) -> BlockTree {
     parse_at(source, 0)
 }
 
-/// Parse a message a person typed: like [`parse_full`], but every newline
+/// Parse a chat message (a person's or an agent's): like [`parse_full`], but every newline
 /// inside a paragraph is a line break (GFM comments' `breaks`), so a prompt
-/// keeps the lines it was written in.
+/// keeps the lines it was written in. [`IncrementalParser`] parses this way too.
 pub fn parse_message(source: &str) -> BlockTree {
-    parse_breaking(source, 0, options(), true)
+    parse_message_at(source, 0)
+}
+
+fn parse_message_at(source: &str, offset: usize) -> BlockTree {
+    parse_breaking(source, offset, options(), true)
 }
 
 fn parse_at(source: &str, offset: usize) -> BlockTree {
@@ -2089,7 +2093,7 @@ pub struct IncrementalParser {
     /// Display-only replacement for the last top-level block when its source
     /// has hanging inline markers ([`crate::mend`]): `None` means the display
     /// tree is exactly [`Self::tree`]. Never fed back into the incremental
-    /// state — the canonical tree stays parity-exact with `parse_full`.
+    /// state — the canonical tree stays parity-exact with `parse_message`.
     display_tail: Option<Vec<Arc<TopBlock>>>,
     /// Index of the first canonical block the display tail replaces: the last
     /// block and any siblings sharing its range (a paragraph split around
@@ -2097,7 +2101,7 @@ pub struct IncrementalParser {
     display_from: usize,
     /// Link-reference definitions act at a distance — full reparses only.
     full_only: bool,
-    /// Bytes fed through `parse_full` by the most recent `set_text`/`append`/
+    /// Bytes fed through `parse_message` by the most recent `set_text`/`append`/
     /// `reset` — instrumentation proving per-append work is O(tail), not
     /// O(total). 0 for a no-op set_text.
     last_parse_bytes: usize,
@@ -2163,7 +2167,7 @@ impl IncrementalParser {
     pub fn reset(&mut self, text: &str) {
         self.source = text.to_string();
         self.full_only = has_link_defs(text);
-        self.tree = parse_full(text);
+        self.tree = parse_message(text);
         self.last_parse_bytes = text.len();
         self.stable_prefix_blocks = 0;
         self.remend();
@@ -2184,7 +2188,7 @@ impl IncrementalParser {
             self.full_only = true;
         }
         if self.full_only {
-            self.tree = parse_full(&self.source);
+            self.tree = parse_message(&self.source);
             self.last_parse_bytes = self.source.len();
             self.stable_prefix_blocks = 0;
             self.remend();
@@ -2241,7 +2245,7 @@ impl IncrementalParser {
             .map(|i| i + 1)
             .unwrap_or(0);
 
-        let tail = parse_at(&self.source[boundary..], boundary);
+        let tail = parse_message_at(&self.source[boundary..], boundary);
         self.last_parse_bytes = self.source.len() - boundary;
         self.tree.blocks.retain(|b| b.range.start < boundary);
         self.stable_prefix_blocks = self.tree.blocks.len();
@@ -2291,8 +2295,8 @@ impl IncrementalParser {
         {
             let plain = mended.as_deref().unwrap_or(tail);
             self.last_parse_bytes += escaped.len() + plain.len();
-            if formulas(&parse_at(&escaped, start).blocks)
-                < formulas(&parse_at(plain, start).blocks)
+            if formulas(&parse_message_at(&escaped, start).blocks)
+                < formulas(&parse_message_at(plain, start).blocks)
             {
                 mended = Some(escaped);
             }
@@ -2303,7 +2307,7 @@ impl IncrementalParser {
         // Count toward the O(tail) instrumentation — this is real parse work,
         // in the same bound as the reparse that produced the block.
         self.last_parse_bytes += mended.len();
-        let mut tail = parse_at(&mended, start).blocks;
+        let mut tail = parse_message_at(&mended, start).blocks;
         for top in &mut tail {
             let top = Arc::make_mut(top);
             // Display ranges point back into the unmended source; synthetic
@@ -2457,7 +2461,7 @@ mod tests {
         let mut stream = IncrementalParser::new();
         for ch in source.chars() {
             stream.append(&ch.to_string());
-            assert_eq!(stream.tree(), &parse_full(stream.source()));
+            assert_eq!(stream.tree(), &parse_message(stream.source()));
         }
     }
 
@@ -2476,14 +2480,14 @@ mod tests {
             frozen,
             "old paint snapshot is immutable"
         );
-        assert_eq!(parser.tree(), &parse_full(parser.source()));
+        assert_eq!(parser.tree(), &parse_message(parser.source()));
         parser.reset("replacement");
         assert_eq!(
             format!("{before:?}"),
             frozen,
             "reset cannot alter an old frame"
         );
-        assert_eq!(parser.tree(), &parse_full("replacement"));
+        assert_eq!(parser.tree(), &parse_message("replacement"));
     }
 
     fn stream(chunks: usize, text: &str) -> IncrementalParser {
@@ -2528,7 +2532,7 @@ mod tests {
     #[test]
     fn incremental_matches_full_on_streamed_corpora() {
         for (ci, corpus) in CORPORA.iter().enumerate() {
-            let full = parse_full(corpus);
+            let full = parse_message(corpus);
             for chunk in [1usize, 2, 3, 7, 16, 64] {
                 let inc = stream(chunk, corpus);
                 assert_eq!(
@@ -2564,7 +2568,7 @@ mod tests {
             let doc: String = (0..len)
                 .map(|_| PIECES[(next() % PIECES.len() as u64) as usize])
                 .collect();
-            let full = parse_full(&doc);
+            let full = parse_message(&doc);
             let mut settled = IncrementalParser::new();
             settled.set_text(&doc);
             let chunk = 1 + case % 17;
@@ -2630,7 +2634,7 @@ mod tests {
         // Definitions act at a distance → parser falls back to full reparses,
         // so parity must still hold.
         let corpus = "See [docs] for more.\n\nMore text.\n\n[docs]: https://example.com\n";
-        let full = parse_full(corpus);
+        let full = parse_message(corpus);
         for chunk in [1usize, 3, 9] {
             assert_eq!(stream(chunk, corpus).tree(), &full, "chunk {chunk}");
         }
@@ -2647,10 +2651,10 @@ mod tests {
         let mut p = IncrementalParser::new();
         p.set_text("hello");
         p.set_text("hello world");
-        assert_eq!(p.tree(), &parse_full("hello world"));
+        assert_eq!(p.tree(), &parse_message("hello world"));
         // Non-append rewrites reset cleanly.
         p.set_text("different");
-        assert_eq!(p.tree(), &parse_full("different"));
+        assert_eq!(p.tree(), &parse_message("different"));
         assert_eq!(p.source(), "different");
     }
 
@@ -2866,7 +2870,7 @@ mod tests {
         let mut p = IncrementalParser::new();
         p.set_text(corpus);
         assert_eq!(p.display_tree(), *p.tree());
-        assert_eq!(p.tree(), &parse_full(corpus));
+        assert_eq!(p.tree(), &parse_message(corpus));
     }
 
     #[test]
@@ -2975,7 +2979,7 @@ mod tests {
             "- [x] >\n\na\n\n*\n",
             "- [x] #\n>\n- =",
         ] {
-            let full = parse_full(source);
+            let full = parse_message(source);
             for chunk in 1..=6 {
                 assert_eq!(
                     stream(chunk, source).tree(),
@@ -2998,7 +3002,7 @@ mod tests {
                 .map(|_| PIECES[(next() % PIECES.len() as u64) as usize])
                 .collect();
             let chunk = 1 + case % 7;
-            if stream(chunk, &doc).tree() != &parse_full(&doc) {
+            if stream(chunk, &doc).tree() != &parse_message(&doc) {
                 failures.push((chunk, doc));
             }
         }
@@ -3050,7 +3054,7 @@ mod closing_quote_blocks {
             fed.push_str(std::str::from_utf8(chunk).unwrap());
             p.set_text(&fed);
         }
-        let full = parse_full(STORY);
+        let full = parse_message(STORY);
         assert_eq!(p.tree().blocks.len(), full.blocks.len());
         for (a, b) in p.tree().blocks.iter().zip(full.blocks.iter()) {
             assert_eq!(a.range, b.range);
@@ -3151,7 +3155,7 @@ mod destination_rewrite_tests {
         assert!(link_of(&paragraph(parser.source())).is_none());
         parser.append(".md) now");
         assert_eq!(link_of(&paragraph(parser.source())), Some("/tmp/a b.md"));
-        assert_eq!(parser.tree(), &parse_full(parser.source()));
+        assert_eq!(parser.tree(), &parse_message(parser.source()));
     }
 
     #[test]
@@ -3980,7 +3984,7 @@ mod math_tests {
         // streamed or not.
         let source = "\\(x\n|-|\n\\)\n---|---\n";
         assert_no_math(source);
-        let full = parse_full(source);
+        let full = parse_message(source);
         for chunk in 1..=12 {
             let mut parser = IncrementalParser::new();
             let mut start = 0;
