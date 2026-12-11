@@ -99,8 +99,7 @@ pub(super) struct PullRequestPane {
     /// Takeover: the pane covers the board, as the detail did before tabs.
     pub(super) expanded: bool,
     pub(super) tween: Option<WidthTween>,
-    pub(super) edge_bounce: Option<motion::ResizeEdgeBounce>,
-    pub(super) resize_edge: Option<motion::ResizeEdge>,
+    pub(super) stretch: Option<motion::ResizeStretch>,
     pub(super) tab_scroll: gpui::ScrollHandle,
     /// Live drag-over state while a tab is dragged along the strip.
     drag: Option<RightTabDragState>,
@@ -221,8 +220,8 @@ impl Shell {
         let now = self.eval_tween(
             self.pull_request_pane.tween,
             self.pull_request_pane_target(),
-        ) + self.eval_resize_edge_bounce(
-            self.pull_request_pane.edge_bounce,
+        ) + self.eval_resize_stretch(
+            self.pull_request_pane.stretch,
             self.pull_request_pane_open() && self.pull_request_pane_resizable(),
         );
         now.max(0.0).min(self.pull_request_pane_available())
@@ -230,8 +229,7 @@ impl Shell {
 
     /// Animate the pane to its current target from wherever it is now.
     fn retarget_pull_request_pane(&mut self, from: f32) {
-        self.pull_request_pane.edge_bounce = None;
-        self.pull_request_pane.resize_edge = None;
+        self.pull_request_pane.stretch = None;
         self.finish_pane_resize(PaneResizeKind::PullRequests);
         self.pull_request_pane.tween = Some(WidthTween::new(from, self.pull_request_pane_target()));
     }
@@ -656,25 +654,14 @@ impl Shell {
         if max < RIGHT_PANE_MIN {
             return;
         }
-        let sample = motion::resize_drag_sample(
-            width,
-            RIGHT_PANE_MIN,
-            max,
-            self.pull_request_pane.resize_edge,
-            self.reduced_motion,
-        );
+        let sample = motion::resize_drag_sample(width, RIGHT_PANE_MIN, max, self.reduced_motion);
         self.settings.pull_request_pane_width = sample.width;
         self.pane_resize_dragging = Some(PaneResizeKind::PullRequests);
-        if sample.starts_bounce {
-            self.pull_request_pane.edge_bounce = sample.edge.map(motion::ResizeEdgeBounce::new);
-        } else if sample.edge.is_none() {
-            self.pull_request_pane.edge_bounce = None;
-        }
+        self.pull_request_pane.stretch = motion::ResizeStretch::held(&sample);
         self.pane_resize_active = sample
             .edge
             .is_none()
             .then_some(PaneResizeKind::PullRequests);
-        self.pull_request_pane.resize_edge = sample.edge;
         self.pull_request_pane.tween = None;
         self.schedule_save(cx);
         cx.notify();
@@ -695,7 +682,7 @@ impl Shell {
                 || PullRequestPaneResize,
                 |shell, _| {
                     shell.settings.pull_request_pane_width = PULL_REQUEST_PANE_DEFAULT;
-                    shell.pull_request_pane.edge_bounce = None;
+                    shell.pull_request_pane.stretch = None;
                 },
                 cx,
             )

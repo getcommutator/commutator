@@ -439,7 +439,7 @@ impl Shell {
             PaneResizeKind::Sidebar => {
                 let from = self.sidebar_now();
                 self.settings.sidebar_width = SIDEBAR_DEFAULT;
-                self.sidebar_edge_bounce = None;
+                self.sidebar_stretch = None;
                 self.sidebar_tween = Some(self.panel_tween(from, self.sidebar_target()));
             }
             PaneResizeKind::Files => {
@@ -449,7 +449,7 @@ impl Shell {
             }
             PaneResizeKind::Right | PaneResizeKind::Terminal | PaneResizeKind::PullRequests => {}
         }
-        self.right_edge_bounce = None;
+        self.right_stretch = None;
         self.resplit_panels(before, None, cx);
     }
 

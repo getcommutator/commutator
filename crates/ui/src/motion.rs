@@ -508,15 +508,16 @@ pub const COMMUTATOR_PULSE: MotionSpec = MotionSpec::new(2400, EASE);
 pub const GRADIENT_SPIN: MotionSpec = MotionSpec::new(750, EASE);
 
 // ---------------------------------------------------------------------------
-// Resize-edge feedback
+// Resize-edge rubber band
 // ---------------------------------------------------------------------------
 
-/// Pane resize limits acknowledge a held pointer without persisting an
-/// out-of-range size. The small displacement is shared by the shell panes and
-/// nested surface splits so every seam has the same physical response.
-pub const RESIZE_EDGE_NUDGE: f32 = 5.0;
-pub const RESIZE_EDGE_BOUNCE_MS: u64 = 220;
-pub const RESIZE_EDGE_BOUNCE_OUT_FRACTION: f32 = 0.32;
+/// Pane resize limits stretch like rubber: past a limit the pane keeps
+/// following the pointer at a diminishing rate, never more than this far, and
+/// springs back to the limit on release. The persisted size stays legal.
+/// Shared by the shell panes and nested surface splits.
+pub const RESIZE_STRETCH_MAX: f32 = 40.0;
+/// How long the released stretch takes to spring home.
+pub const RESIZE_STRETCH_RETURN: Duration = Duration::from_millis(450);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResizeEdge {
@@ -528,19 +529,20 @@ pub enum ResizeEdge {
 pub struct ResizeDragSample {
     pub width: f32,
     pub edge: Option<ResizeEdge>,
-    pub starts_bounce: bool,
+    /// How far the pointer asks past the limit (signed; 0 under reduced
+    /// motion or inside the limits).
+    pub overshoot: f32,
 }
 
-/// Clamp a resize sample while latching its constrained edge. A held pointer
-/// starts one bounce rather than restarting it for every drag event.
+/// Clamp a resize sample, keeping how far past the limit it asked.
 pub fn resize_drag_sample(
     requested: f32,
     min: f32,
     max: f32,
-    latched_edge: Option<ResizeEdge>,
     reduced_motion: bool,
 ) -> ResizeDragSample {
     debug_assert!(min <= max);
+    let width = requested.clamp(min, max);
     let edge = if requested <= min {
         Some(ResizeEdge::Min)
     } else if requested >= max {
@@ -549,46 +551,53 @@ pub fn resize_drag_sample(
         None
     };
     ResizeDragSample {
-        width: requested.clamp(min, max),
-        starts_bounce: !reduced_motion && edge.is_some() && edge != latched_edge,
+        width,
         edge,
+        overshoot: if reduced_motion {
+            0.0
+        } else {
+            requested - width
+        },
     }
 }
 
+/// iOS-style rubber band: the first pixels follow at 0.55 of the pointer, the
+/// rest flatten toward [`RESIZE_STRETCH_MAX`].
+pub fn rubber_band(overshoot: f32) -> f32 {
+    let x = overshoot.abs() * 0.55;
+    overshoot.signum() * RESIZE_STRETCH_MAX * x / (x + RESIZE_STRETCH_MAX)
+}
+
+/// A pane's stretch past its limit: held while the pointer is down, then
+/// springing home from wherever it was let go.
 #[derive(Debug, Clone, Copy)]
-pub struct ResizeEdgeBounce {
-    pub edge: ResizeEdge,
-    pub started: Instant,
+pub struct ResizeStretch {
+    offset: f32,
+    pub released: Option<Instant>,
 }
 
-impl ResizeEdgeBounce {
-    pub fn new(edge: ResizeEdge) -> Self {
-        Self {
-            edge,
-            started: Instant::now(),
-        }
+impl ResizeStretch {
+    /// The stretch for a drag sample; `None` inside the limits.
+    pub fn held(sample: &ResizeDragSample) -> Option<Self> {
+        (sample.overshoot != 0.0).then(|| Self {
+            offset: rubber_band(sample.overshoot),
+            released: None,
+        })
     }
-}
 
-fn smoothstep(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
+    pub fn release(&mut self, now: Instant) {
+        self.released.get_or_insert(now);
+    }
 
-/// Rounded two-phase pulse: ease out to the overshoot, then take a little
-/// longer to ease home. Both joins have zero velocity.
-pub fn resize_bounce_offset(edge: ResizeEdge, raw: f32) -> f32 {
-    let raw = raw.clamp(0.0, 1.0);
-    let magnitude = if raw < RESIZE_EDGE_BOUNCE_OUT_FRACTION {
-        smoothstep(raw / RESIZE_EDGE_BOUNCE_OUT_FRACTION)
-    } else {
-        1.0 - smoothstep(
-            (raw - RESIZE_EDGE_BOUNCE_OUT_FRACTION) / (1.0 - RESIZE_EDGE_BOUNCE_OUT_FRACTION),
-        )
-    } * RESIZE_EDGE_NUDGE;
-    match edge {
-        ResizeEdge::Min => -magnitude,
-        ResizeEdge::Max => magnitude,
+    /// Offset `since_release` after letting go (ignored while held); `None`
+    /// once it is home.
+    pub fn offset(&self, since_release: Duration) -> Option<f32> {
+        if self.released.is_none() {
+            return Some(self.offset);
+        }
+        let t = since_release.as_secs_f32()
+            / RESIZE_STRETCH_RETURN.mul_f32(speed_scale()).as_secs_f32();
+        (t < 1.0).then(|| self.offset * (1.0 - spring(t)))
     }
 }
 

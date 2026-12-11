@@ -1241,21 +1241,9 @@ enum PaneResizeKind {
     PullRequests,
 }
 
-/// Resolve one pointer sample while keeping the persisted width legal. The
-/// edge is latched by the caller, so a held pointer produces one nudge rather
-/// than restarting the animation for every drag event.
-fn sidebar_drag_sample(
-    pointer_x: f32,
-    latched_edge: Option<motion::ResizeEdge>,
-    reduced_motion: bool,
-) -> motion::ResizeDragSample {
-    motion::resize_drag_sample(
-        pointer_x,
-        SIDEBAR_MIN,
-        SIDEBAR_MAX,
-        latched_edge,
-        reduced_motion,
-    )
+/// Resolve one pointer sample while keeping the persisted width legal.
+fn sidebar_drag_sample(pointer_x: f32, reduced_motion: bool) -> motion::ResizeDragSample {
+    motion::resize_drag_sample(pointer_x, SIDEBAR_MIN, SIDEBAR_MAX, reduced_motion)
 }
 
 /// The dragged surface-tab payload (strip reorder).
@@ -2321,13 +2309,10 @@ pub struct Shell {
     fit_memo: [std::cell::Cell<Option<(FitInputs, HorizontalPanelFit)>>; 2],
     /// The closed surface host already released its image previews.
     right_images_suspended: bool,
-    sidebar_edge_bounce: Option<motion::ResizeEdgeBounce>,
-    /// Boundary currently held during a sidebar drag. Cleared on re-entry or
-    /// release so the next genuine edge crossing can acknowledge the limit.
-    sidebar_resize_edge: Option<motion::ResizeEdge>,
+    sidebar_stretch: Option<motion::ResizeStretch>,
     /// Gesture-owned resize feedback. Unlike hover, this stays active while
     /// the seam moves away from the pointer and clears only on release or when
-    /// a constrained edge takes over with its bounce cue.
+    /// a constrained edge takes over with its rubber band.
     pane_resize_active: Option<PaneResizeKind>,
     pane_resize_dragging: Option<PaneResizeKind>,
     /// The Agents list's scroller; its bounds anchor a height drag.
@@ -2338,8 +2323,7 @@ pub struct Shell {
     /// resizing moves layout directly instead of through motion springs.
     viewport_resized: bool,
     right_tween: Option<WidthTween>,
-    right_edge_bounce: Option<motion::ResizeEdgeBounce>,
-    right_resize_edge: Option<motion::ResizeEdge>,
+    right_stretch: Option<motion::ResizeStretch>,
     /// Holds content geometry during masked open/close (including reversals),
     /// or resizes it during takeover. The outer mask has its own tween.
     right_content_tween: Option<WidthTween>,
@@ -2748,16 +2732,14 @@ impl Shell {
             split_viewport: None,
             fit_memo: Default::default(),
             right_images_suspended: false,
-            sidebar_edge_bounce: None,
-            sidebar_resize_edge: None,
+            sidebar_stretch: None,
             pane_resize_active: None,
             pane_resize_dragging: None,
             agents_scroll: gpui::ScrollHandle::new(),
             agents_drag_anchor: None,
             viewport_resized: false,
             right_tween: None,
-            right_edge_bounce: None,
-            right_resize_edge: None,
+            right_stretch: None,
             right_content_tween: None,
             main_takeover_tween: None,
             right_pane_expanded: false,
@@ -3289,8 +3271,7 @@ impl Shell {
         let from = self.sidebar_now();
         let before = self.painted_panels(cx);
         self.session_hover_card.dismiss();
-        self.sidebar_edge_bounce = None;
-        self.sidebar_resize_edge = None;
+        self.sidebar_stretch = None;
         self.pane_resize_active = None;
         self.pane_resize_dragging = None;
         self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
@@ -3345,8 +3326,7 @@ impl Shell {
         let before = self.painted_panels(cx);
         let from = before.right;
         let content_from = before.right_content;
-        self.right_edge_bounce = None;
-        self.right_resize_edge = None;
+        self.right_stretch = None;
         self.finish_pane_resize(PaneResizeKind::Right);
         let sidebar_now = self.sidebar_now();
         let from_main = self.main_content_width(self.main_target_width(from, cx), cx);
@@ -5197,19 +5177,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let x = f32::from(event.event.position.x);
-        let sample = sidebar_drag_sample(x, self.sidebar_resize_edge, self.reduced_motion);
+        let sample = sidebar_drag_sample(x, self.reduced_motion);
         let was_collapsed = self.settings.sidebar_collapsed;
         self.settings.sidebar_width = sample.width;
         self.settings.sidebar_collapsed = false;
         self.pane_resize_dragging = Some(PaneResizeKind::Sidebar);
         self.sidebar_tween = None; // live drag tracks the pointer directly
-        if sample.starts_bounce {
-            self.sidebar_edge_bounce = sample.edge.map(motion::ResizeEdgeBounce::new);
-        } else if sample.edge.is_none() {
-            self.sidebar_edge_bounce = None;
-        }
+        self.sidebar_stretch = motion::ResizeStretch::held(&sample);
         self.pane_resize_active = sample.edge.is_none().then_some(PaneResizeKind::Sidebar);
-        self.sidebar_resize_edge = sample.edge;
         self.schedule_save(cx);
         if was_collapsed {
             self.record_panel_open(AuxiliaryPanel::Sidebar, &self.panel_key(cx));
@@ -5264,12 +5239,20 @@ impl Shell {
         if self.pane_resize_dragging == Some(kind) {
             self.pane_resize_dragging = None;
         }
-        match kind {
-            PaneResizeKind::Sidebar => self.sidebar_resize_edge = None,
-            PaneResizeKind::Terminal => self.terminal_drag_anchor = None,
-            PaneResizeKind::Right => self.right_resize_edge = None,
-            PaneResizeKind::PullRequests => self.pull_request_pane.resize_edge = None,
-            PaneResizeKind::Files => {}
+        // A pane stretched past its limit springs home from where it was let go.
+        let now = self.motion_time();
+        let stretch = match kind {
+            PaneResizeKind::Sidebar => self.sidebar_stretch.as_mut(),
+            PaneResizeKind::Right => self.right_stretch.as_mut(),
+            PaneResizeKind::PullRequests => self.pull_request_pane.stretch.as_mut(),
+            PaneResizeKind::Terminal => {
+                self.terminal_drag_anchor = None;
+                None
+            }
+            PaneResizeKind::Files => None,
+        };
+        if let Some(stretch) = stretch {
+            stretch.release(now);
         }
     }
 
@@ -5284,29 +5267,18 @@ impl Shell {
         // Use the same shared budget as rendering, including compact windows.
         let max = self.surface_max_width(cx);
         let sample = if max >= RIGHT_PANE_MIN {
-            motion::resize_drag_sample(
-                width,
-                RIGHT_PANE_MIN,
-                max,
-                self.right_resize_edge,
-                self.reduced_motion,
-            )
+            motion::resize_drag_sample(width, RIGHT_PANE_MIN, max, self.reduced_motion)
         } else {
             motion::ResizeDragSample {
                 width: max,
                 edge: None,
-                starts_bounce: false,
+                overshoot: 0.0,
             }
         };
         self.settings.right_pane_width = sample.width;
         self.pane_resize_dragging = Some(PaneResizeKind::Right);
-        if sample.starts_bounce {
-            self.right_edge_bounce = sample.edge.map(motion::ResizeEdgeBounce::new);
-        } else if sample.edge.is_none() {
-            self.right_edge_bounce = None;
-        }
+        self.right_stretch = motion::ResizeStretch::held(&sample);
         self.pane_resize_active = sample.edge.is_none().then_some(PaneResizeKind::Right);
-        self.right_resize_edge = sample.edge;
         self.right_tween = None;
         self.right_content_tween = None;
         self.main_takeover_tween = None;
@@ -7263,25 +7235,25 @@ impl Shell {
         )
     }
 
-    fn eval_resize_edge_bounce(
-        &self,
-        bounce: Option<motion::ResizeEdgeBounce>,
-        enabled: bool,
-    ) -> f32 {
-        let Some(bounce) = bounce else {
+    /// A pane's rubber band past its limit: held while dragging, springing
+    /// home after release (frames keep coming only for the spring).
+    fn eval_resize_stretch(&self, stretch: Option<motion::ResizeStretch>, enabled: bool) -> f32 {
+        let Some(stretch) = stretch else {
             return 0.0;
         };
         if self.reduced_motion || !enabled {
             return 0.0;
         }
-        let total =
-            Duration::from_millis(motion::RESIZE_EDGE_BOUNCE_MS).mul_f32(motion::speed_scale());
-        let raw = self.tween_elapsed(bounce.started).as_secs_f32() / total.as_secs_f32();
-        if raw >= 1.0 {
+        let since = stretch
+            .released
+            .map_or(Duration::ZERO, |at| self.tween_elapsed(at));
+        let Some(offset) = stretch.offset(since) else {
             return 0.0;
+        };
+        if stretch.released.is_some() {
+            self.motion_active.set(true);
         }
-        self.motion_active.set(true);
-        motion::resize_bounce_offset(bounce.edge, raw)
+        offset
     }
 
     pub(super) fn sidebar_now(&self) -> f32 {
@@ -7290,25 +7262,22 @@ impl Shell {
             return self.fit_exit_width(0).unwrap_or(0.0);
         }
         let limit = self.sidebar_tween_limit(fit.sidebar_limit);
-        // The edge bounce applies past the limit so the drag cue at the
+        // The rubber band applies past the limit so the stretch at the
         // maximum width stays visible.
         (self
             .ease_toward(self.sidebar_tween, self.sidebar_target())
             .min(limit)
-            + self.eval_resize_edge_bounce(
-                self.sidebar_edge_bounce,
-                !self.settings.sidebar_collapsed,
-            ))
+            + self.eval_resize_stretch(self.sidebar_stretch, !self.settings.sidebar_collapsed))
         .max(0.0)
     }
 
-    /// The surface host's eased width within `max`, plus its edge bounce,
+    /// The surface host's eased width within `max`, plus its rubber band,
     /// which may cross `max` like the sidebar's.
     fn right_now(&self, max: f32, cx: &App) -> f32 {
         self.ease_toward(self.right_tween, self.right_target(cx))
             .min(max)
-            + self.eval_resize_edge_bounce(
-                self.right_edge_bounce,
+            + self.eval_resize_stretch(
+                self.right_stretch,
                 self.right_pane_open(cx) && !self.right_pane_expanded,
             )
     }
@@ -12071,8 +12040,8 @@ impl Shell {
             )
             .child(content);
         let target = self.right_target(cx);
-        let edge_offset = self.eval_resize_edge_bounce(
-            self.right_edge_bounce,
+        let edge_offset = self.eval_resize_stretch(
+            self.right_stretch,
             self.right_pane_open(cx) && !self.right_pane_expanded,
         );
         self.right_pane_container(
@@ -12673,8 +12642,7 @@ impl Shell {
         // seam, not the previous destination.
         let from = self.right_visible_width(cx);
         let content_from = self.right_content_width(self.right_target(cx));
-        self.right_edge_bounce = None;
-        self.right_resize_edge = None;
+        self.right_stretch = None;
         self.finish_pane_resize(PaneResizeKind::Right);
         let sidebar_now = self.sidebar_now();
         let from_main = self.main_content_width(self.main_target_width(from, cx), cx);
@@ -14097,104 +14065,41 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_drag_nudges_each_edge_once_until_rearmed() {
-        let min = sidebar_drag_sample(SIDEBAR_MIN, None, false);
-        assert_eq!(min.width, SIDEBAR_MIN);
-        assert_eq!(min.edge, Some(motion::ResizeEdge::Min));
-        assert!(min.starts_bounce);
+    fn resize_past_a_limit_stretches_like_rubber_and_springs_home() {
+        let inside = sidebar_drag_sample(312.0, false);
+        assert_eq!(
+            (inside.width, inside.edge, inside.overshoot),
+            (312.0, None, 0.0)
+        );
+        assert!(motion::ResizeStretch::held(&inside).is_none());
 
-        let held_min = sidebar_drag_sample(SIDEBAR_MIN - 80.0, min.edge, false);
-        assert_eq!(held_min.width, SIDEBAR_MIN);
-        assert_eq!(held_min.edge, min.edge);
-        assert!(!held_min.starts_bounce);
+        let past_max = sidebar_drag_sample(SIDEBAR_MAX + 80.0, false);
+        assert_eq!(past_max.width, SIDEBAR_MAX);
+        assert_eq!(past_max.edge, Some(motion::ResizeEdge::Max));
+        let past_min =
+            motion::resize_drag_sample(RIGHT_PANE_MIN - 80.0, RIGHT_PANE_MIN, 820.0, false);
+        assert_eq!(past_min.width, RIGHT_PANE_MIN);
 
-        let inside = sidebar_drag_sample(SIDEBAR_MIN + 1.0, held_min.edge, false);
-        assert_eq!(inside.edge, None);
-        assert!(!inside.starts_bounce);
+        // Diminishing, bounded, symmetric.
+        let near = motion::rubber_band(10.0);
+        let far = motion::rubber_band(80.0);
+        assert!(near > 0.0 && near < 10.0 && far > near && far < 80.0 * 0.55);
+        assert!(motion::rubber_band(10_000.0) < motion::RESIZE_STRETCH_MAX);
+        assert_eq!(motion::rubber_band(-80.0), -far);
 
-        let rearmed_min = sidebar_drag_sample(SIDEBAR_MIN - 1.0, inside.edge, false);
-        assert!(rearmed_min.starts_bounce);
+        let mut stretch = motion::ResizeStretch::held(&past_max).unwrap();
+        assert_eq!(stretch.offset(Duration::from_secs(9)), Some(far));
+        stretch.release(std::time::Instant::now());
+        assert_eq!(stretch.offset(Duration::ZERO), Some(far));
+        let mid = stretch.offset(motion::RESIZE_STRETCH_RETURN / 4).unwrap();
+        assert!(mid.abs() < far);
+        assert_eq!(stretch.offset(motion::RESIZE_STRETCH_RETURN), None);
 
-        let max = sidebar_drag_sample(SIDEBAR_MAX, rearmed_min.edge, false);
-        assert_eq!(max.width, SIDEBAR_MAX);
-        assert_eq!(max.edge, Some(motion::ResizeEdge::Max));
-        assert!(max.starts_bounce);
-
-        let held_max = sidebar_drag_sample(SIDEBAR_MAX + 80.0, max.edge, false);
-        assert_eq!(held_max.width, SIDEBAR_MAX);
-        assert!(!held_max.starts_bounce);
-    }
-
-    #[test]
-    fn sidebar_drag_stays_exact_in_range_and_reduced_motion_never_nudges() {
-        let middle = sidebar_drag_sample(312.0, None, false);
-        assert_eq!(middle.width, 312.0);
-        assert_eq!(middle.edge, None);
-        assert!(!middle.starts_bounce);
-
-        for pointer_x in [
-            SIDEBAR_MIN - 100.0,
-            SIDEBAR_MIN,
-            SIDEBAR_MAX,
-            SIDEBAR_MAX + 100.0,
-        ] {
-            let sample = sidebar_drag_sample(pointer_x, None, true);
-            assert!((SIDEBAR_MIN..=SIDEBAR_MAX).contains(&sample.width));
-            assert!(!sample.starts_bounce);
+        for pointer_x in [SIDEBAR_MIN - 100.0, SIDEBAR_MAX + 100.0] {
+            let reduced = sidebar_drag_sample(pointer_x, true);
+            assert!((SIDEBAR_MIN..=SIDEBAR_MAX).contains(&reduced.width));
+            assert!(motion::ResizeStretch::held(&reduced).is_none());
         }
-    }
-
-    #[test]
-    fn right_pane_uses_the_shared_clamp_and_edge_latch() {
-        let min =
-            motion::resize_drag_sample(RIGHT_PANE_MIN - 40.0, RIGHT_PANE_MIN, 820.0, None, false);
-        assert_eq!(min.width, RIGHT_PANE_MIN);
-        assert_eq!(min.edge, Some(motion::ResizeEdge::Min));
-        assert!(min.starts_bounce);
-
-        let held = motion::resize_drag_sample(
-            RIGHT_PANE_MIN - 80.0,
-            RIGHT_PANE_MIN,
-            820.0,
-            min.edge,
-            false,
-        );
-        assert!(!held.starts_bounce);
-
-        let max = motion::resize_drag_sample(900.0, RIGHT_PANE_MIN, 820.0, None, false);
-        assert_eq!(max.width, 820.0);
-        assert_eq!(max.edge, Some(motion::ResizeEdge::Max));
-        assert!(max.starts_bounce);
-    }
-
-    #[test]
-    fn sidebar_bounce_has_rounded_out_and_return_phases() {
-        assert_eq!(
-            motion::resize_bounce_offset(motion::ResizeEdge::Max, 0.0),
-            0.0
-        );
-        assert_eq!(
-            motion::resize_bounce_offset(
-                motion::ResizeEdge::Max,
-                motion::RESIZE_EDGE_BOUNCE_OUT_FRACTION
-            ),
-            motion::RESIZE_EDGE_NUDGE
-        );
-        assert_eq!(
-            motion::resize_bounce_offset(motion::ResizeEdge::Max, 1.0),
-            0.0
-        );
-
-        let gentle_start = motion::resize_bounce_offset(motion::ResizeEdge::Max, 0.01);
-        let outbound = motion::resize_bounce_offset(motion::ResizeEdge::Max, 0.2);
-        let returning = motion::resize_bounce_offset(motion::ResizeEdge::Max, 0.7);
-        assert!(gentle_start > 0.0 && gentle_start < 0.1);
-        assert!(outbound > gentle_start && outbound < motion::RESIZE_EDGE_NUDGE);
-        assert!(returning > 0.0 && returning < motion::RESIZE_EDGE_NUDGE);
-        assert_eq!(
-            motion::resize_bounce_offset(motion::ResizeEdge::Min, 0.2),
-            -outbound
-        );
     }
 
     #[test]
