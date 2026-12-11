@@ -1273,8 +1273,8 @@ async fn stage_headless_on(manifest: &Manifest, app_root: &Path) -> anyhow::Resu
         download_release_file(manifest, &file, &tarball).await?;
         let unpacked = stage.join("unpacked");
         std::fs::create_dir_all(&unpacked)?;
-        // Tarball root is the versioned stage dir (see scripts/package-linux.sh);
-        // strip it exactly as install.sh does.
+        // The binary sits at the tarball's root (release.yml's Package step);
+        // unpack it as install.sh does.
         run(
             "tar",
             &[
@@ -1282,7 +1282,6 @@ async fn stage_headless_on(manifest: &Manifest, app_root: &Path) -> anyhow::Resu
                 &tarball.to_string_lossy(),
                 "-C",
                 &unpacked.to_string_lossy(),
-                "--strip-components=1",
             ],
         )?;
         if !unpacked.join("commutator").is_file() {
@@ -4236,8 +4235,8 @@ mod tests {
                 "-czf",
                 &tarball.to_string_lossy(),
                 "-C",
-                &dir.to_string_lossy(),
-                "commutator-pkg",
+                &root.to_string_lossy(),
+                "commutator",
             ],
         )
         .unwrap();
