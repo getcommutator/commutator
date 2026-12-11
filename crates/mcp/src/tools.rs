@@ -186,7 +186,7 @@ fn catalog() -> Vec<ToolDef> {
                     "device": { "type": "string", "description": "Host device (id or name). With project, it must own that project. Without either, use the local engine." },
                     "parent": { "type": "string", "description": "Parent chat to record (id, prefix, or title). Defaults to the chat you are speaking from." },
                     "harness": { "type": "string", "description": "Harness id (see list_harnesses with the chosen device). Prefers a connected provider, claude-code first." },
-                    "model": { "type": "string", "description": "Model id from list_models on the chosen device. Omit for the harness default." },
+                    "model": { "type": "string", "description": "Model id from list_models on the chosen device. Omit to use your own chat's model (and reasoning) when it runs on the same harness, else the harness default." },
                     "reasoning": { "type": "string", "description": "Reasoning level the model supports (e.g. low, medium, high, max)." },
                     "sandbox": { "type": "string", "enum": ["read-only", "workspace-write", "danger-full-access"], "default": "workspace-write", "description": "Never wider than the sandbox of the chat you are speaking from: more is lowered to it (accessCapped)." },
                     "access": { "type": "string", "enum": ["supervised", "auto-accept-edits", "auto", "full-access"], "description": "What the agent may do without asking: supervised asks before commands and file changes, auto-accept-edits applies edits and asks before the rest, auto lets the agent's own reviewer (Claude Code's auto mode, Codex's auto-review) approve safe actions and ask about the rest, full-access asks nothing. Questions go to the person in the chat. Must be one of the harness's accessModes (list_harnesses). Defaults to the access of the chat you are speaking from, and never exceeds it: more is lowered to it (the reply's accessCapped says so)." },
@@ -1396,6 +1396,7 @@ impl Tools {
         // asks nothing (the engine caps it again: rpc/agent_gate.rs).
         let mut ceiling = AccessMode::FullAccess;
         let mut sandbox_ceiling = SandboxLevel::DangerFullAccess;
+        let mut origin_config = None;
         if let Some(origin) = self.commutator.origin().chat_id.as_deref() {
             let origin = self.commutator.resolve_chat(origin).await?;
             anyhow::ensure!(
@@ -1405,6 +1406,7 @@ impl Tools {
             if let Some(config) = origin.config {
                 ceiling = config.access;
                 sandbox_ceiling = config.sandbox;
+                origin_config = Some(config);
             }
         }
         if let Some(parent) = parent_chat_id.as_deref() {
@@ -1431,21 +1433,39 @@ impl Tools {
             }
             None => default_harness(&harnesses).with_context(|| format!("device {device_id}"))?,
         };
-        if let Some(model) = args.model.as_deref() {
+        // No model asked: the calling chat's own, when it runs on this harness
+        // and the target device offers it. Otherwise the CLI's default, which
+        // is the priciest flagship.
+        let mut model = args.model.clone();
+        let mut inherited_reasoning = None;
+        if model.is_some()
+            || origin_config
+                .as_ref()
+                .is_some_and(|c| c.harness == harness && c.model.is_some())
+        {
             let models = self.commutator.models_on(harness, Some(&device_id)).await?;
-            anyhow::ensure!(
-                models.iter().any(|m| m.id == model),
-                "model {model:?} is not offered by {harness:?} on device {device_id}; available: {}",
-                models
-                    .iter()
-                    .map(|m| m.id.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
+            match model.as_deref() {
+                Some(model) => anyhow::ensure!(
+                    models.iter().any(|m| m.id == model),
+                    "model {model:?} is not offered by {harness:?} on device {device_id}; available: {}",
+                    models
+                        .iter()
+                        .map(|m| m.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                None => {
+                    let origin = origin_config.as_ref().expect("checked above");
+                    if models.iter().any(|m| Some(&m.id) == origin.model.as_ref()) {
+                        model = origin.model.clone();
+                        inherited_reasoning = origin.reasoning;
+                    }
+                }
+            }
         }
         let reasoning: Option<ReasoningLevel> = match args.reasoning.as_deref() {
             Some(raw) => Some(parse_enum("reasoning level", raw).map_err(anyhow::Error::msg)?),
-            None => None,
+            None => inherited_reasoning,
         };
         let asked_sandbox: SandboxLevel = match args.sandbox.as_deref() {
             Some(raw) => parse_enum("sandbox", raw).map_err(anyhow::Error::msg)?,
@@ -1485,7 +1505,7 @@ impl Tools {
         }
         let config = ChatConfig {
             harness,
-            model: args.model.clone(),
+            model,
             reasoning,
             model_options: Default::default(),
             sandbox,
@@ -1580,7 +1600,7 @@ impl Tools {
             "deviceId": device_id,
             "project": space.as_ref().map(|s| json!({ "id": s.id, "name": s.display_name(), "path": s.path })),
             "harness": harness,
-            "model": args.model,
+            "model": config.model,
             "reasoning": reasoning,
             "title": args.title,
             "parentChatId": parent_chat_id,
@@ -2857,6 +2877,29 @@ mod tests {
         assert_eq!(writes[1].1["op"], "renameChat");
         assert_eq!(writes[2].0, methods::QUEUE_COMMAND);
         assert_eq!(writes[2].1["command"]["request"]["prompt"], "go");
+    }
+
+    #[tokio::test]
+    async fn create_chat_inherits_the_callers_model() {
+        let world = Arc::new(World::default());
+        let tools = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-alpha-1".into()),
+                ..Default::default()
+            },
+        );
+        let created = tools
+            .call("create_chat", json!({ "project": "space-1" }))
+            .await
+            .unwrap();
+        assert_eq!(created["model"], "opus");
+        // An explicit model still wins.
+        let created = tools
+            .call("create_chat", json!({ "project": "space-1", "model": "sonnet" }))
+            .await
+            .unwrap();
+        assert_eq!(created["model"], "sonnet");
     }
 
     #[tokio::test]
