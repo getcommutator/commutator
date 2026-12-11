@@ -2341,6 +2341,7 @@ pub struct Shell {
     viewport_width: f32,
     viewport_height: f32,
     terminal_tween: Option<WidthTween>,
+    terminal_stretch: Option<motion::ResizeStretch>,
     /// Last observed `window.is_fullscreen()` (`None` before first paint) —
     /// flips key the traffic-light inset tween.
     fullscreen: Option<bool>,
@@ -2746,6 +2747,7 @@ impl Shell {
             viewport_width: 1280.0,
             viewport_height: 880.0,
             terminal_tween: None,
+            terminal_stretch: None,
             terminal_geometry: Default::default(),
             fullscreen: None,
             titlebar_tween: None,
@@ -5109,6 +5111,7 @@ impl Shell {
         let from = self.terminal_geometry.get().height;
         let key = self.panel_key(cx);
         let open = self.panels.toggle_terminal(&key);
+        self.terminal_stretch = None;
         self.terminal_tween = Some(WidthTween::new(from, self.terminal_target(cx)));
         let panel = self.terminal_panel(cx);
         panel.update(cx, |panel, cx| panel.set_open(open, cx));
@@ -5162,6 +5165,12 @@ impl Shell {
             .min(viewport_h * TERMINAL_MAX_VH);
         let min = TERMINAL_MIN_HEIGHT.min(max);
         self.settings.terminal_height = clamp_terminal_height(requested.min(max), viewport_h);
+        self.terminal_stretch = motion::ResizeStretch::held(&motion::resize_drag_sample(
+            requested,
+            min,
+            max,
+            self.reduced_motion,
+        ));
         self.pane_resize_dragging = Some(PaneResizeKind::Terminal);
         self.pane_resize_active =
             (requested > min && requested < max).then_some(PaneResizeKind::Terminal);
@@ -5247,7 +5256,7 @@ impl Shell {
             PaneResizeKind::PullRequests => self.pull_request_pane.stretch.as_mut(),
             PaneResizeKind::Terminal => {
                 self.terminal_drag_anchor = None;
-                None
+                self.terminal_stretch.as_mut()
             }
             PaneResizeKind::Files => None,
         };
@@ -11275,10 +11284,14 @@ impl Shell {
         self.composer.update(cx, |composer, cx| {
             composer.set_available_width(composer_width, cx)
         });
+        // The rubber band past the height limits moves the seam and the
+        // content together; the dock still caps it at the column's limit.
+        let terminal_stretch =
+            self.eval_resize_stretch(self.terminal_stretch, self.terminal_open(cx));
         let terminal_geometry =
             std::rc::Rc::new(std::cell::Cell::new(crate::terminal::dock::Geometry::new(
-                self.eval_tween(self.terminal_tween, self.terminal_target(cx)),
-                self.settings.terminal_height,
+                self.eval_tween(self.terminal_tween, self.terminal_target(cx)) + terminal_stretch,
+                self.settings.terminal_height + terminal_stretch,
                 (self.viewport_height * TERMINAL_MAX_VH).min(
                     (self.viewport_height - Theme::TITLEBAR_HEIGHT - Theme::STATUS_STRIP_HEIGHT)
                         .max(0.0),
