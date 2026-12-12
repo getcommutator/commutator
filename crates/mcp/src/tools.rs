@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use commutator_doc::{SessionCommandPayload, TranscriptWindow};
 use commutator_proto::{
-    AccessMode, Chat, ChatConfig, HarnessId, ProjectActionDraft, ProjectActionIcon, ReasoningLevel,
+    AccessMode, Chat, ChatConfig, FolderListing, HarnessId, ProjectActionDraft, ProjectActionIcon, ReasoningLevel,
     RunRequest, SandboxLevel, Session, SessionStatus, Space, UserInputAnswer,
 };
 use commutator_rpc::methods;
@@ -101,6 +101,19 @@ fn catalog() -> Vec<ToolDef> {
             name: "list_projects",
             description: "Projects: folders on specific devices. Filter by device (id or name); omit for all projects. Use ids when names or paths repeat.",
             input_schema: json!({ "type": "object", "properties": { "device": device_schema() } }),
+        },
+        ToolDef {
+            name: "create_project",
+            description: "Add an existing folder on a device as a project, as the app's Add Project does, so chats can start in it (create_chat project). The folder must already exist there; an absolute path, no ~. A folder that already is a project there returns that project (existing: true).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Absolute folder path on that device, e.g. /Users/me/code/app." },
+                    "device": device_schema(),
+                    "name": { "type": "string", "description": "Display name. Omit for the folder's name." }
+                },
+                "required": ["path"]
+            }),
         },
         ToolDef {
             name: LIST_PROJECT_ACTIONS,
@@ -672,6 +685,13 @@ struct DeviceArgs {
 }
 
 #[derive(Deserialize)]
+struct CreateProjectArgs {
+    path: String,
+    device: Option<String>,
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct ProjectActionArgs {
     project: String,
     action_id: Option<String>,
@@ -967,6 +987,8 @@ impl Tools {
             "list_devices" => self.list_devices().await,
             DEVICE_STATS => self.device_stats(parse(args)?).await,
             "list_projects" => self.list_projects(parse(args)?).await,
+            // (Made on the heap by a function of its own, like mcp_servers_boxed.)
+            "create_project" => self.create_project_boxed(parse(args)?).await,
             LIST_PROJECT_ACTIONS => self.list_project_actions(parse(args)?).await,
             UPSERT_PROJECT_ACTION => self.upsert_project_action(parse(args)?).await,
             DELETE_PROJECT_ACTION => self.delete_project_action(parse(args)?).await,
@@ -1134,6 +1156,64 @@ impl Tools {
                 "git": s.git_detected,
             })).collect::<Vec<_>>()
         }))
+    }
+
+    fn create_project_boxed(
+        &self,
+        args: CreateProjectArgs,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<Value>> + Send + '_>> {
+        Box::pin(self.create_project(args))
+    }
+
+    /// `createSpace` on the owning device, after its own folder listing says
+    /// the folder is there (and whether it's a repository).
+    async fn create_project(&self, args: CreateProjectArgs) -> anyhow::Result<Value> {
+        let (spaces, local) =
+            tokio::try_join!(self.commutator.spaces(), self.commutator.local_device_id())?;
+        let device = self.commutator.resolve_device_id(args.device.as_deref()).await?;
+        let path = args.path.trim();
+        // ponytail: absolute = Unix `/…` or Windows `C:\…`; no `~` expansion
+        let absolute = path.starts_with('/')
+            || path.get(1..3).is_some_and(|s| s == ":\\" || s == ":/");
+        anyhow::ensure!(absolute, "path must be absolute, e.g. /Users/me/code/app (got {path:?})");
+        let path = path.trim_end_matches(['/', '\\']);
+        let cut = path.rfind(['/', '\\']).filter(|&cut| cut + 1 < path.len());
+        let Some(cut) = cut else {
+            anyhow::bail!("a drive or filesystem root can't be a project");
+        };
+        let (parent, folder) = (&path[..cut], &path[cut + 1..]);
+        let parent = if parent.is_empty() || parent.ends_with(':') { &path[..=cut] } else { parent };
+        let name = args.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+        let project = |id: &str, git: bool| {
+            json!({ "id": id, "name": name.unwrap_or(folder), "path": path, "deviceId": device, "git": git })
+        };
+        if let Some(existing) = spaces.iter().find(|s| s.device_id == device && s.path == path) {
+            let mut found = project(&existing.id, existing.git_detected);
+            found["name"] = json!(existing.display_name());
+            return Ok(json!({ "project": found, "existing": true }));
+        }
+        let mut params = json!({ "path": parent });
+        if device != local {
+            params["targetDeviceId"] = json!(device);
+        }
+        let listing: FolderListing =
+            serde_json::from_value(self.commutator.call(methods::LIST_FOLDERS, params).await?)?;
+        // ponytail: listings skip dot folders and stop at their cap; such a folder reads as missing
+        let Some(entry) = listing.entries.iter().find(|e| e.is_dir && e.name == folder) else {
+            anyhow::bail!("no folder {path} on that device");
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        self.commutator
+            .mutate(json!({
+                "op": "createSpace",
+                "spaceId": id,
+                "deviceId": device,
+                "path": path,
+                "name": name,
+                "gitDetected": entry.is_repo,
+            }))
+            .await?;
+        Ok(json!({ "project": project(&id, entry.is_repo), "existing": false }))
     }
 
     /// Actions live in the hosting engine's own store, so only this device's
@@ -2399,6 +2479,19 @@ mod tests {
                         "name": name,
                     }))
                 }
+                methods::LIST_FOLDERS => {
+                    self.reads
+                        .lock()
+                        .unwrap()
+                        .push((method.into(), params.clone()));
+                    let names: &[_] = if remote { &["far"] } else { &["new", "comet"] };
+                    RpcReply::Value(json!({
+                        "path": params["path"],
+                        "entries": names.iter().map(|n| json!({
+                            "name": n, "isDir": true, "isRepo": *n == "new"
+                        })).collect::<Vec<_>>(),
+                    }))
+                }
                 methods::MUTATE | methods::QUEUE_COMMAND | methods::QUEUE_MESSAGE => {
                     self.writes
                         .lock()
@@ -3514,6 +3607,51 @@ mod tests {
         assert_eq!(created["deviceId"], "dev-remote");
         let created = tools.call("create_chat", json!({})).await.unwrap();
         assert_eq!(created["deviceId"], "dev-local");
+    }
+
+    #[tokio::test]
+    async fn create_project_checks_the_folder_on_its_device() {
+        let world = Arc::new(World::default());
+        let tools = tools(world.clone(), Origin::default());
+        let created = tools
+            .call("create_project", json!({"path":"/repo/new/"}))
+            .await
+            .unwrap();
+        assert_eq!(created["existing"], false);
+        assert_eq!(created["project"]["path"], "/repo/new");
+        assert_eq!(created["project"]["name"], "new");
+        let writes = world.writes.lock().unwrap().clone();
+        let (method, row) = writes.last().unwrap();
+        assert_eq!(method, methods::MUTATE);
+        assert_eq!(row["op"], "createSpace");
+        assert_eq!(row["deviceId"], "dev-local");
+        assert_eq!(row["gitDetected"], true);
+        assert_eq!(row["spaceId"], created["project"]["id"]);
+        let reads = world.reads.lock().unwrap().clone();
+        assert_eq!(reads.last().unwrap().1, json!({"path":"/repo"}));
+
+        // Already a project: no write.
+        let existing = tools
+            .call("create_project", json!({"path":"/repo/comet"}))
+            .await
+            .unwrap();
+        assert_eq!(existing["existing"], true);
+        assert_eq!(existing["project"]["id"], "space-1");
+
+        // Another device's folder is checked there.
+        let far = tools
+            .call("create_project", json!({"path":"/srv/far", "device":"Worker", "name":"Far"}))
+            .await
+            .unwrap();
+        assert_eq!(far["project"]["deviceId"], "dev-remote");
+        assert_eq!(world.writes.lock().unwrap().last().unwrap().1["name"], "Far");
+        assert_eq!(world.reads.lock().unwrap().last().unwrap().1["targetDeviceId"], "dev-remote");
+
+        let before = world.writes.lock().unwrap().len();
+        for path in ["repo/new", "~/new", "/", "/repo/missing"] {
+            assert!(tools.call("create_project", json!({"path":path})).await.is_err(), "{path}");
+        }
+        assert_eq!(world.writes.lock().unwrap().len(), before);
     }
 
     #[tokio::test]
