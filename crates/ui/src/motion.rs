@@ -515,7 +515,7 @@ pub const GRADIENT_SPIN: MotionSpec = MotionSpec::new(750, EASE);
 /// following the pointer at a diminishing rate, never more than this far, and
 /// springs back to the limit on release. The persisted size stays legal.
 /// Shared by the shell panes and nested surface splits.
-pub const RESIZE_STRETCH_MAX: f32 = 40.0;
+pub const RESIZE_STRETCH_MAX: f32 = 20.0;
 /// How long the released stretch takes to spring home.
 pub const RESIZE_STRETCH_RETURN: Duration = Duration::from_millis(450);
 
@@ -561,10 +561,11 @@ pub fn resize_drag_sample(
     }
 }
 
-/// iOS-style rubber band: the first pixels follow at 0.55 of the pointer, the
-/// rest flatten toward [`RESIZE_STRETCH_MAX`].
+/// Rubber band: the first pixels follow at 0.275 of the pointer (half of
+/// iOS's 0.55, which read as too loose), the rest flatten toward
+/// [`RESIZE_STRETCH_MAX`].
 pub fn rubber_band(overshoot: f32) -> f32 {
-    let x = overshoot.abs() * 0.55;
+    let x = overshoot.abs() * 0.275;
     overshoot.signum() * RESIZE_STRETCH_MAX * x / (x + RESIZE_STRETCH_MAX)
 }
 

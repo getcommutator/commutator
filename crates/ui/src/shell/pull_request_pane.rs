@@ -757,7 +757,13 @@ impl Shell {
             .pt(px(Theme::TITLEBAR_HEIGHT))
             .child(content);
         let transition = self.active_tween_endpoints(self.pull_request_pane.tween);
-        let content_width = stable_panel_content_width(target, transition).max(visible);
+        // The content follows the rubber band both ways, like the surface host.
+        let stretch = self.eval_resize_stretch(
+            self.pull_request_pane.stretch,
+            self.pull_request_pane_open() && self.pull_request_pane_resizable(),
+        );
+        let content_width =
+            (stable_panel_content_width(target, transition) + stretch).max(visible);
         div()
             .h_full()
             .flex_none()

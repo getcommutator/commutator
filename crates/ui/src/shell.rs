@@ -7958,9 +7958,13 @@ impl Shell {
         // The sidebar is part of the resolved theme. A second fixed-Commutator
         // palette here made imported families look split in half and froze
         // activity/glyph personality independently of the selected variant.
+        // The content follows the rubber band, so a stretched sidebar lays
+        // out wider (or narrower) instead of showing a gap or clipping.
+        let stretch =
+            self.eval_resize_stretch(self.sidebar_stretch, !self.settings.sidebar_collapsed);
         let inner = self.sidebar_pane.clone().cached(
             gpui::StyleRefinement::default()
-                .w(px(self.sidebar_content_width()))
+                .w(px((self.sidebar_content_width() + stretch).max(0.0)))
                 .h_full()
                 .flex_none(),
         );
@@ -14096,7 +14100,7 @@ mod tests {
         // Diminishing, bounded, symmetric.
         let near = motion::rubber_band(10.0);
         let far = motion::rubber_band(80.0);
-        assert!(near > 0.0 && near < 10.0 && far > near && far < 80.0 * 0.55);
+        assert!(near > 0.0 && near < 10.0 && far > near && far < 80.0 * 0.275);
         assert!(motion::rubber_band(10_000.0) < motion::RESIZE_STRETCH_MAX);
         assert_eq!(motion::rubber_band(-80.0), -far);
 
