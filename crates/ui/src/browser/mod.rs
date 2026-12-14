@@ -13,6 +13,8 @@ pub(crate) mod extensions;
 mod annotate;
 pub(crate) mod agent;
 pub(crate) mod history;
+#[cfg(target_os = "macos")]
+pub(crate) mod cookie_import;
 #[cfg(windows)]
 use windows_webview as native;
 pub mod model;
@@ -140,6 +142,27 @@ impl BrowserContext {
             let _ = profile;
             Self::default()
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl BrowserContext {
+    /// Whether the browser tabs keep their data here (a profile), so an import lasts.
+    pub(crate) fn keeps_data(&self) -> bool {
+        self.data.has_profile()
+    }
+
+    /// Puts imported cookies in this profile's store; `done` gets how many were taken.
+    pub(crate) fn import_cookies(
+        &self,
+        cookies: Vec<cookie_import::Cookie>,
+        done: impl FnOnce(usize) + 'static,
+    ) {
+        self.data.set_cookies(cookies, done);
+    }
+
+    pub(crate) fn persistence_notice(&self) -> Option<&'static str> {
+        self.data.persistence_notice()
     }
 }
 

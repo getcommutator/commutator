@@ -64,10 +64,8 @@ impl BrowserData {
             Self(store)
         })
     }
-    fn configuration(
-        &self,
-        mtm: MainThreadMarker,
-    ) -> Retained<objc2_web_kit::WKWebViewConfiguration> {
+    /// The profile's website data store, opened on first use.
+    fn store(&self, mtm: MainThreadMarker) -> Retained<objc2_web_kit::WKWebsiteDataStore> {
         let mut data = self.0.borrow_mut();
         if data.store.is_none() {
             data.store = Some(unsafe {
@@ -86,9 +84,16 @@ impl BrowserData {
                 tracing::warn!(%error, "preview hostname proxy unavailable");
             }
         }
+        data.store.clone().unwrap()
+    }
+    fn configuration(
+        &self,
+        mtm: MainThreadMarker,
+    ) -> Retained<objc2_web_kit::WKWebViewConfiguration> {
+        let store = self.store(mtm);
         let configuration = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
         unsafe {
-            configuration.setWebsiteDataStore(data.store.as_ref().unwrap());
+            configuration.setWebsiteDataStore(&store);
             configuration.setApplicationNameForUserAgent(Some(&NSString::from_str(&safari_token())));
             // A popup opened after an await or a timer, not in the click
             // itself (sign-ins do), reaches the new-window handler, which
@@ -152,9 +157,90 @@ pub(super) fn persistent_profiles_supported() -> bool {
 }
 
 impl BrowserData {
+    /// Whether this store belongs to a profile, so what's put in it is kept.
+    pub(super) fn has_profile(&self) -> bool {
+        self.0.borrow().profile.is_some()
+    }
+
+    /// Puts imported cookies in the profile's cookie store; `done` gets how
+    /// many WebKit took, once it has taken them all. Values go nowhere else.
+    pub(super) fn set_cookies(
+        &self,
+        cookies: Vec<super::cookie_import::Cookie>,
+        done: impl FnOnce(usize) + 'static,
+    ) {
+        let mtm = MainThreadMarker::new().expect("cookies are set on the main thread");
+        let store = unsafe { self.store(mtm).httpCookieStore() };
+        let built: Vec<_> = cookies.iter().filter_map(ns_cookie).collect();
+        let total = built.len();
+        if total == 0 {
+            return done(0);
+        }
+        let left = Rc::new(Cell::new(total));
+        let done = Rc::new(RefCell::new(Some(done)));
+        for cookie in &built {
+            let (left, done) = (left.clone(), done.clone());
+            let block = block2::RcBlock::new(move || {
+                left.set(left.get() - 1);
+                if left.get() == 0 {
+                    if let Some(done) = done.borrow_mut().take() {
+                        done(total);
+                    }
+                }
+            });
+            unsafe { store.setCookie_completionHandler(cookie, Some(&*block)) };
+        }
+    }
+
     pub(super) fn persistence_notice(&self) -> Option<&'static str> {
         (self.0.borrow().profile.is_some() && !persistent_profiles_supported())
             .then_some("Logins are temporary on this macOS version. Use macOS 14 or later, or open this page in your default browser, to keep them.")
+    }
+}
+
+/// An `NSHTTPCookie` for an imported cookie, or `None` if Foundation rejects it.
+fn ns_cookie(cookie: &super::cookie_import::Cookie) -> Option<Retained<objc2_foundation::NSHTTPCookie>> {
+    use super::cookie_import::SameSite;
+    use objc2_foundation::{NSCopying, NSDate, NSHTTPCookie, NSObject as Object, ns_string};
+    use objc2_foundation::{
+        NSHTTPCookieDomain, NSHTTPCookieExpires, NSHTTPCookieName, NSHTTPCookiePath,
+        NSHTTPCookieSameSiteLax, NSHTTPCookieSameSitePolicy, NSHTTPCookieSameSiteStrict,
+        NSHTTPCookieSecure, NSHTTPCookieValue,
+    };
+    let text = |s: &str| Retained::into_super(NSString::from_str(s));
+    let yes = || Retained::into_super(ns_string!("TRUE").copy());
+    let mut keys: Vec<&NSString> = Vec::new();
+    let mut values: Vec<Retained<Object>> = Vec::new();
+    unsafe {
+        keys.extend([NSHTTPCookieDomain, NSHTTPCookieName, NSHTTPCookieValue, NSHTTPCookiePath]);
+        values.extend([text(&cookie.domain), text(&cookie.name), text(&cookie.value), text(&cookie.path)]);
+        if cookie.secure {
+            keys.push(NSHTTPCookieSecure);
+            values.push(yes());
+        }
+        if cookie.http_only {
+            // CFNetwork's kCFHTTPCookieHTTPOnly; Foundation exports no constant for it.
+            keys.push(ns_string!("HttpOnly"));
+            values.push(yes());
+        }
+        if let Some(expires) = cookie.expires {
+            keys.push(NSHTTPCookieExpires);
+            values.push(Retained::into_super(NSDate::dateWithTimeIntervalSince1970(expires)));
+        }
+        match cookie.same_site {
+            SameSite::Lax => {
+                keys.push(NSHTTPCookieSameSitePolicy);
+                values.push(Retained::into_super(NSHTTPCookieSameSiteLax.copy()));
+            }
+            SameSite::Strict => {
+                keys.push(NSHTTPCookieSameSitePolicy);
+                values.push(Retained::into_super(NSHTTPCookieSameSiteStrict.copy()));
+            }
+            SameSite::Unspecified => {}
+        }
+        let values: Vec<&AnyObject> = values.iter().map(|v| &***v).collect();
+        let properties = NSDictionary::from_slices(&keys, &values);
+        NSHTTPCookie::cookieWithProperties(&properties)
     }
 }
 

@@ -6146,9 +6146,11 @@ impl Shell {
                 }
             }
             SettingsSection::Browser => {
+                let browser = self.browser_context.clone();
                 let page = self
                     .browser_settings_page
                     .get_or_insert_with(|| cx.new(BrowserSettingsPage::new));
+                page.update(cx, |page, _| page.browser = browser);
                 page.clone().into_any_element()
             }
             SettingsSection::Labs => {

@@ -2144,12 +2144,14 @@ dependencies = [
 name = "commutator-ui"
 version = "0.5.11"
 dependencies = [
+ "aes",
  "anyhow",
  "ashpd",
  "async-trait",
  "base64 0.22.1",
  "block",
  "block2 0.6.2",
+ "cbc",
  "chrono",
  "commutator-doc",
  "commutator-engine",
@@ -2192,7 +2194,9 @@ dependencies = [
  "reqwest",
  "ring",
  "roxmltree 0.21.2",
+ "rusqlite",
  "rust-embed",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2 0.10.9",
