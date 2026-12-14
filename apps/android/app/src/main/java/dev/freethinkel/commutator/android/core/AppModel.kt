@@ -397,16 +397,20 @@ class AppModel(private val app: Application) {
     }
 
     /** Drive `machine`'s engine from now on. */
-    fun choose(machine: ServerDevice) {
+    fun choose(machine: ServerDevice) = choose(machine.id, machine.name)
+
+    fun choose(id: String, name: String) {
         val a = _account.value ?: return
-        credentials.host = CredentialStore.Host(machine.id, machine.name)
-        start(Credentials.Remote(a.serverUrl, a.token, machine.id))
+        credentials.host = CredentialStore.Host(id, name)
+        start(Credentials.Remote(a.serverUrl, a.token, id))
     }
 
-    /** Settings › Devices: drive another of the account's machines. */
-    fun switchMachine(machine: ServerDevice) {
+    /** Settings › Devices, Sessions' device picker: drive another of the account's machines. */
+    fun switchMachine(machine: ServerDevice) = switchMachine(machine.id, machine.name)
+
+    fun switchMachine(id: String, name: String) {
         leaveMachine()
-        choose(machine)
+        choose(id, name)
     }
 
     /** The machine driven now. */

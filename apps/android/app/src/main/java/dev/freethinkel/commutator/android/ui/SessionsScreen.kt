@@ -417,7 +417,20 @@ fun SessionsScreen(
                                                 supporting = if (d.online) null else "Offline",
                                                 leading = { ZIcon(deviceGlyph(d.platform), null, Modifier.size(20.dp)) },
                                             ) { model.toggleDevice(d.id, hostIds) }
-                                        })),
+                                        }),
+                                            // The machine this phone connects through, swapped for
+                                            // another: for when that one is down and can't reach the rest.
+                                            // ponytail: devices holding projects or chats only; Settings lists them all.
+                                            MenuSection("Connect through", hosts.filter { it.id != model.host?.id }.map { d ->
+                                                MenuChoice(
+                                                    d.name,
+                                                    supporting = if (d.online) null else "Offline",
+                                                    leading = { ZIcon(deviceGlyph(d.platform), null, Modifier.size(20.dp)) },
+                                                ) {
+                                                    open = false
+                                                    model.switchMachine(d.id, d.name)
+                                                }
+                                            })),
                                         keepOpen = true,
                                     )
                                 }

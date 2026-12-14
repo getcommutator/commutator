@@ -120,7 +120,26 @@ final class DeviceSwitcher: UIView {
 
     private func actions() -> [UIMenuElement] {
         let on = Set(app.shownDevices.map(\.id))
-        return app.switcherHosts.map { host in
+        // The machine this phone connects through, swapped for another: for
+        // when that one is down and so can't reach the rest.
+        // ponytail: the devices holding projects or chats, not the server's
+        // whole list; Settings › Devices has the rest.
+        let others = app.switcherHosts.filter { $0.id != app.host?.id }
+        let via: [UIMenuElement] = others.isEmpty ? [] : [UIMenu(
+            title: "Connect Through",
+            subtitle: app.host?.name,
+            image: UIImage(systemName: "arrow.triangle.swap"),
+            children: others.map { host in
+                UIAction(title: host.name, subtitle: host.online ? nil : "Offline", image: UIImage(systemName: Self.symbol(host.platform))) { [weak self] _ in
+                    self?.app.switchMachine(id: host.id, name: host.name)
+                }
+            },
+        )]
+        return toggles(on) + [UIMenu(options: .displayInline, children: via)]
+    }
+
+    private func toggles(_ on: Set<String>) -> [UIMenuElement] {
+        app.switcherHosts.map { host in
             UIAction(
                 title: host.name,
                 subtitle: host.online ? nil : "Offline",

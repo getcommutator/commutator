@@ -421,8 +421,12 @@ final class AppModel {
 
     /// Drive `machine`'s engine from now on.
     @MainActor func choose(_ machine: ServerDevice) {
+        choose(id: machine.id, name: machine.name)
+    }
+
+    @MainActor func choose(id: String, name: String) {
         guard let account else { return }
-        let h = SavedHost(id: machine.id, name: machine.name)
+        let h = SavedHost(id: id, name: name)
         h.save()
         host = h
         if start(.remote(serverUrl: account.serverUrl, token: account.token, hostDeviceId: h.id)) {
@@ -438,8 +442,12 @@ final class AppModel {
 
     /// Settings › Devices: drive another of the account's machines.
     @MainActor func switchMachine(to machine: ServerDevice) {
+        switchMachine(id: machine.id, name: machine.name)
+    }
+
+    @MainActor func switchMachine(id: String, name: String) {
         dropMachine()
-        choose(machine)
+        choose(id: id, name: name)
     }
 
     @MainActor private func dropMachine() {
