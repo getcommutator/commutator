@@ -443,6 +443,8 @@ mod tests {
     struct RowHost {
         shell: Entity<Shell>,
         palette: bool,
+        /// Clicks on the content right of the row, under where the card floats.
+        under_clicks: std::rc::Rc<std::cell::Cell<usize>>,
         _observation: Subscription,
         _dir: tempfile::TempDir,
     }
@@ -450,8 +452,15 @@ mod tests {
     impl Render for RowHost {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let palette = self.palette;
+            let under_clicks = self.under_clicks.clone();
+            let under = div()
+                .id("under-card")
+                .debug_selector(|| "under-card".into())
+                .w(px(600.0))
+                .h(px(200.0))
+                .on_click(move |_, _, _| under_clicks.set(under_clicks.get() + 1));
             self.shell.update(cx, |shell, cx| {
-                div().w(px(280.0)).h(px(200.0)).child(shell.render_chat_row(
+                div().flex().flex_row().child(div().w(px(280.0)).h(px(200.0)).child(shell.render_chat_row(
                     "hover-test".into(),
                     "Hover test".into(),
                     "now".into(),
@@ -477,7 +486,8 @@ mod tests {
                     palette.then_some(""),
                     &Theme::default(),
                     cx,
-                ))
+                )))
+                .child(under)
             })
         }
     }
@@ -495,6 +505,7 @@ mod tests {
             RowHost {
                 shell,
                 palette,
+                under_clicks: Default::default(),
                 _observation: observation,
                 _dir: dir,
             }
@@ -581,6 +592,35 @@ mod tests {
                 });
             }
         }
+    }
+
+    /// The card floats over whatever is right of the row; moving onto it and
+    /// clicking reaches that content, not a dead zone.
+    #[gpui::test]
+    fn content_under_the_card_takes_clicks(cx: &mut TestAppContext) {
+        let (shell, cx) = row_setup(cx, false, false);
+        let row = cx.debug_bounds("chat-hover-test").unwrap().center();
+        cx.simulate_mouse_move(row, None, gpui::Modifiers::default());
+        redraw(cx);
+        wait_for_card(cx);
+        let card = cx
+            .debug_bounds("session-hover-card-hover-test")
+            .expect("card shown")
+            .center();
+        let under = cx.debug_bounds("under-card").unwrap();
+        assert!(under.contains(&card), "the card sits over the content");
+        cx.simulate_mouse_move(card, None, gpui::Modifiers::default());
+        redraw(cx);
+        let shown = shell.read_with(cx, |shell, _| shell.session_hover_card.shown().is_some());
+        cx.simulate_click(card, gpui::Modifiers::default());
+        redraw(cx);
+        let host_clicks = cx.update(|window, cx| {
+            window
+                .root::<RowHost>()
+                .flatten()
+                .map(|host| host.read(cx).under_clicks.get())
+        });
+        assert_eq!(host_clicks, Some(1), "click under the card missed (card still shown: {shown})");
     }
 
     /// The same in the real sidebar (a cached pane inside the whole Shell).
