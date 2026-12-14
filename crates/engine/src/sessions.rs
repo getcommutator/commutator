@@ -1426,6 +1426,19 @@ impl SessionsEngine {
                     Inner::own_provider_session(handle.doc(), harness_id, &request.cwd).filter(live)
                 });
             resume_injected = request.resume.is_some();
+            // The chat's last session ran in another folder (it moved to
+            // another worktree or device), so it can't resume here: the seam
+            // makes the fresh session get the transcript instead.
+            if request.resume.is_none()
+                && let Some(from) = self
+                    .inner
+                    .owned_session(chat_id)
+                    .map(|known| known.cwd)
+                    .filter(|cwd| !cwd.is_empty() && !session_cwd_matches(cwd, &request.cwd))
+                && let Err(err) = handle.write_move(&from, &request.cwd, now_ms(), Some(&user_id))
+            {
+                tracing::warn!(chat = %chat_id, error = %err, "move marker write failed");
+            }
         }
         // A continuation only means something to the session that holds the
         // turn: a run starting fresh gets the original prompt.
@@ -3784,10 +3797,19 @@ impl Inner {
             .and_then(|ws| ws.chat(chat_id).ok().flatten())
             .is_some_and(|chat| chat.parent_chat_id.is_some());
         let switched = doc.provider_switched();
-        if native_command(prompt, harness_id) || !(side_chat || switched) {
+        if native_command(prompt, harness_id) {
             return None;
         }
         let mut entries = doc.read_entries().unwrap_or_default();
+        // A chat that moved to another folder owes the fresh session there
+        // the transcript: the old session holds it but can't resume here.
+        let moved = match provider {
+            ProviderSession::Fresh => latest_move(&entries),
+            ProviderSession::Continued(_) => None,
+        };
+        if !(side_chat || switched || moved.is_some()) {
+            return None;
+        }
         // A session this switched chat recorded, resumed: what it has seen.
         let watermark = match provider {
             ProviderSession::Continued(session) if switched => doc
@@ -3823,14 +3845,21 @@ impl Inner {
                 })?
             }
         };
+        let moved_intro = moved.map(|(from, to)| {
+            format!(
+                "This conversation moved from the working folder {from} to {to}, where you are continuing it in a fresh session. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran in the old folder (perhaps on another branch or computer): check files here before relying on what they showed."
+            )
+        });
         let intro = if watermark.is_some() {
             "While you were away, this conversation continued with a different AI provider. The messages you missed are below; answer the final request as the continuation of the whole conversation. Tool calls listed below ran on the other provider — do not assume their state is still live."
         } else if switched {
             "This conversation was started with a different AI provider and you are now taking over. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran on the previous provider — do not assume their state is still live."
+        } else if let Some(intro) = &moved_intro {
+            intro
         } else {
             "Continue this side conversation using the following prior conversation as context."
         };
-        format_history_prompt(&entries[..end], prompt, intro)
+        format_history_prompt(&entries[..end], prompt, intro, chat_id)
     }
 
     /// `prompt` wrapped with the chat's prior transcript (`current` excluded)
@@ -3838,6 +3867,7 @@ impl Inner {
     /// or corrupted. Returns `None` for native slash commands or empty history.
     fn recovery_history_prompt(
         &self,
+        chat_id: &str,
         doc: &SessionDoc,
         harness_id: HarnessId,
         prompt: &str,
@@ -3852,16 +3882,31 @@ impl Inner {
             &entries,
             prompt,
             "Your previous session could not be restored, so this turn is continuing in a fresh session. The earlier conversation is below as context; answer the final request as the direct continuation of that conversation. Tool calls listed below ran in the previous session — do not assume their state is still live.",
+            chat_id,
         )
     }
 }
 
-/// Format `entries` within [`HISTORY_REPLAY_CHARS`] (newest messages win) in
-/// front of `prompt`, or `None` if `entries` carry no replayable text/tools.
+/// The latest move seam's `(from, to)` folders.
+fn latest_move(entries: &[commutator_doc::SessionMessageEntry]) -> Option<(String, String)> {
+    entries.iter().rev().find_map(|entry| {
+        entry.parts.iter().find_map(|part| match part {
+            MessagePart::Move { from, to, .. } => Some((from.clone(), to.clone())),
+            _ => None,
+        })
+    })
+}
+
+/// Format `entries` within [`HISTORY_REPLAY_CHARS`] in front of `prompt`, or
+/// `None` if `entries` carry no replayable text/tools. The original request
+/// (the first user message) always goes, then the newest messages fill the
+/// rest: what was just said matters most. What's left out between them is
+/// counted, with where to read it (`chat_id`'s transcript).
 fn format_history_prompt(
     entries: &[commutator_doc::SessionMessageEntry],
     prompt: &str,
     intro: &str,
+    chat_id: &str,
 ) -> Option<String> {
     let history: Vec<_> = entries
         .iter()
@@ -3879,6 +3924,11 @@ fn format_history_prompt(
                             HISTORY_TOOL_OUTPUT_CHARS
                         )
                     )),
+                    // Attachments are not replayed: name them, so the agent
+                    // can open one that is still on disk.
+                    commutator_doc::MessagePart::Image { name, path, .. } => {
+                        Some(format!("[Attached image {name}: {path}]"))
+                    }
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -3886,35 +3936,47 @@ fn format_history_prompt(
             (entry.role, clip_chars(&text, HISTORY_MESSAGE_CHARS))
         })
         .filter(|(_, text)| !text.is_empty())
-        .map(|(role, text)| serde_json::json!({ "role": role, "text": text }))
+        .map(|(role, text)| (role, serde_json::json!({ "role": role, "text": text })))
         .collect();
-    // Newest messages win the budget: what was just said matters most.
-    let mut budget = HISTORY_REPLAY_CHARS;
-    let mut kept = history
+    let first = history
         .iter()
-        .rev()
-        .take_while(|message| {
-            let cost = message.to_string().len();
-            let fits = cost <= budget;
-            budget = budget.saturating_sub(cost);
-            fits
-        })
-        .count();
+        .position(|(role, _)| *role == commutator_doc::MessageRole::User);
+    let cost = |ix: usize| history[ix].1.to_string().len();
+    let mut budget = HISTORY_REPLAY_CHARS.saturating_sub(first.map_or(0, cost));
+    let floor = first.map_or(0, |ix| ix + 1);
+    let mut start = history.len()
+        - (floor..history.len())
+            .rev()
+            .take_while(|&ix| {
+                let fits = cost(ix) <= budget;
+                budget = budget.saturating_sub(cost(ix));
+                fits
+            })
+            .count();
     // A single message over the whole budget still goes out (clipped).
-    kept = kept.max(1.min(history.len()));
-    let omitted = history.len() - kept;
-    let history = &history[omitted..];
-    if history.is_empty() {
+    if first.is_none() && start == history.len() {
+        start = history.len().saturating_sub(1);
+    }
+    let kept: Vec<_> = first
+        .filter(|&ix| ix < start)
+        .into_iter()
+        .chain(start..history.len())
+        .map(|ix| &history[ix].1)
+        .collect();
+    if kept.is_empty() {
         return None;
     }
+    let omitted = history.len() - kept.len();
     let omitted_note = if omitted > 0 {
-        format!("({omitted} earlier messages omitted for length.)\n")
+        format!(
+            "({omitted} earlier messages after the first request are left out for length. If you need one, read the transcript with Commutator's read_chat tool, chat \"{chat_id}\", paging back with offset.)\n"
+        )
     } else {
         String::new()
     };
     Some(format!(
         "{intro}\n{omitted_note}<conversation>\n{}\n</conversation>\n\n{}",
-        serde_json::to_string(history).unwrap_or_default(),
+        serde_json::to_string(&kept).unwrap_or_default(),
         prompt
     ))
 }
@@ -4755,6 +4817,7 @@ async fn drive_run(
     // the conversation continues with context instead of starting blank.
     if request.resume.is_some() && !carried_history {
         controls.turn.set_recovery_prompt(inner.recovery_history_prompt(
+            &chat_id,
             &doc,
             harness_id,
             &request.prompt,
@@ -4807,6 +4870,7 @@ async fn drive_run(
     {
         if !carried_history
             && let Some(prompt) = inner.recovery_history_prompt(
+                &chat_id,
                 &doc,
                 harness_id,
                 &request.prompt,

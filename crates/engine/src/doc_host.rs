@@ -817,41 +817,80 @@ impl ChatDocHandle {
             return Ok(false);
         }
         let id = format!("switch:{created_at}");
-        // Place the seam directly above the message that triggers this switch.
-        // If that message is already in the transcript (e.g., written by the
-        // client before dispatch), insert right before it; otherwise append at
-        // the end so the message written next lands right below the seam. Never
-        // walk back past an earlier unanswered user message that belonged to
-        // the outgoing provider (such as an interrupted turn).
+        self.insert_seam(&entries, before_message_id, created_at, MessagePart::Switch {
+            id,
+            from: from.to_string(),
+            to: to.to_string(),
+            from_harness: Some(from_id.as_str().to_owned()),
+            to_harness: Some(to_id.as_str().to_owned()),
+        })?;
+        self.doc.mark_provider_switched()?;
+        Ok(true)
+    }
+
+    /// Record that the chat moved from working folder `from` to `to`
+    /// (another worktree or device): a system entry carrying the
+    /// [`MessagePart::Move`] seam, placed like the provider-switch seam. The
+    /// seam is also what makes the fresh session there owe the transcript.
+    pub fn write_move(
+        &self,
+        from: &str,
+        to: &str,
+        created_at: i64,
+        before_message_id: Option<&str>,
+    ) -> Result<(), DocError> {
+        let entries = self.doc.read_entries_shared()?;
+        // A retried dispatch finds its seam already written.
+        let latest_to = entries.iter().rev().find_map(|entry| {
+            entry.parts.iter().find_map(|part| match part {
+                MessagePart::Move { to, .. } => Some(to.as_str()),
+                _ => None,
+            })
+        });
+        if entries.is_empty() || latest_to == Some(to) {
+            return Ok(());
+        }
+        self.insert_seam(&entries, before_message_id, created_at, MessagePart::Move {
+            id: format!("move:{created_at}"),
+            from: from.to_owned(),
+            to: to.to_owned(),
+        })
+    }
+
+    /// A system entry holding `seam`, directly above the message that
+    /// triggers it. If that message is already in the transcript (e.g.,
+    /// written by the client before dispatch), insert right before it;
+    /// otherwise append at the end so the message written next lands right
+    /// below the seam. Never walk back past an earlier unanswered user
+    /// message (such as an interrupted turn).
+    fn insert_seam(
+        &self,
+        entries: &[impl std::borrow::Borrow<SessionMessageEntry>],
+        before_message_id: Option<&str>,
+        created_at: i64,
+        seam: MessagePart,
+    ) -> Result<(), DocError> {
         let before = match before_message_id {
             Some(msg_id) => entries
                 .iter()
-                .rposition(|entry| entry.id == msg_id)
+                .rposition(|entry| entry.borrow().id == msg_id)
                 .map_or(0, |ix| entries.len() - ix),
             None => entries
                 .iter()
                 .rev()
-                .take_while(|entry| entry.role == MessageRole::User)
+                .take_while(|entry| entry.borrow().role == MessageRole::User)
                 .count(),
         };
         self.doc.insert_message_before_last(before, &SessionMessageEntry {
-            id: id.clone(),
+            id: seam.id().to_owned(),
             role: MessageRole::System,
-            parts: vec![MessagePart::Switch {
-                id,
-                from: from.to_string(),
-                to: to.to_string(),
-                from_harness: Some(from_id.as_str().to_owned()),
-                to_harness: Some(to_id.as_str().to_owned()),
-            }],
+            parts: vec![seam],
             created_at,
             device_id: self.device_id.clone(),
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
-        })?;
-        self.doc.mark_provider_switched()?;
-        Ok(true)
+        })
     }
 
     /// Recovery sweep: settle this device's running subagent chips (including

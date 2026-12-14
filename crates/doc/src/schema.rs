@@ -323,6 +323,13 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             to_harness: to_harness.clone(),
             ..Default::default()
         },
+        MessagePart::Move { id, from, to } => DocPartJson {
+            id: id.clone(),
+            kind: "move".into(),
+            from_provider: Some(from.clone()),
+            to_provider: Some(to.clone()),
+            ..Default::default()
+        },
     })
 }
 
@@ -417,6 +424,11 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             to: p.to_provider.unwrap_or_default(),
             from_harness: p.from_harness,
             to_harness: p.to_harness,
+        },
+        "move" => MessagePart::Move {
+            id: p.id,
+            from: p.from_provider.unwrap_or_default(),
+            to: p.to_provider.unwrap_or_default(),
         },
         _ => MessagePart::Text {
             id: p.id,

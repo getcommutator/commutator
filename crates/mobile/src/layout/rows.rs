@@ -542,6 +542,12 @@ impl RowBuilder {
                             let text = format!("Forked from {source_title}");
                             rows.push(Placed { core: Arc::new(chip_row(ctx, &entry.id, id, "arrow.triangle.branch", ColorRole::TextTertiary, &text, WhiteSpace::Normal)), gap });
                         }
+                        MessagePart::Move { id, from, to } => {
+                            let gap = gap_for(&rows, false);
+                            let folder = |path: &str| path.rsplit(['/', '\\']).find(|name| !name.is_empty()).unwrap_or(path).to_owned();
+                            let text = format!("Moved from {} to {}", folder(from), folder(to));
+                            rows.push(Placed { core: Arc::new(chip_row(ctx, &entry.id, id, "arrow.triangle.branch", ColorRole::TextTertiary, &text, WhiteSpace::Normal)), gap });
+                        }
                         MessagePart::Switch { id, from, to, from_harness, to_harness } => {
                             let gap = gap_for(&rows, false);
                             rows.push(Placed {

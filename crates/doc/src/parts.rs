@@ -423,6 +423,17 @@ pub enum MessagePart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to_harness: Option<String>,
     },
+    /// The seam where a chat moved to another working folder (another
+    /// worktree or device): the turns above ran in `from`, the turns below
+    /// run in `to` (home-relative paths, `~/…`), in a provider session that
+    /// got the turns above as carried context. Written by the host engine at
+    /// the first run in the new folder. Old builds' unknown-kind fallback
+    /// yields an invisible empty text part.
+    Move {
+        id: String,
+        from: String,
+        to: String,
+    },
 }
 
 impl MessagePart {
@@ -437,7 +448,8 @@ impl MessagePart {
             | MessagePart::Secret { id, .. }
             | MessagePart::Error { id, .. }
             | MessagePart::Fork { id, .. }
-            | MessagePart::Switch { id, .. } => id,
+            | MessagePart::Switch { id, .. }
+            | MessagePart::Move { id, .. } => id,
         }
     }
 
@@ -497,7 +509,9 @@ impl MessagePart {
                 source_title,
                 ..
             } => source_chat_id.len() + source_title.len(),
-            MessagePart::Switch { from, to, .. } => from.len() + to.len(),
+            MessagePart::Switch { from, to, .. } | MessagePart::Move { from, to, .. } => {
+                from.len() + to.len()
+            }
         }
     }
 }

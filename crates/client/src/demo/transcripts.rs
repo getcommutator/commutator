@@ -661,6 +661,29 @@ fn tabs(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                 ),
             ],
         ),
+        user(
+            "m3",
+            now - 900_000,
+            "Moved you onto a worktree for this. Do the same for the mobile chips.",
+        ),
+        assistant(
+            "m4",
+            host,
+            now - 880_000,
+            vec![
+                // The chat moved to a worktree: the session there got the turns above.
+                MessagePart::Move {
+                    id: "v0".into(),
+                    from: "/Users/demo/Developers/commutator".into(),
+                    to: "/Users/demo/.commutator/worktrees/commutator/quiet-tool-groups".into(),
+                },
+                edit("k5", "crates/mobile/src/layout/rows.rs", 3, 4),
+                text(
+                    "t1",
+                    "Same rule on mobile: the group header stays `TextTertiary`, the failed chip carries `Danger`.",
+                ),
+            ],
+        ),
     ]
 }
 
