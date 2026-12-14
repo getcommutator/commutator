@@ -975,6 +975,17 @@ impl SessionsEngine {
         chats.into_iter().collect()
     }
 
+    /// A turn running (not waiting on the person), or background work live
+    /// after its turn: what keeps the machine awake ([`crate::keep_awake`]).
+    pub fn any_working(&self) -> bool {
+        lock(&self.inner.statuses)
+            .values()
+            .any(|session| session.status == SessionStatus::Working)
+            || lock(&self.inner.runs)
+                .values()
+                .any(|run| run.turn.background_live())
+    }
+
     /// How many chats have a turn in flight (the Cloud runner heartbeat's
     /// `activeRuns`).
     pub fn active_count(&self) -> usize {

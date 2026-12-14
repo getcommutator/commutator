@@ -206,6 +206,10 @@ pub struct DevicesPage {
     /// Updates asked of a device (`ApplyUpdate`) that haven't ended yet: the
     /// update id it answered with, empty until it answers.
     applying: HashMap<String, String>,
+    /// This device's background settings (`GetBackgroundSettings`), as the
+    /// engine sent them; `None` until read, or when it doesn't answer.
+    background: Option<serde_json::Value>,
+    background_task: Option<Task<()>>,
     /// One CloudStatus read per visit (kept alive, never polled).
     _observe: Subscription,
 }
@@ -232,9 +236,12 @@ impl DevicesPage {
             remote_updates: HashMap::new(),
             update_watches: HashMap::new(),
             applying: HashMap::new(),
+            background: None,
+            background_task: None,
             _observe: observe,
         };
         page.check_engine(cx);
+        page.background_settings(None, cx);
         page.watch_remote_updates(cx);
         page
     }
@@ -395,6 +402,40 @@ impl DevicesPage {
         for id in ids {
             self.apply_remote_update(id, cx);
         }
+    }
+
+    /// Reads this device's background settings, or saves `save` (shown at
+    /// once, put back if the save fails). An engine that doesn't answer
+    /// offers no switches.
+    fn background_settings(&mut self, save: Option<serde_json::Value>, cx: &mut Context<Self>) {
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        let previous = self.background.clone();
+        let saving = save.is_some();
+        let (method, params) = match save {
+            Some(next) => {
+                self.background = Some(next.clone());
+                (methods::SET_BACKGROUND_SETTINGS, next)
+            }
+            None => (methods::GET_BACKGROUND_SETTINGS, serde_json::json!({})),
+        };
+        self.background_task = Some(cx.spawn(async move |this, cx| {
+            let result = engine.client().call(method, params).await;
+            this.update(cx, |page, cx| {
+                match result {
+                    Ok(settings) => page.background = Some(settings),
+                    Err(error) if saving => {
+                        page.background = previous;
+                        page.error = Some(format!("Couldn't save: {error}").into());
+                    }
+                    Err(_) => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     /// One read per visit. Engines that don't answer it (older, headless)
@@ -1166,12 +1207,49 @@ impl Render for DevicesPage {
                 .on_click(cx.listener(|this, _, _, cx| this.reload_engine(cx))),
             )
             .into_any_element();
+        // Keep awake while agents work ([`commutator_engine::keep_awake`]).
+        let keep_awake = self.background.clone().map(|settings| {
+            let on = settings["keepAwakeWhileWorking"].as_bool().unwrap_or(true);
+            let title = "Keep awake while agents work";
+            widgets::card_row(&theme, false)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(160.0))
+                        .flex()
+                        .flex_col()
+                        .child(widgets::row_title(&theme, title))
+                        .child(
+                            div()
+                                .mt(px(Theme::TEXT_STACK_GAP))
+                                .text_size(crate::typography::ui_rems(widgets::ROW_DESCRIPTION_SIZE))
+                                .line_height(crate::typography::ui_rems(16.0))
+                                .text_color(theme.text_muted)
+                                .child("This device doesn't go to sleep on its own while an agent's turn or its background work runs here. The display still sleeps."),
+                        ),
+                )
+                .child(
+                    widgets::toggle_switch(&theme, on, "devices-keep-awake")
+                        .id("devices-keep-awake-toggle")
+                        .tab_index(0)
+                        .role(gpui::Role::Switch)
+                        .aria_label(title)
+                        .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
+                        .focus_visible(|s| s.border_2().border_color(theme.accent).opacity(1.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            let mut next = settings.clone();
+                            next["keepAwakeWhileWorking"] = serde_json::json!(!on);
+                            page.background_settings(Some(next), cx);
+                        })),
+                )
+        });
         let local_block = {
             let mut block = widgets::section_card(&theme).mt(px(8.0));
             for (n, (ix, device)) in local.into_iter().enumerate() {
                 block = block.child(device_row(ix, device, n == 0));
             }
-            block.child(engine_row)
+            block.child(engine_row).children(keep_awake)
         };
         // Add a server: pairs another machine with a one-time code — only
         // with an account to pair it into. A local workspace offers it too:

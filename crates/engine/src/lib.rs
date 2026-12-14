@@ -55,6 +55,7 @@ pub mod harness_updates;
 pub(crate) mod home_index;
 mod http_error;
 pub mod instance_lock;
+pub mod keep_awake;
 pub mod keep_running;
 pub mod labs;
 pub mod heap;
@@ -667,6 +668,8 @@ pub struct EngineRuntime {
     peer_mirror: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Desktop banners for this engine's sessions (desktop engines only).
     notifier: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Holds off sleep while agents work ([`keep_awake`]).
+    keep_awake: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 /// IPC-only lifecycle control owned by `commutator headless`. The regular
@@ -730,14 +733,17 @@ impl EngineRuntime {
         self.core.shutdown().await;
     }
 
+    /// The banners and the sleep hold go with the runtime (aborting the
+    /// hold drops, and so kills, its inhibitor).
     fn stop_notifier(&self) {
-        if let Some(task) = self
-            .notifier
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            task.abort();
+        for task in [&self.notifier, &self.keep_awake] {
+            if let Some(task) = task
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                task.abort();
+            }
         }
     }
 }
@@ -970,11 +976,20 @@ impl Engine {
             .spawn(core.rpc_service(), core.workspace.clone());
         // Secret files a day old go, now and hourly.
         core.sessions.secrets().spawn_sweep();
+        let keep_awake = {
+            let sessions = core.sessions.clone();
+            tokio::spawn(keep_awake::hold_while_working(
+                config.data_dir.clone(),
+                core.sessions.watch_sessions(),
+                move || sessions.any_working(),
+            ))
+        };
         Ok(EngineRuntime {
             core,
             host_relay: std::sync::Mutex::new(host_relay),
             peer_mirror: std::sync::Mutex::new(peer_mirror),
             notifier: std::sync::Mutex::new(notifier),
+            keep_awake: std::sync::Mutex::new(Some(keep_awake)),
         })
     }
 

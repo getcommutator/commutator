@@ -36,6 +36,10 @@ const CHECK_EVERY: Duration = Duration::from_secs(1);
 pub struct BackgroundSettings {
     #[serde(default = "on")]
     pub keep_running_after_quit: bool,
+    /// The machine doesn't sleep on its own while agents work here
+    /// ([`crate::keep_awake`]).
+    #[serde(default = "on")]
+    pub keep_awake_while_working: bool,
 }
 
 fn on() -> bool {
@@ -46,6 +50,7 @@ impl Default for BackgroundSettings {
     fn default() -> Self {
         Self {
             keep_running_after_quit: true,
+            keep_awake_while_working: true,
         }
     }
 }
@@ -150,8 +155,11 @@ mod tests {
     fn the_setting_is_on_until_turned_off_and_survives_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         assert!(load(dir.path()).keep_running_after_quit);
-        save(dir.path(), &BackgroundSettings { keep_running_after_quit: false }).unwrap();
+        assert!(load(dir.path()).keep_awake_while_working);
+        save(dir.path(), &BackgroundSettings { keep_running_after_quit: false, ..Default::default() })
+            .unwrap();
         assert!(!load(dir.path()).keep_running_after_quit);
+        assert!(load(dir.path()).keep_awake_while_working, "the other setting stays");
         std::fs::write(path(dir.path()), b"not json").unwrap();
         assert!(load(dir.path()).keep_running_after_quit, "unreadable reads as the default");
     }
