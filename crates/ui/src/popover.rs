@@ -253,6 +253,52 @@ pub fn match_rank(query: &str, label: &str) -> Option<usize> {
     }
 }
 
+/// Fuzzy match of `query` in `label`, case-insensitive: rank `0` prefix, `1`
+/// substring, `2 + spread` its characters in order (separators `-_: ` in the
+/// query skipped), plus the matched byte ranges of `label` to highlight. An
+/// empty query matches at rank 1 with nothing highlighted.
+pub fn fuzzy_match(query: &str, label: &str) -> Option<(usize, Vec<std::ops::Range<usize>>)> {
+    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let hay: Vec<(usize, char)> = label.char_indices().collect();
+    let end_of = |i: usize| hay.get(i).map_or(label.len(), |&(at, _)| at);
+    let needle: Vec<char> = query.trim().chars().map(lower).collect();
+    if needle.is_empty() {
+        return Some((1, vec![]));
+    }
+    // ponytail: first contiguous hit, no best-alignment search; fzf-style scoring if ranking feels off.
+    if let Some(start) = (0..=hay.len().saturating_sub(needle.len())).find(|&s| {
+        hay.len() >= s + needle.len()
+            && needle
+                .iter()
+                .zip(&hay[s..])
+                .all(|(&n, &(_, c))| lower(c) == n)
+    }) {
+        return Some((
+            usize::from(start != 0),
+            vec![end_of(start)..end_of(start + needle.len())],
+        ));
+    }
+    let mut needle = needle
+        .into_iter()
+        .filter(|c| !matches!(c, '-' | '_' | ':' | ' '))
+        .peekable();
+    let (mut ranges, mut first, mut last) = (Vec::<std::ops::Range<usize>>::new(), None, 0);
+    for (i, &(at, c)) in hay.iter().enumerate() {
+        let Some(&n) = needle.peek() else { break };
+        if lower(c) == n {
+            needle.next();
+            let end = at + c.len_utf8();
+            match ranges.last_mut() {
+                Some(range) if range.end == at => range.end = end,
+                _ => ranges.push(at..end),
+            }
+            first.get_or_insert(i);
+            last = i;
+        }
+    }
+    (needle.peek().is_none() && first.is_some()).then(|| (2 + last - first.unwrap_or(0), ranges))
+}
+
 /// Filter + rank labels for a search query: prefix matches first, then
 /// substring matches, stable within each rank. Returns indices into `labels`.
 pub fn filter_indices<S: AsRef<str>>(query: &str, labels: &[S]) -> Vec<usize> {
@@ -447,6 +493,7 @@ pub fn completion_row_content(
     theme: &Theme,
     icon: AnyElement,
     label: SharedString,
+    label_matches: Vec<std::ops::Range<usize>>,
     detail: SharedString,
 ) -> Div {
     div()
@@ -468,7 +515,7 @@ pub fn completion_row_content(
                 .text_size(crate::typography::ui_rems(13.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(theme.text)
-                .child(label),
+                .child(search_highlight_ranges(label, label_matches, theme)),
         )
         .when(!detail.is_empty(), |row| {
             row.child(
@@ -2488,6 +2535,24 @@ mod tests {
         // Empty / whitespace query keeps input order.
         assert_eq!(filter_indices("", &labels), vec![0, 1, 2, 3]);
         assert_eq!(filter_indices("   ", &labels), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn fuzzy_match_ranks_and_ranges() {
+        assert_eq!(fuzzy_match("rev", "review"), Some((0, vec![0..3])));
+        assert_eq!(fuzzy_match("VIEW", "/review"), Some((1, vec![3..7])));
+        // In order, separators in the query skipped, adjacent hits merged.
+        assert_eq!(
+            fuzzy_match("pt-rv", "ponytail-review"),
+            Some((2 + 11, vec![0..1, 4..5, 9..10, 11..12]))
+        );
+        assert_eq!(
+            fuzzy_match("mr", "Make Release"),
+            Some((2 + 5, vec![0..1, 5..6]))
+        );
+        assert_eq!(fuzzy_match("vr", "review"), None);
+        assert_eq!(fuzzy_match("", "x"), Some((1, vec![])));
+        assert_eq!(fuzzy_match("longer", "lo"), None);
     }
 
     #[test]

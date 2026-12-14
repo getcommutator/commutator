@@ -7688,6 +7688,7 @@ impl Composer {
                         theme,
                         icon,
                         row.label.clone().into(),
+                        vec![],
                         detail.into(),
                     ))
                     .into_any_element(),
@@ -7724,6 +7725,7 @@ impl Composer {
                             .size(px(16.0))
                             .into_any_element(),
                             name.into(),
+                            vec![],
                             directory.into(),
                         ))
                         .into_any_element(),
@@ -7969,8 +7971,15 @@ impl Composer {
             .get(&self.slash.context)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let names: Vec<&str> = commands.iter().map(|c| c.name.as_str()).collect();
-        self.slash.filtered = crate::popover::filter_indices(&query, &names);
+        let mut ranked: Vec<(usize, usize)> = commands
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, c)| {
+                crate::popover::fuzzy_match(&query, &c.name).map(|(rank, _)| (rank, ix))
+            })
+            .collect();
+        ranked.sort_unstable();
+        self.slash.filtered = ranked.into_iter().map(|(_, ix)| ix).collect();
         self.slash.active = (!self.slash.filtered.is_empty()).then_some(0);
         // A fresh query/reopen restarts the row stack at the top.
         crate::popover::reset_menu_scroll(&self.slash_scroll, &mut self.popup_bar);
@@ -8061,7 +8070,7 @@ impl Composer {
     ) -> Option<gpui::AnyElement> {
         let theme = &theme.for_popup();
         // Only while a slash token is active.
-        self.slash.token.as_ref()?;
+        let query = self.slash.token.as_ref()?.query.clone();
         let commands = self
             .slash_cache
             .get(&self.slash.context)
@@ -8121,6 +8130,10 @@ impl Composer {
                     format!("/{}", command.name)
                 }
                 .into();
+                // Highlight on the shown label: a skill's differs from its name.
+                let matches = crate::popover::fuzzy_match(&query, &name)
+                    .map(|(_, ranges)| ranges)
+                    .unwrap_or_default();
                 let mut description = command.description.clone();
                 if let Some(hint) = &command.input_hint {
                     if description.is_empty() {
@@ -8148,6 +8161,7 @@ impl Composer {
                             .text_color(theme.text_muted)
                             .into_any_element(),
                             name,
+                            matches,
                             description,
                         ))
                         .into_any_element(),
