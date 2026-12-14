@@ -1742,6 +1742,10 @@ impl PullRequestDetailPage {
                         .id("pr-summary-checks")
                         .debug_selector(|| "pr-summary-checks".into())
                         .cursor_pointer()
+                        // overflow_hidden clips square: round the hover wash to
+                        // the card's inner corners (10 less the 1px border).
+                        .rounded_t(px(9.0))
+                        .when(!open, |head| head.rounded_b(px(9.0)))
                         .hover(move |s| s.bg(hover))
                         .child(
                             icon(if open { icons::ALT_ARROW_DOWN } else { icons::LUCIDE_CHEVRON_RIGHT })
