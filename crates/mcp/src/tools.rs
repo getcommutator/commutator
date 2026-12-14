@@ -196,7 +196,7 @@ fn catalog() -> Vec<ToolDef> {
                 "properties": {
                     "kind": { "type": "string", "enum": ["subagent", "side", "chat"], "description": "subagent (default with a parent or origin chat): delegated work, listed under the parent's Subagents. side: a side conversation for the person, needs a parent or origin. chat: standalone, no parent allowed. Omitted: chat when `worktree`, `cwd` or `branch` is given (work in a checkout of its own, seen in the sidebar), else subagent with a parent/origin, chat otherwise." },
                     "project": { "type": "string", "description": "Project id, path, or name. Belongs to a specific device; when device is supplied, search only there. Optional." },
-                    "device": { "type": "string", "description": "Host device (id or name). With project, it must own that project. Without either, use the local engine. Omitted with a project checked out on several devices (and no cwd, branch or worktree): when the person has turned on automatic device choice (Labs), the chat starts on the least loaded of them, and the reply's autoDevice says so." },
+                    "device": { "type": "string", "description": "Host device (id or name). With project, it must own that project. Without either, use the local engine. Omitted with a project checked out on several devices (and no cwd, branch or worktree): when the person has turned on automatic device choice (Labs), the chat starts on the least loaded of them (weighted by the person's preference for each device), and the reply's autoDevice says so." },
                     "parent": { "type": "string", "description": "Parent chat to record (id, prefix, or title). Defaults to the chat you are speaking from." },
                     "harness": { "type": "string", "description": "Harness id (see list_harnesses with the chosen device). Prefers a connected provider, claude-code first." },
                     "model": { "type": "string", "description": "Model id from list_models on the chosen device. Omit to use your own chat's model (and reasoning) when it runs on the same harness, else the harness default." },
@@ -958,7 +958,7 @@ impl Tools {
 
     pub fn list(&self) -> Vec<ToolDef> {
         let in_chat = self.commutator.origin().chat_id.is_some();
-        let labs = self.commutator.origin().labs;
+        let labs = &self.commutator.origin().labs;
         let waits = self.waits_on_background();
         catalog()
             .into_iter()
@@ -1192,6 +1192,15 @@ impl Tools {
             return Ok(space.clone());
         }
         members.sort_by_key(|m| m.device_id != local);
+        // The weights the person set on this device (Normal for all when
+        // its engine can't say).
+        let labs: commutator_proto::LabsSettings = self
+            .commutator
+            .call_rpc(commutator_rpc::methods::GET_LABS_SETTINGS, json!({}))
+            .await
+            .ok()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default();
         let reports = futures::future::join_all(members.iter().map(|m| {
             let params = if m.device_id == local {
                 json!({})
@@ -1205,7 +1214,9 @@ impl Tools {
             members
                 .iter()
                 .zip(&reports)
-                .filter_map(|(m, r)| Some((m.device_id.as_str(), r.as_ref().ok()?))),
+                .filter_map(|(m, r)| {
+                    Some((m.device_id.as_str(), r.as_ref().ok()?, labs.device_weight(&m.device_id)))
+                }),
         )
         .map(str::to_owned);
         Ok(members
@@ -2410,6 +2421,8 @@ mod tests {
         /// `dev-remote`'s own `DeviceStats` reply, when it differs.
         remote_stats: Option<Value>,
         shared_repo: bool,
+        /// `GetLabsSettings` reply; absent = an engine without the method.
+        labs: Option<Value>,
     }
 
     /// `shared_repo`: both comet checkouts are one repository.
@@ -2583,6 +2596,9 @@ mod tests {
                         barrier.wait().await;
                     }
                     RpcReply::Value(json!({ "commandId": "cmd-1", "id": "q-1" }))
+                }
+                methods::GET_LABS_SETTINGS if self.labs.is_some() => {
+                    RpcReply::Value(self.labs.clone().unwrap_or_default())
                 }
                 methods::DEVICE_STATS if remote && self.remote_stats.is_some() => {
                     RpcReply::Value(self.remote_stats.clone().unwrap_or_default())
@@ -3724,6 +3740,21 @@ mod tests {
         // Another repository's project stays put.
         let unique = auto.call("create_chat", json!({"project":"space-unique"})).await.unwrap();
         assert_eq!(unique["deviceId"], "dev-remote");
+
+        // The person's weights on this device: Manual only keeps the busy
+        // local checkout.
+        let weighted = Arc::new(World {
+            shared_repo: true,
+            stats: Some(load(0.9)),
+            remote_stats: Some(load(0.1)),
+            labs: Some(json!({ "autoDevice": true, "deviceWeights": { "dev-remote": 0 } })),
+            ..Default::default()
+        });
+        let created = tools(weighted, labs(true))
+            .call("create_chat", json!({"project":"space-1"}))
+            .await
+            .unwrap();
+        assert_eq!(created["deviceId"], "dev-local");
     }
 
     #[tokio::test]

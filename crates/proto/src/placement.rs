@@ -22,13 +22,18 @@ pub fn capacity(stats: &Value) -> Option<f64> {
     Some(cores * (1.0 - busy) * free)
 }
 
-/// The device among `candidates` (id, report) with the most [`capacity`]; on
-/// a tie the earlier one (callers list this device first). `None` when none
-/// qualifies.
-pub fn least_loaded<'a>(candidates: impl IntoIterator<Item = (&'a str, &'a Value)>) -> Option<&'a str> {
+/// The device among `candidates` (id, report, weight 0–100) with the most
+/// [`capacity`] × weight; on a tie the earlier one (callers list this device
+/// first). Weight 0 is never picked. `None` when none qualifies.
+pub fn least_loaded<'a>(
+    candidates: impl IntoIterator<Item = (&'a str, &'a Value, u8)>,
+) -> Option<&'a str> {
     let mut best: Option<(&str, f64)> = None;
-    for (id, stats) in candidates {
-        if let Some(free) = capacity(stats)
+    for (id, stats, weight) in candidates {
+        if weight == 0 {
+            continue;
+        }
+        if let Some(free) = capacity(stats).map(|free| free * f64::from(weight))
             && best.is_none_or(|(_, most)| free > most)
         {
             best = Some((id, free));
@@ -53,15 +58,20 @@ mod tests {
     fn the_device_with_the_most_free_cpu_and_memory_wins() {
         let laptop = report(8, 0.70, 4);
         let server = report(16, 0.20, 12);
-        assert_eq!(least_loaded([("laptop", &laptop), ("server", &server)]), Some("server"));
+        assert_eq!(least_loaded([("laptop", &laptop, 50), ("server", &server, 50)]), Some("server"));
         // A tie keeps the first (this device).
-        assert_eq!(least_loaded([("a", &laptop), ("b", &laptop)]), Some("a"));
+        assert_eq!(least_loaded([("a", &laptop, 50), ("b", &laptop, 50)]), Some("a"));
+        // Weights scale the score (idle 8 × 1 × 1 × 100 = 800 beats server
+        // 16 × 0.8 × 0.75 × 25 = 240); Manual only is never picked.
+        let idle = report(8, 0.0, 16);
+        assert_eq!(least_loaded([("laptop", &idle, 100), ("server", &server, 25)]), Some("laptop"));
+        assert_eq!(least_loaded([("laptop", &laptop, 50), ("server", &server, 0)]), Some("laptop"));
         // Nearly out of CPU or memory, or no report: never picked.
         let pegged = report(64, 0.96, 12);
         let full = report(64, 0.0, 0);
         let empty = json!({});
-        assert_eq!(least_loaded([("p", &pegged), ("f", &full), ("e", &empty)]), None);
-        assert_eq!(least_loaded([("p", &pegged), ("laptop", &laptop)]), Some("laptop"));
+        assert_eq!(least_loaded([("p", &pegged, 50), ("f", &full, 50), ("e", &empty, 50)]), None);
+        assert_eq!(least_loaded([("p", &pegged, 50), ("laptop", &laptop, 50)]), Some("laptop"));
         // An older engine: its load average stands in for usage.
         let old = json!({
             "cpu": { "logicalCores": 8 }, "loadAverage": { "one": 2.0 },

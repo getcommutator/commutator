@@ -29,7 +29,7 @@ impl Labs {
     }
 
     pub fn get(&self) -> LabsSettings {
-        *self.settings.lock().unwrap_or_else(PoisonError::into_inner)
+        self.settings.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Saves `next` (a temp file renamed over the old, so a crash leaves one
@@ -43,7 +43,7 @@ impl Labs {
             .map_err(|error| EngineError::Other(error.to_string()))?;
         temp.persist(&self.path)
             .map_err(|error| EngineError::Other(error.to_string()))?;
-        *current = next;
+        *current = next.clone();
         Ok(next)
     }
 }
@@ -58,7 +58,7 @@ mod tests {
         let labs = Labs::open(dir.path());
         assert_eq!(labs.get(), LabsSettings::default());
         let on = LabsSettings { request_secret: true, ..Default::default() };
-        assert_eq!(labs.set(on).unwrap(), on);
+        assert_eq!(labs.set(on.clone()).unwrap(), on);
         assert_eq!(labs.get(), on);
         assert_eq!(Labs::open(dir.path()).get(), on);
         std::fs::write(dir.path().join("labs-settings.json"), b"not json").unwrap();

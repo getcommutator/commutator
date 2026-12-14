@@ -857,7 +857,7 @@ pub struct WorktreeSettings {
 /// Settings → Labs: a device's experimental agent tools, each off until the
 /// person turns it on. A run's Commutator server is told which are on
 /// ([`crate::McpServer::LABS_ENV`]), so a change reaches new turns.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LabsSettings {
     /// `request_secret`: an agent asks the person for a credential.
@@ -867,7 +867,15 @@ pub struct LabsSettings {
     /// A new chat in a project checked out on several devices starts on the
     /// least loaded one ([`crate::placement`]), in the app and in `create_chat`.
     pub auto_device: bool,
+    /// How much auto_device prefers each device (by id), 0–100: one of
+    /// [`DEVICE_WEIGHTS`]. A device not listed is Normal; 0 is never picked.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub device_weights: std::collections::BTreeMap<String, u8>,
 }
+
+/// auto_device's preferences for a device, as T3 Code offers them.
+pub const DEVICE_WEIGHTS: [(u8, &str); 4] =
+    [(100, "Prefer"), (50, "Normal"), (25, "Less often"), (0, "Manual only")];
 
 impl LabsSettings {
     const REQUEST_SECRET: &'static str = "request_secret";
@@ -875,7 +883,7 @@ impl LabsSettings {
     const AUTO_DEVICE: &'static str = "auto_device";
 
     /// The ones on, comma-separated (empty for none): the env value.
-    pub fn to_env(self) -> String {
+    pub fn to_env(&self) -> String {
         [
             (self.request_secret, Self::REQUEST_SECRET),
             (self.pull_request_watch, Self::PULL_REQUEST_WATCH),
@@ -887,6 +895,11 @@ impl LabsSettings {
         .join(",")
     }
 
+    /// `device`'s auto_device weight: Normal (50) unless set.
+    pub fn device_weight(&self, device: &str) -> u8 {
+        self.device_weights.get(device).copied().unwrap_or(50)
+    }
+
     /// Inverse of [`Self::to_env`]; unknown names are ignored.
     pub fn from_env(value: &str) -> Self {
         let on = |name: &str| value.split(',').any(|part| part.trim() == name);
@@ -894,6 +907,8 @@ impl LabsSettings {
             request_secret: on(Self::REQUEST_SECRET),
             pull_request_watch: on(Self::PULL_REQUEST_WATCH),
             auto_device: on(Self::AUTO_DEVICE),
+            // Weights stay on the device; agents read them with GetLabsSettings.
+            device_weights: Default::default(),
         }
     }
 }
@@ -2283,7 +2298,12 @@ mod tests {
     fn labs_settings_ride_the_env_and_default_off() {
         assert_eq!(LabsSettings::default().to_env(), "");
         assert_eq!(LabsSettings::from_env(""), LabsSettings::default());
-        let both = LabsSettings { request_secret: true, pull_request_watch: true, auto_device: true };
+        let both = LabsSettings {
+            request_secret: true,
+            pull_request_watch: true,
+            auto_device: true,
+            ..Default::default()
+        };
         assert_eq!(both.to_env(), "request_secret,pull_request_watch,auto_device");
         assert_eq!(LabsSettings::from_env(&both.to_env()), both);
         assert_eq!(
@@ -2292,6 +2312,11 @@ mod tests {
         );
         let json: LabsSettings = serde_json::from_str(r#"{"requestSecret":true}"#).unwrap();
         assert!(json.request_secret && !json.pull_request_watch);
+        assert_eq!(json.device_weight("any"), 50);
+        let weighted: LabsSettings =
+            serde_json::from_str(r#"{"deviceWeights":{"metal":100,"laptop":0}}"#).unwrap();
+        assert_eq!((weighted.device_weight("metal"), weighted.device_weight("laptop")), (100, 0));
+        assert!(serde_json::to_value(LabsSettings::default()).unwrap().get("deviceWeights").is_none());
     }
 
     #[test]

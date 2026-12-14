@@ -355,7 +355,9 @@ impl Shell {
                 members
                     .iter()
                     .zip(&reports)
-                    .filter_map(|((device, _), report)| Some((device.as_str(), report.as_ref().ok()?))),
+                    .filter_map(|((device, _), report)| {
+                        Some((device.as_str(), report.as_ref().ok()?, labs.device_weight(device)))
+                    }),
             );
             let Some(target) = members
                 .iter()
