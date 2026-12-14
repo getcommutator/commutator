@@ -13,6 +13,12 @@
 //!
 //! The newest host wins: a second host socket for the same machine closes
 //! the first with 4409, which the engine's `HostRelay` retries after.
+//!
+//! A guest link's browser (`/g/{device}/ws`, no account) joins as a client
+//! `guest-…` that speaks plain JSON-RPC text: each message is sent on as a
+//! [`GUEST_KIND`] frame (whatever the browser wanted, it can't send `rpc`),
+//! and the host's replies come back as their payload. The host checks the
+//! link itself; one that doesn't know guests drops the frames.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,7 +32,7 @@ use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use commutator_rpc::device_room::{
-    CLIENT_CLOSED, CLIENT_GONE, HOST_CLOSED, HOST_OFFLINE, RELAY_KIND,
+    CLIENT_CLOSED, CLIENT_GONE, GUEST_KIND, HOST_CLOSED, HOST_OFFLINE, RELAY_KIND, RPC_KIND,
 };
 use commutator_rpc::{DeviceFrameHeader, decode_device_frame, encode_device_frame};
 
@@ -100,6 +106,11 @@ impl Rooms {
         let mut rooms = lock(&self.rooms);
         let room = rooms.get_mut(device)?;
         let (_, host) = room.host.as_ref()?;
+        if conn.starts_with(GUEST_PREFIX)
+            && room.clients.keys().filter(|c| c.starts_with(GUEST_PREFIX)).count() >= MAX_GUESTS
+        {
+            return None;
+        }
         let host = host.clone();
         room.clients.insert(conn.to_owned(), tx);
         Some(host)
@@ -179,6 +190,7 @@ pub(crate) async fn device_ws(
             }
             let Some(conn) = q.conn_id.filter(|c| {
                 !c.is_empty()
+                    && !c.starts_with(GUEST_PREFIX)
                     && c.len() <= 64
                     && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
             }) else {
@@ -314,6 +326,86 @@ async fn client(app: Arc<App>, device: String, conn: String, caller: String, soc
         let _ = host
             .send(relay_frame(None, Some(&conn), CLIENT_CLOSED))
             .await;
+    }
+    drop(tx);
+    let _ = writer.await;
+}
+
+/// Guest conn ids; an account's client may not take one.
+const GUEST_PREFIX: &str = "guest-";
+/// Guest sockets one machine takes at once (a link is for one person).
+const MAX_GUESTS: usize = 8;
+/// A guest's message is a name or one chat message.
+const GUEST_MAX_MESSAGE: usize = 64 * 1024;
+
+/// `/g/{device}/ws`: a guest link's browser, no account (see the module doc).
+pub(crate) async fn guest_ws(
+    State(app): State<Arc<App>>,
+    UrlPath(device): UrlPath<String>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.max_message_size(GUEST_MAX_MESSAGE)
+        .on_upgrade(move |socket| guest(app, device, socket))
+}
+
+async fn guest(app: Arc<App>, device: String, socket: WebSocket) {
+    let conn = format!("{GUEST_PREFIX}{}", crate::random());
+    let (mut sink, mut stream) = socket.split();
+    let (tx, mut rx) = mpsc::channel::<Message>(256);
+    // The host's frames reach the browser as their payload text.
+    let writer = tokio::spawn(async move {
+        while let Some(message) = rx.recv().await {
+            let message = match message {
+                Message::Binary(bytes) => match decode_device_frame(&bytes) {
+                    Ok((_, payload)) => Message::Text(String::from_utf8_lossy(&payload).into_owned()),
+                    Err(_) => continue,
+                },
+                other => other,
+            };
+            let closing = matches!(message, Message::Close(_));
+            if sink.send(message).await.is_err() || closing {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+    if app.rooms.add_client(&device, &conn, tx.clone()).is_none() {
+        let _ = tx.send(relay_frame(None, None, HOST_OFFLINE)).await;
+        let _ = tx.send(close(1000, "host offline")).await;
+        drop(tx);
+        let _ = writer.await;
+        return;
+    }
+    while let Some(Ok(message)) = stream.next().await {
+        match message {
+            Message::Text(text) if text == "ping" => {
+                let _ = tx.send(Message::Text("pong".into())).await;
+            }
+            Message::Text(text) => {
+                let mut header = DeviceFrameHeader::new(RPC_KIND, GUEST_KIND);
+                header.from = Some(conn.clone());
+                let Ok(frame) = encode_device_frame(&header, text.as_bytes()) else {
+                    continue;
+                };
+                let sent = match app.rooms.host(&device) {
+                    Some(host) => host.send(Message::Binary(frame)).await.is_ok(),
+                    None => false,
+                };
+                if !sent {
+                    let _ = tx.send(relay_frame(None, None, HOST_OFFLINE)).await;
+                    let _ = tx.send(close(1000, "host offline")).await;
+                    break;
+                }
+            }
+            Message::Close(_) => break,
+            _ => {}
+        }
+        if writer.is_finished() {
+            break;
+        }
+    }
+    if let Some(host) = app.rooms.remove_client(&device, &conn, &tx) {
+        let _ = host.send(relay_frame(None, Some(&conn), CLIENT_CLOSED)).await;
     }
     drop(tx);
     let _ = writer.await;

@@ -12,6 +12,8 @@ use crate::EngineError;
 pub struct Labs {
     path: PathBuf,
     settings: Mutex<LabsSettings>,
+    /// The guest_links Lab's shares (`guest-links.json` beside these).
+    guest_links: crate::guest_links::GuestLinks,
 }
 
 impl Labs {
@@ -25,7 +27,12 @@ impl Labs {
         Self {
             path,
             settings: Mutex::new(settings),
+            guest_links: crate::guest_links::GuestLinks::open(dir),
         }
+    }
+
+    pub fn guest_links(&self) -> &crate::guest_links::GuestLinks {
+        &self.guest_links
     }
 
     pub fn get(&self) -> LabsSettings {
@@ -44,6 +51,9 @@ impl Labs {
         temp.persist(&self.path)
             .map_err(|error| EngineError::Other(error.to_string()))?;
         *current = next.clone();
+        drop(current);
+        // Guest watches end while the Lab is off (and see it come back).
+        self.guest_links.bump();
         Ok(next)
     }
 }

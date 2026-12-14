@@ -209,3 +209,64 @@ async fn the_installer_signs_in_to_this_server() {
     assert!(script.starts_with("#!/bin/sh"));
     assert!(script.contains("SERVER=\"${COMMUTATOR_SERVER_URL:-http://unused}\""));
 }
+
+/// Answers as the guest service, so a reply shows which service took the call.
+struct GuestEcho;
+
+#[async_trait::async_trait]
+impl RpcService for GuestEcho {
+    async fn handle(&self, method: &str, _params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        Ok(RpcReply::Value(serde_json::json!({ "guest": method })))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_browser_reaches_only_the_guest_service() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (app, url) = serve(&dir.path().join("db")).await;
+    let me = app.upsert_user("sub-me", "me@example.com", None).unwrap();
+    let (machine, machine_token) = app.create_device(&me, "laptop", Kind::Machine, None).unwrap();
+
+    let page = reqwest::get(format!("{url}/g/{machine}")).await.unwrap();
+    assert_eq!(page.status(), 200);
+    assert!(page.headers()["content-security-policy"].to_str().unwrap().contains("default-src 'self'"));
+    assert!(page.text().await.unwrap().contains("/guest.js"));
+
+    let mut config = HostRelayConfig::new(url.clone(), machine.clone(), Arc::new(StaticToken(machine_token)));
+    config.guest = Some(Arc::new(GuestEcho));
+    let _host = HostRelay::spawn(config, Arc::new(Echo), Arc::new(|_| false));
+    let ws = url.replacen("http", "ws", 1);
+    let reply = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let (mut socket, _) = tokio_tungstenite::connect_async(format!("{ws}/g/{machine}/ws"))
+                .await
+                .unwrap();
+            socket
+                .send(Message::Text(r#"{"id":1,"method":"EngineInfo","params":{}}"#.into()))
+                .await
+                .unwrap();
+            if let Some(Ok(Message::Text(text))) = socket.next().await {
+                let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if frame.get("error").is_none() {
+                    return frame; // else the host isn't up yet
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the guest got an answer");
+    // A method of the account's service, answered by the guest one.
+    assert_eq!(reply, serde_json::json!({ "id": 1, "ok": { "guest": "EngineInfo" } }));
+
+    // An account device may not pose as a guest's conn.
+    let (_, phone_token) = app.create_device(&me, "phone", Kind::Client, None).unwrap();
+    let posing = tokio_tungstenite::connect_async(format!(
+        "{ws}/device/{machine}/ws?role=client&connId=guest-x&token={phone_token}"
+    ))
+    .await;
+    assert!(posing.is_err(), "a client took a guest conn id");
+}

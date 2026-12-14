@@ -57,6 +57,7 @@ mod http_error;
 pub mod instance_lock;
 pub mod keep_running;
 pub mod labs;
+pub mod guest_links;
 pub mod heap;
 pub mod managed;
 pub mod mcp_servers;
@@ -518,7 +519,7 @@ impl EngineCore {
         device_id: &str,
         token: Arc<dyn commutator_rpc::TokenSource>,
     ) -> commutator_rpc::HostRelay {
-        let config = commutator_rpc::HostRelayConfig::new(url, device_id, token);
+        let mut config = commutator_rpc::HostRelayConfig::new(url, device_id, token);
         let doc_host = self.doc_host.clone();
         let on_nudge: commutator_rpc::NudgeHandler = Arc::new(move |chat_id: String| {
             match doc_host.enqueue_wakeup(&chat_id) {
@@ -532,6 +533,10 @@ impl EngineCore {
         let service: Arc<dyn RpcService> = self.rpc_service();
         self.previews
             .serve_streams(commutator_rpc::stream::SERVICE, Arc::new(DirectRpc(service.clone())));
+        if let Some(labs) = self.sessions.labs() {
+            labs.guest_links().set_server(url, device_id);
+            config.guest = Some(Arc::new(guest_links::GuestService { labs, rpc: service.clone() }));
+        }
         commutator_rpc::HostRelay::spawn(config, service, on_nudge)
     }
 

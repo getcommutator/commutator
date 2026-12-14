@@ -6121,6 +6121,8 @@ pub struct Composer {
     /// The queued message being edited in the composer (see
     /// [`Composer::begin_queue_edit`]).
     pub(crate) editing_queued: Option<String>,
+    /// The open chat's guest link and its waiting messages ([`crate::guest_requests`]).
+    pub(crate) guest_share: crate::guest_requests::GuestShareWatch,
     /// Host-issued generation protecting `editing_queued` from automatic
     /// delivery. The text buffer is kept until Finish receives an ACK.
     pub(crate) queue_edit_lease_id: Option<String>,
@@ -6400,6 +6402,7 @@ impl Composer {
             interrupting: HashSet::new(),
             interrupt_tasks: HashMap::new(),
             editing_queued: None,
+            guest_share: Default::default(),
             queue_edit_lease_id: None,
             queue_edit_base_text_hash: None,
             queue_edit_chat_id: None,
@@ -10649,6 +10652,9 @@ impl Render for Composer {
         );
         let container = container.when_some(todo, |el, panel| {
             el.child(motion::fade_quick("composer-todo", div().child(panel)))
+        });
+        let container = container.when_some(self.render_guest_panel(cx), |el, panel| {
+            el.child(motion::fade_quick("composer-guest", div().mx(px(QUEUE_SIDE_INSET)).child(panel)))
         });
         let container = container.when_some(
             self.render_queue_panel(show_queue_latest_shortcut, window, cx),

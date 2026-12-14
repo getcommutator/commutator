@@ -1641,6 +1641,104 @@ impl EngineRpc {
     /// The other machine a call is about, when it names a chat or project
     /// mirrored from one (or, creating one, a machine) and doesn't name its
     /// device already (a forwarded call does, so forwards cannot loop).
+    /// The owner's side of guest links (`crate::guest_links`), on the chat's host.
+    async fn guest_link_call(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        use crate::guest_links::now_ms;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Resolve {
+            chat_id: String,
+            id: String,
+            send: bool,
+        }
+        let labs = self
+            .sessions
+            .labs()
+            .ok_or_else(|| RpcError::Failed("Labs aren't available on this device".into()))?;
+        let chat_id = params["chatId"]
+            .as_str()
+            .ok_or_else(|| RpcError::BadParams("chatId is required".into()))?
+            .to_owned();
+        let links = labs.guest_links();
+        match method {
+            methods::SHARE_CHAT_WITH_GUEST => {
+                if !labs.get().guest_links {
+                    return Err(RpcError::Failed(
+                        "Turn on Guest links in Settings → Labs on the chat's computer first".into(),
+                    ));
+                }
+                let chat = self
+                    .workspace
+                    .chat(&chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .filter(|chat| chat.device_id == self.doc_host.device_id())
+                    .ok_or_else(|| RpcError::Failed("This chat doesn't run on this computer".into()))?;
+                // Probe for a link before making the share.
+                if links.url("").is_none() {
+                    return Err(RpcError::Failed(
+                        "Guest links need this computer signed in to a Commutator server".into(),
+                    ));
+                }
+                let title = chat.title.unwrap_or_else(|| "Chat".into());
+                let (share, secret) = links.create(&chat_id, &title, now_ms())?;
+                RpcReply::value(&serde_json::json!({
+                    "url": links.url(&secret),
+                    "expiresAt": share.expires_at,
+                }))
+            }
+            methods::STOP_GUEST_SHARE => {
+                RpcReply::value(&serde_json::json!({ "stopped": links.stop(&chat_id, now_ms())? }))
+            }
+            methods::WATCH_GUEST_SHARE => {
+                let labs = labs.clone();
+                let rx = links.subscribe();
+                Ok(RpcReply::Stream(
+                    futures::stream::unfold((rx, true, None), move |(mut rx, first, last)| {
+                        let labs = labs.clone();
+                        let chat_id = chat_id.clone();
+                        async move {
+                            loop {
+                                if !first || last.is_some() {
+                                    rx.changed().await.ok()?;
+                                }
+                                let view = labs
+                                    .guest_links()
+                                    .for_chat(&chat_id, now_ms())
+                                    .map(|share| share.owner_view())
+                                    .unwrap_or(serde_json::Value::Null);
+                                if last.as_ref() != Some(&view) {
+                                    return Some((view.clone(), (rx, false, Some(view))));
+                                }
+                            }
+                        }
+                    })
+                    .boxed(),
+                ))
+            }
+            methods::RESOLVE_GUEST_REQUEST => {
+                let p: Resolve = parse_params(params)?;
+                let Some(request) = links.take(&p.chat_id, &p.id, now_ms())? else {
+                    return RpcReply::value(&serde_json::json!({ "sent": false }));
+                };
+                if p.send {
+                    let queued = self
+                        .handle(
+                            methods::QUEUE_MESSAGE,
+                            serde_json::json!({ "chatId": p.chat_id, "text": request.text }),
+                        )
+                        .await;
+                    if let Err(error) = queued {
+                        // Put it back so the owner can try again.
+                        let _ = links.restore(&p.chat_id, request);
+                        return Err(error);
+                    }
+                }
+                RpcReply::value(&serde_json::json!({ "sent": p.send }))
+            }
+            _ => Err(RpcError::UnknownMethod(method.to_string())),
+        }
+    }
+
     fn peer_target(&self, method: &str, params: &serde_json::Value) -> Option<String> {
         if params.get("targetDeviceId").is_some() || !(forwardable(method) || peer_routed(method)) {
             return None;
@@ -2418,6 +2516,10 @@ fn peer_routed(method: &str) -> bool {
             | methods::WATCH_WORKSPACE_GIT_STATUS
             | methods::RUN_PROJECT_ACTION
             | methods::RESOLVE_CHANGE_REQUEST_THREAD
+            | methods::SHARE_CHAT_WITH_GUEST
+            | methods::STOP_GUEST_SHARE
+            | methods::WATCH_GUEST_SHARE
+            | methods::RESOLVE_GUEST_REQUEST
     )
 }
 
@@ -3129,6 +3231,15 @@ impl RpcService for EngineRpc {
                 return self.forward_to_peer(&target, method, params).await;
             }
             params["targetDeviceId"] = target.into();
+        }
+        if matches!(
+            method,
+            methods::SHARE_CHAT_WITH_GUEST
+                | methods::STOP_GUEST_SHARE
+                | methods::WATCH_GUEST_SHARE
+                | methods::RESOLVE_GUEST_REQUEST
+        ) {
+            return Box::pin(self.guest_link_call(method, params)).await;
         }
         // Device-addressed routing: forward calls that target another device over its
         // relay. The target compares the id to its own, so forwards cannot loop.

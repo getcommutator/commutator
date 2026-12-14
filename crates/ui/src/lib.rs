@@ -66,6 +66,7 @@ mod pull_request_viewed;
 mod pull_request_test_support;
 pub mod pull_requests;
 pub mod queue;
+pub mod guest_requests;
 mod slash_catalog;
 pub mod rail;
 mod roll_text;
