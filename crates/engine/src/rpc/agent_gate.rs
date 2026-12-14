@@ -100,7 +100,8 @@ impl EngineRpc {
             return Ok(params);
         }
         // A saved Action is a command too: it runs later as the person (the
-        // worktree setup hook without anyone clicking).
+        // worktree setup hook without anyone clicking), and a new worktree
+        // runs that hook.
         let command = matches!(
             method,
             methods::RUN_COMMAND
@@ -109,6 +110,7 @@ impl EngineRpc {
                 | methods::LIST_BACKGROUND_COMMANDS
                 | methods::UPSERT_PROJECT_ACTION
                 | methods::DELETE_PROJECT_ACTION
+                | methods::CREATE_WORKTREE
         );
         if !command && !matches!(method, methods::MUTATE | methods::QUEUE_MESSAGE | methods::QUEUE_COMMAND) {
             return Ok(params);
@@ -126,6 +128,11 @@ impl EngineRpc {
             let full = calling.as_ref().is_none_or(|c| {
                 c.ceiling.1 == AccessMode::FullAccess
             });
+            if !full && method == methods::CREATE_WORKTREE {
+                return Err(refused(
+                    "A new worktree runs the project's setup Action as the person, unconfined: only a chat with full access makes one. Ask the person to give this chat full access, or to make the worktree themselves",
+                ));
+            }
             if !full {
                 return Err(refused(
                     "A command runs as the person, unconfined: only a chat with full access runs or saves one. Ask the person to give this chat full access, or to do it themselves",
@@ -385,6 +392,7 @@ mod tests {
             methods::LIST_BACKGROUND_COMMANDS,
             methods::UPSERT_PROJECT_ACTION,
             methods::DELETE_PROJECT_ACTION,
+            methods::CREATE_WORKTREE,
         ] {
             for who in ["careful", "edits", "nowhere"] {
                 let refused =

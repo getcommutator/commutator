@@ -577,6 +577,10 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_PROJECT_ACTIONS
             | methods::UPSERT_PROJECT_ACTION
             | methods::DELETE_PROJECT_ACTION
+            // A worktree for a new chat (Commutator MCP's create_chat
+            // worktree): full access only, as it runs the project's setup
+            // Action as the person.
+            | methods::CREATE_WORKTREE
             // MCP servers: reading them (no secret is in the list), and
             // asking for a change, which waits for the person (only this
             // device's app answers it: `ResolveMcpRequest` isn't here).

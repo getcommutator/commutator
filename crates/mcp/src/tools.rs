@@ -207,7 +207,7 @@ fn catalog() -> Vec<ToolDef> {
                     "title": { "type": "string", "description": "Sidebar title. Otherwise the engine titles it from the first exchange." },
                     "branch": { "type": "string", "description": "Branch label to record on the chat. With worktree, the new worktree's name (its branch is commutator/<name>)." },
                     "cwd": { "type": "string", "description": "Working directory override (an existing worktree path). Defaults to the project folder." },
-                    "worktree": { "type": "boolean", "default": false, "description": "Run the chat in a new worktree of the project, as the app's New Worktree does (under ~/.commutator/worktrees, the project's setup Action run in it), branched from your chat's branch when you're in the same project, else the project's HEAD. Prefer it for work that should land on a branch of its own. Needs project; not with cwd." },
+                    "worktree": { "type": "boolean", "default": false, "description": "Run the chat in a new worktree of the project, as the app's New Worktree does (under ~/.commutator/worktrees, the project's setup Action run in it), branched from your chat's branch when you're in the same project, else the project's HEAD. Prefer it for work that should land on a branch of its own. Needs project; not with cwd. Only from a chat with full access, as it runs the project's setup Action as the person." },
                     "prompt": { "type": "string", "description": "First message to send right away." },
                     "wait": { "type": "boolean", "default": false, "description": "With prompt: block until the first turn finishes and return the reply." },
                     "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 600 }
@@ -1055,7 +1055,7 @@ impl Tools {
                 match result {
                     Ok(result) => json!({"index": index, "isError": false, "result": result}),
                     Err(error) => {
-                        json!({"index": index, "isError": true, "error": error.to_string()})
+                        json!({"index": index, "isError": true, "error": format!("{error:#}")})
                     }
                 }
             },
