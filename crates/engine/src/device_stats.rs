@@ -61,7 +61,13 @@ pub struct CpuStats {
     pub model: Option<String>,
     pub physical_cores: Option<usize>,
     pub logical_cores: Option<usize>,
+    /// Share of all cores busy (0–1), measured over [`CPU_SAMPLE`].
+    pub usage: Option<f32>,
 }
+
+/// How long a collection watches the CPU to say how busy it is (sysinfo's
+/// minimum between two usage readings).
+const CPU_SAMPLE: Duration = sysinfo::MINIMUM_CPU_UPDATE_INTERVAL;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -175,11 +181,14 @@ fn commutator(build: Option<String>) -> CommutatorStats {
 pub fn collect(places: &Places) -> DeviceStats {
     use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
 
-    let system = System::new_with_specifics(
+    let mut system = System::new_with_specifics(
         RefreshKind::new()
-            .with_cpu(CpuRefreshKind::new())
+            .with_cpu(CpuRefreshKind::new().with_cpu_usage())
             .with_memory(MemoryRefreshKind::new().with_ram()),
     );
+    // Usage is a difference between two readings.
+    std::thread::sleep(CPU_SAMPLE);
+    system.refresh_cpu_usage();
     let supported = sysinfo::IS_SUPPORTED_SYSTEM;
     let model = system
         .cpus()
@@ -192,6 +201,8 @@ pub fn collect(places: &Places) -> DeviceStats {
         physical_cores: system.physical_core_count().filter(|n| *n > 0),
         logical_cores: logical
             .or_else(|| std::thread::available_parallelism().ok().map(|n| n.get())),
+        usage: (sysinfo::IS_SUPPORTED_SYSTEM && logical.is_some())
+            .then(|| (system.global_cpu_usage() / 100.0).clamp(0.0, 1.0)),
     };
     // macOS: sysinfo subtracts the compressor's pages from free + inactive
     // + purgeable, which floors at 0 on a busy Mac (more compressed than

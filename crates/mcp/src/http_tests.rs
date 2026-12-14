@@ -49,6 +49,7 @@ fn origin(chat: &str) -> Origin {
         labs: commutator_proto::LabsSettings {
             request_secret: true,
             pull_request_watch: true,
+            ..Default::default()
         },
     }
 }

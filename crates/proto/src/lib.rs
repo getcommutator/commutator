@@ -19,6 +19,7 @@ pub mod invocation;
 pub mod mcp;
 pub mod motion;
 pub mod plan_usage;
+pub mod placement;
 pub mod preview;
 pub mod program_status;
 pub mod projectless;

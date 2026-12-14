@@ -864,17 +864,22 @@ pub struct LabsSettings {
     pub request_secret: bool,
     /// `pull_request_watch` / `pull_request_unwatch`: a PR's news wakes the chat.
     pub pull_request_watch: bool,
+    /// A new chat in a project checked out on several devices starts on the
+    /// least loaded one ([`crate::placement`]), in the app and in `create_chat`.
+    pub auto_device: bool,
 }
 
 impl LabsSettings {
     const REQUEST_SECRET: &'static str = "request_secret";
     const PULL_REQUEST_WATCH: &'static str = "pull_request_watch";
+    const AUTO_DEVICE: &'static str = "auto_device";
 
     /// The ones on, comma-separated (empty for none): the env value.
     pub fn to_env(self) -> String {
         [
             (self.request_secret, Self::REQUEST_SECRET),
             (self.pull_request_watch, Self::PULL_REQUEST_WATCH),
+            (self.auto_device, Self::AUTO_DEVICE),
         ]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))
@@ -888,6 +893,7 @@ impl LabsSettings {
         Self {
             request_secret: on(Self::REQUEST_SECRET),
             pull_request_watch: on(Self::PULL_REQUEST_WATCH),
+            auto_device: on(Self::AUTO_DEVICE),
         }
     }
 }
@@ -2277,12 +2283,12 @@ mod tests {
     fn labs_settings_ride_the_env_and_default_off() {
         assert_eq!(LabsSettings::default().to_env(), "");
         assert_eq!(LabsSettings::from_env(""), LabsSettings::default());
-        let both = LabsSettings { request_secret: true, pull_request_watch: true };
-        assert_eq!(both.to_env(), "request_secret,pull_request_watch");
+        let both = LabsSettings { request_secret: true, pull_request_watch: true, auto_device: true };
+        assert_eq!(both.to_env(), "request_secret,pull_request_watch,auto_device");
         assert_eq!(LabsSettings::from_env(&both.to_env()), both);
         assert_eq!(
             LabsSettings::from_env(" pull_request_watch , someday"),
-            LabsSettings { request_secret: false, pull_request_watch: true }
+            LabsSettings { pull_request_watch: true, ..Default::default() }
         );
         let json: LabsSettings = serde_json::from_str(r#"{"requestSecret":true}"#).unwrap();
         assert!(json.request_secret && !json.pull_request_watch);

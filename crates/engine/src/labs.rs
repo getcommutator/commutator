@@ -57,7 +57,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let labs = Labs::open(dir.path());
         assert_eq!(labs.get(), LabsSettings::default());
-        let on = LabsSettings { request_secret: true, pull_request_watch: false };
+        let on = LabsSettings { request_secret: true, ..Default::default() };
         assert_eq!(labs.set(on).unwrap(), on);
         assert_eq!(labs.get(), on);
         assert_eq!(Labs::open(dir.path()).get(), on);

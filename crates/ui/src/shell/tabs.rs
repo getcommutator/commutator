@@ -304,7 +304,76 @@ impl Shell {
         {
             panel.update(cx, |panel, cx| panel.set_open(false, cx));
         }
+        self.place_new_session_by_load(cx);
         cx.notify();
+    }
+
+    /// Settings → Labs → auto_device: move the canvas onto its project's
+    /// checkout on the least loaded device ([`commutator_proto::placement`]),
+    /// unless the person picks a chat or another target first. This device
+    /// is listed first, so a tie or no usable report keeps it.
+    fn place_new_session_by_load(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let (Some(engine), Some(space)) = (state.engine().cloned(), state.selected_space_row())
+        else {
+            return;
+        };
+        let asked = space.id.clone();
+        let local = state.local_device_id.clone();
+        // One checkout per device: the canvas's own on its device.
+        let mut members = vec![(space.device_id.clone(), space.id.clone())];
+        for member in state.project_members(space) {
+            if !members.iter().any(|(device, _)| *device == member.device_id) {
+                members.push((member.device_id.clone(), member.id.clone()));
+            }
+        }
+        if members.len() < 2 {
+            return;
+        }
+        members.sort_by_key(|(device, _)| local.as_deref() != Some(device.as_str()));
+        cx.spawn(async move |this, cx| {
+            let client = engine.client();
+            let labs: commutator_proto::LabsSettings = client
+                .call(methods::GET_LABS_SETTINGS, serde_json::json!({}))
+                .await
+                .ok()
+                .and_then(|value| serde_json::from_value(value).ok())
+                .unwrap_or_default();
+            if !labs.auto_device {
+                return;
+            }
+            let reports = futures::future::join_all(members.iter().map(|(device, _)| {
+                let params = if local.as_deref() == Some(device.as_str()) {
+                    serde_json::json!({})
+                } else {
+                    serde_json::json!({ "targetDeviceId": device })
+                };
+                client.call(methods::DEVICE_STATS, params)
+            }))
+            .await;
+            let best = commutator_proto::placement::least_loaded(
+                members
+                    .iter()
+                    .zip(&reports)
+                    .filter_map(|((device, _), report)| Some((device.as_str(), report.as_ref().ok()?))),
+            );
+            let Some(target) = members
+                .iter()
+                .find(|(device, _)| Some(device.as_str()) == best)
+                .map(|(_, space)| space.clone())
+                .filter(|target| *target != asked)
+            else {
+                return;
+            };
+            this.update(cx, |shell, cx| {
+                let state = shell.state.read(cx);
+                if state.selected_chat.is_none() && state.selected_space.as_deref() == Some(&asked) {
+                    shell.state.update(cx, |s, cx| s.select_space(Some(target), cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The trailing titlebar strip follows the columns beneath it.

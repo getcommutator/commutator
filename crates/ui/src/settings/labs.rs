@@ -20,7 +20,7 @@ struct Lab {
     flip: fn(&mut LabsSettings),
 }
 
-const LABS: [Lab; 2] = [
+const LABS: [Lab; 3] = [
     Lab {
         key: "request-secret",
         title: "Secret requests",
@@ -34,6 +34,13 @@ const LABS: [Lab; 2] = [
         description: "Agents can watch a pull request and come back to the chat when it gets reviews, comments or CI results.",
         on: |s| s.pull_request_watch,
         flip: |s| s.pull_request_watch = !s.pull_request_watch,
+    },
+    Lab {
+        key: "auto-device",
+        title: "Automatic device choice",
+        description: "A new chat in a project checked out on several devices starts on the one with the most free CPU and memory. Agents starting chats without naming a device do the same.",
+        on: |s| s.auto_device,
+        flip: |s| s.auto_device = !s.auto_device,
     },
 ];
 
@@ -185,7 +192,7 @@ impl Render for LabsPage {
             .child(widgets::page_header(&theme, "Labs", None))
             .child(widgets::page_subtitle(
                 &theme,
-                "Experimental agent tools on this device, off until you turn them on. They may change or go away. A change reaches new turns.",
+                "Experimental features on this device, off until you turn them on. They may change or go away. A change reaches new turns and new chats.",
             ))
             .child(card)
             .when_some(self.error.clone(), |el, error| el.child(widgets::error_strip(&theme, error)))

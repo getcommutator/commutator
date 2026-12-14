@@ -94,7 +94,7 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: DEVICE_STATS,
-            description: "One device's machine stats, asked live of that device (local when omitted): OS (name, version, kernel, architecture), CPU (model, physical and logical cores), memory (total and available bytes), storage (the volumes holding Commutator's data and the home folder, plus every local volume: mount point, filesystem, total/available/used bytes), GPU names where the platform says them cheaply, uptime, load average (Unix), battery, and the Commutator engine version. Any field is null when that machine can't say. Another device answers within about 5 s, or the error says it's offline (with when it was last seen) or its Commutator is too old. Reports are cached for 5 s.",
+            description: "One device's machine stats, asked live of that device (local when omitted): OS (name, version, kernel, architecture), CPU (model, physical and logical cores, usage 0–1 over 200 ms), memory (total and available bytes), storage (the volumes holding Commutator's data and the home folder, plus every local volume: mount point, filesystem, total/available/used bytes), GPU names where the platform says them cheaply, uptime, load average (Unix), battery, and the Commutator engine version. Any field is null when that machine can't say. Another device answers within about 5 s, or the error says it's offline (with when it was last seen) or its Commutator is too old. Reports are cached for 5 s.",
             input_schema: json!({ "type": "object", "properties": { "device": device_schema() } }),
         },
         ToolDef {
@@ -196,7 +196,7 @@ fn catalog() -> Vec<ToolDef> {
                 "properties": {
                     "kind": { "type": "string", "enum": ["subagent", "side", "chat"], "description": "subagent (default with a parent or origin chat): delegated work, listed under the parent's Subagents. side: a side conversation for the person, needs a parent or origin. chat: standalone, no parent allowed. Omitted: chat when `worktree`, `cwd` or `branch` is given (work in a checkout of its own, seen in the sidebar), else subagent with a parent/origin, chat otherwise." },
                     "project": { "type": "string", "description": "Project id, path, or name. Belongs to a specific device; when device is supplied, search only there. Optional." },
-                    "device": { "type": "string", "description": "Host device (id or name). With project, it must own that project. Without either, use the local engine." },
+                    "device": { "type": "string", "description": "Host device (id or name). With project, it must own that project. Without either, use the local engine. Omitted with a project checked out on several devices (and no cwd, branch or worktree): when the person has turned on automatic device choice (Labs), the chat starts on the least loaded of them, and the reply's autoDevice says so." },
                     "parent": { "type": "string", "description": "Parent chat to record (id, prefix, or title). Defaults to the chat you are speaking from." },
                     "harness": { "type": "string", "description": "Harness id (see list_harnesses with the chosen device). Prefers a connected provider, claude-code first." },
                     "model": { "type": "string", "description": "Model id from list_models on the chosen device. Omit to use your own chat's model (and reasoning) when it runs on the same harness, else the harness default." },
@@ -1165,6 +1165,55 @@ impl Tools {
         Box::pin(self.create_project(args))
     }
 
+    /// (On the heap: inline, its reports grew create_chat's future past a
+    /// debug test thread's stack.)
+    fn least_loaded_checkout_boxed(
+        &self,
+        space: Space,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<Space>> + Send + '_>> {
+        Box::pin(async move { self.least_loaded_checkout(&space).await })
+    }
+
+    /// Labs → auto_device: `space`'s repository checkout on the device with
+    /// the most free CPU and memory ([`commutator_proto::placement`]). This
+    /// device first, so a tie or no usable report keeps a local checkout,
+    /// and `space` itself on its own device.
+    async fn least_loaded_checkout(&self, space: &Space) -> anyhow::Result<Space> {
+        let (spaces, local) =
+            tokio::try_join!(self.commutator.spaces(), self.commutator.local_device_id())?;
+        let key = commutator_proto::view::project_key(space);
+        let mut members: Vec<Space> = vec![space.clone()];
+        for member in spaces.into_iter().filter(|s| commutator_proto::view::project_key(s) == key) {
+            if !members.iter().any(|m| m.device_id == member.device_id) {
+                members.push(member);
+            }
+        }
+        if members.len() < 2 {
+            return Ok(space.clone());
+        }
+        members.sort_by_key(|m| m.device_id != local);
+        let reports = futures::future::join_all(members.iter().map(|m| {
+            let params = if m.device_id == local {
+                json!({})
+            } else {
+                json!({ "targetDeviceId": m.device_id })
+            };
+            self.commutator.call_rpc(commutator_rpc::methods::DEVICE_STATS, params)
+        }))
+        .await;
+        let best = commutator_proto::placement::least_loaded(
+            members
+                .iter()
+                .zip(&reports)
+                .filter_map(|(m, r)| Some((m.device_id.as_str(), r.as_ref().ok()?))),
+        )
+        .map(str::to_owned);
+        Ok(members
+            .into_iter()
+            .find(|m| best.as_deref() == Some(m.device_id.as_str()))
+            .unwrap_or_else(|| space.clone()))
+    }
+
     /// `createSpace` on the owning device, after its own folder listing says
     /// the folder is there (and whether it's a repository).
     async fn create_project(&self, args: CreateProjectArgs) -> anyhow::Result<Value> {
@@ -1497,10 +1546,27 @@ impl Tools {
                 parent.title.as_deref().unwrap_or(&parent.id)
             );
         }
-        let (space, device_id) = self
+        let (mut space, mut device_id) = self
             .commutator
             .resolve_target(args.project.as_deref(), args.device.as_deref())
             .await?;
+        // Labs → auto_device: a chat with no device, folder or branch asked
+        // starts in its repository's checkout on the least loaded device.
+        let mut auto_placed = false;
+        let unpinned = args.device.as_deref().is_none_or(|d| d.trim().is_empty())
+            && !args.worktree
+            && [&args.cwd, &args.branch]
+                .iter()
+                .all(|v| v.as_deref().is_none_or(|v| v.trim().is_empty()));
+        if self.commutator.origin().labs.auto_device
+            && unpinned
+            && let Some(asked) = space.clone()
+        {
+            let placed = self.least_loaded_checkout_boxed(asked.clone()).await?;
+            auto_placed = placed.device_id != asked.device_id;
+            device_id = placed.device_id.clone();
+            space = Some(placed);
+        }
         let harnesses = self.commutator.harnesses_on(Some(&device_id)).await?;
         let harness = match args.harness.as_deref() {
             Some(raw) => {
@@ -1691,6 +1757,9 @@ impl Tools {
         }
         if let Some(capped) = &capped {
             result["accessCapped"] = json!(capped);
+        }
+        if auto_placed {
+            result["autoDevice"] = json!("moved to the least loaded device with this project (Labs)");
         }
         if signed_out {
             result["warning"] = json!(format!(
@@ -2338,6 +2407,24 @@ mod tests {
         reads: Mutex<Vec<(String, Value)>>,
         /// `DeviceStats` reply; absent = an engine without the method.
         stats: Option<Value>,
+        /// `dev-remote`'s own `DeviceStats` reply, when it differs.
+        remote_stats: Option<Value>,
+        shared_repo: bool,
+    }
+
+    /// `shared_repo`: both comet checkouts are one repository.
+    fn spaces_fixture(shared_repo: bool) -> Value {
+        let repo = shared_repo.then_some("commit:comet");
+        json!([{
+            "id": "space-1", "deviceId": "dev-local", "path": "/repo/comet",
+            "gitDetected": true, "createdAt": "2026-09-01T00:00:00Z", "repositoryId": repo
+        }, {
+            "id": "space-remote", "deviceId": "dev-remote", "path": "/repo/comet",
+            "gitDetected": true, "createdAt": "2026-09-01T00:00:00Z", "repositoryId": repo
+        }, {
+            "id": "space-unique", "deviceId": "dev-remote", "path": "/repo/unique",
+            "gitDetected": true, "createdAt": "2026-09-01T00:00:00Z"
+        }])
     }
 
     fn stream(item: Value) -> RpcReply {
@@ -2378,16 +2465,7 @@ mod tests {
                     "id": "dev-local", "name": "Laptop", "platform": "linux",
                     "lastSeenAt": null
                 }, {"id": "dev-remote", "name": "Worker", "platform": "linux", "lastSeenAt": null}])),
-                methods::WATCH_SPACES => stream(json!([{
-                    "id": "space-1", "deviceId": "dev-local", "path": "/repo/comet",
-                    "gitDetected": true, "createdAt": "2026-09-01T00:00:00Z"
-                }, {
-                    "id": "space-remote", "deviceId": "dev-remote", "path": "/repo/comet",
-                    "gitDetected": true, "createdAt": "2026-09-01T00:00:00Z"
-                }, {
-                    "id": "space-unique", "deviceId": "dev-remote", "path": "/repo/unique",
-                    "gitDetected": true, "createdAt": "2026-09-01T00:00:00Z"
-                }])),
+                methods::WATCH_SPACES => stream(spaces_fixture(self.shared_repo)),
                 methods::WATCH_CHATS => {
                     let mut chats = json!([
                     {
@@ -2505,6 +2583,9 @@ mod tests {
                         barrier.wait().await;
                     }
                     RpcReply::Value(json!({ "commandId": "cmd-1", "id": "q-1" }))
+                }
+                methods::DEVICE_STATS if remote && self.remote_stats.is_some() => {
+                    RpcReply::Value(self.remote_stats.clone().unwrap_or_default())
                 }
                 methods::DEVICE_STATS if self.stats.is_some() => {
                     self.reads
@@ -2697,19 +2778,19 @@ mod tests {
 
         let secrets = tools(
             world.clone(),
-            chat(commutator_proto::LabsSettings { request_secret: true, pull_request_watch: false }),
+            chat(commutator_proto::LabsSettings { request_secret: true, ..Default::default() }),
         );
         assert!(secrets.has("request_secret") && !secrets.has("pull_request_watch"));
         let both = tools(
             world.clone(),
-            chat(commutator_proto::LabsSettings { request_secret: true, pull_request_watch: true }),
+            chat(commutator_proto::LabsSettings { request_secret: true, pull_request_watch: true, ..Default::default() }),
         );
         assert!(lab_tools.iter().all(|name| both.has(name)));
         // Outside a chat they stay hidden, whatever Labs says.
         let outside = tools(
             world,
             Origin {
-                labs: commutator_proto::LabsSettings { request_secret: true, pull_request_watch: true },
+                labs: commutator_proto::LabsSettings { request_secret: true, pull_request_watch: true, ..Default::default() },
                 ..Default::default()
             },
         );
@@ -3607,6 +3688,42 @@ mod tests {
         assert_eq!(created["deviceId"], "dev-remote");
         let created = tools.call("create_chat", json!({})).await.unwrap();
         assert_eq!(created["deviceId"], "dev-local");
+    }
+
+    #[tokio::test]
+    async fn auto_device_starts_a_chat_on_the_least_loaded_checkout() {
+        let load = |usage: f64| json!({
+            "cpu": { "logicalCores": 8, "usage": usage },
+            "memory": { "totalBytes": 100, "availableBytes": 50 },
+        });
+        let world = Arc::new(World {
+            shared_repo: true,
+            stats: Some(load(0.9)),
+            remote_stats: Some(load(0.1)),
+            ..Default::default()
+        });
+        let labs = |auto_device| Origin {
+            labs: commutator_proto::LabsSettings { auto_device, ..Default::default() },
+            ..Default::default()
+        };
+        let auto = tools(world.clone(), labs(true));
+        let created = auto.call("create_chat", json!({"project":"space-1"})).await.unwrap();
+        assert_eq!(created["deviceId"], "dev-remote");
+        assert_eq!(created["project"]["id"], "space-remote");
+        assert!(created["autoDevice"].is_string());
+        // Pinned by a device or a branch, or Labs off: where it was asked.
+        for (tools, args) in [
+            (&auto, json!({"project":"space-1", "device":"Laptop"})),
+            (&auto, json!({"project":"space-1", "branch":"main"})),
+            (&tools(world.clone(), labs(false)), json!({"project":"space-1"})),
+        ] {
+            let created = tools.call("create_chat", args).await.unwrap();
+            assert_eq!(created["deviceId"], "dev-local");
+            assert!(created.get("autoDevice").is_none());
+        }
+        // Another repository's project stays put.
+        let unique = auto.call("create_chat", json!({"project":"space-unique"})).await.unwrap();
+        assert_eq!(unique["deviceId"], "dev-remote");
     }
 
     #[tokio::test]
