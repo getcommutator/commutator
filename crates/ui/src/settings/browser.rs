@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use crate::browser::extensions as bext;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 use crate::browser::cookie_import as cimport;
 use crate::composer::{ComposerInput, ComposerInputEvent};
 use crate::popover;
@@ -55,12 +55,12 @@ pub struct BrowserSettingsPage {
     history: Entity<super::browser_history::BrowserHistory>,
     /// The browser tabs' profile in this window, where an import goes. Set by the shell.
     pub(crate) browser: crate::browser::BrowserContext,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     import: ImportSignIns,
 }
 
 /// Import sign-ins: the other browsers found, and how each profile's import went.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Default)]
 struct ImportSignIns {
     /// Scanned on a visit, and again after each import (a Full Disk Access grant shows more).
@@ -89,14 +89,14 @@ impl BrowserSettingsPage {
             zoom_select: widgets::SelectState::default(),
             history: cx.new(super::browser_history::BrowserHistory::new),
             browser: Default::default(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             import: Default::default(),
         }
     }
 
     /// Reads the profile's cookies off the main thread (Keychain prompt and
     /// all), then puts them in the browser tabs' store.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn import(&mut self, source: cimport::Source, profile: cimport::Profile, cx: &mut Context<Self>) {
         if self.import.busy.is_some() {
             return;
@@ -142,7 +142,7 @@ impl BrowserSettingsPage {
     }
 
     /// Import sign-ins: a row per other browser's profile, with its Import button.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn import_section(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let sources = self.import.sources.get_or_insert_with(cimport::installed).clone();
         let keeps = self.browser.keeps_data();
@@ -767,9 +767,9 @@ impl Render for BrowserSettingsPage {
             });
 
         let general = self.general(&theme, cx);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let import = Some(self.import_section(&theme, cx));
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let import: Option<AnyElement> = None;
         let scrollbar = popover::rail(self, "browser-settings-page-scrollbar", &theme, cx);
         div()

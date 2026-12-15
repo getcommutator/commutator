@@ -12,6 +12,7 @@ use std::{
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, CreateCoreWebView2CompositionControllerCompletedHandler,
+    CreateCoreWebView2ControllerCompletedHandler, GetCookiesCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CursorChangedEventHandler,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
     HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
@@ -180,6 +181,59 @@ impl BrowserData {
         self.0.borrow().profile.clone()
     }
 
+    /// Whether pages keep their data (a browser profile), so an import lasts.
+    pub(super) fn has_profile(&self) -> bool {
+        self.0.borrow().persistent.is_some()
+    }
+
+    /// Puts imported cookies in the profile's cookie store through a hidden
+    /// controller of the same profile; `done` gets how many WebView2 took.
+    /// Values go nowhere else.
+    pub(super) fn set_cookies(
+        &self,
+        cookies: Vec<super::cookie_import::Cookie>,
+        done: impl FnOnce(usize) + 'static,
+    ) {
+        let done: Done = Rc::new(RefCell::new(Some(Box::new(done))));
+        let profile = HSTRING::from(self.profile());
+        let in_private = self.in_private();
+        self.with_environment(move |environment| {
+            let Ok(environment) = environment else {
+                return finish(&done, 0);
+            };
+            let handler_done = done.clone();
+            let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+                move |result, controller| {
+                    let added = result
+                        .and_then(|()| controller.ok_or_else(windows::core::Error::empty))
+                        .and_then(|controller| add_cookies(controller, &cookies, handler_done.clone()));
+                    if let Err(error) = added {
+                        tracing::warn!(%error, "cookie import failed");
+                        finish(&handler_done, 0);
+                    }
+                    Ok(())
+                },
+            ));
+            // HWND_MESSAGE: a controller with no window, never shown.
+            let created = unsafe {
+                environment.cast::<ICoreWebView2Environment10>().and_then(|environment| {
+                    let options = environment.CreateCoreWebView2ControllerOptions()?;
+                    options.SetIsInPrivateModeEnabled(in_private)?;
+                    options.SetProfileName(&profile)?;
+                    environment.CreateCoreWebView2ControllerWithOptions(
+                        windows::Win32::UI::WindowsAndMessaging::HWND_MESSAGE,
+                        &options,
+                        &handler,
+                    )
+                })
+            };
+            if let Err(error) = created {
+                tracing::warn!(%error, "cookie import failed");
+                finish(&done, 0);
+            }
+        });
+    }
+
     /// Move this process to its own folder after the shared one was busy.
     /// Returns false when that already happened (no further retries).
     fn fall_back(&self) -> bool {
@@ -192,6 +246,64 @@ impl BrowserData {
             state.environment = Environment::Idle;
         }
         true
+    }
+}
+
+type Done = Rc<RefCell<Option<Box<dyn FnOnce(usize)>>>>;
+
+fn finish(done: &Done, taken: usize) {
+    if let Some(done) = done.borrow_mut().take() {
+        done(taken);
+    }
+}
+
+/// Adds each cookie through the controller's cookie manager (one WebView2
+/// rejects is skipped), then closes the controller once WebView2 has them.
+fn add_cookies(
+    controller: ICoreWebView2Controller,
+    cookies: &[super::cookie_import::Cookie],
+    done: Done,
+) -> windows::core::Result<()> {
+    use super::cookie_import::SameSite;
+    unsafe {
+        let manager = controller.CoreWebView2()?.cast::<ICoreWebView2_2>()?.CookieManager()?;
+        let mut taken = 0;
+        for c in cookies {
+            let Ok(cookie) = manager.CreateCookie(
+                &HSTRING::from(c.name.as_str()),
+                &HSTRING::from(c.value.as_str()),
+                &HSTRING::from(c.domain.as_str()),
+                &HSTRING::from(c.path.as_str()),
+            ) else {
+                continue;
+            };
+            if let Some(expires) = c.expires {
+                cookie.SetExpires(expires)?;
+            }
+            cookie.SetIsSecure(c.secure)?;
+            cookie.SetIsHttpOnly(c.http_only)?;
+            // WebView2's default is Lax; None needs Secure.
+            let same_site = match c.same_site {
+                SameSite::Lax => Some(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX),
+                SameSite::Strict => Some(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT),
+                SameSite::Unspecified if c.secure => Some(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE),
+                SameSite::Unspecified => None,
+            };
+            if let Some(same_site) = same_site {
+                cookie.SetSameSite(same_site)?;
+            }
+            if manager.AddOrUpdateCookie(&cookie).is_ok() {
+                taken += 1;
+            }
+        }
+        // Answered after the adds queued before it: by then they're in the profile.
+        let close = controller.clone();
+        let handler = GetCookiesCompletedHandler::create(Box::new(move |_, _| {
+            let _ = close.Close();
+            finish(&done, taken);
+            Ok(())
+        }));
+        manager.GetCookies(&HSTRING::from("https://commutator.invalid/"), &handler)
     }
 }
 

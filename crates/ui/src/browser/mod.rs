@@ -13,7 +13,7 @@ pub(crate) mod extensions;
 mod annotate;
 pub(crate) mod agent;
 pub(crate) mod history;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod cookie_import;
 #[cfg(windows)]
 use windows_webview as native;
@@ -145,7 +145,7 @@ impl BrowserContext {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl BrowserContext {
     /// Whether the browser tabs keep their data here (a profile), so an import lasts.
     pub(crate) fn keeps_data(&self) -> bool {
@@ -162,7 +162,10 @@ impl BrowserContext {
     }
 
     pub(crate) fn persistence_notice(&self) -> Option<&'static str> {
-        self.data.persistence_notice()
+        #[cfg(target_os = "macos")]
+        return self.data.persistence_notice();
+        #[cfg(windows)]
+        return None;
     }
 }
 

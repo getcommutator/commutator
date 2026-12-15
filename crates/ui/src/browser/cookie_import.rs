@@ -2,15 +2,18 @@
 //! the browser tabs' cookie store, only when the person asks, one profile at a
 //! time. Cookie values are credentials: `Cookie` has no `Debug`, nothing here
 //! logs them, and the source databases are read in place (never copied), so
-//! the only place they are written is WebKit's own store.
+//! the only place they are written is the browser tabs' own store.
 //!
 //! Chromium (Chrome, Arc, Brave, Edge, Helium, …): the profile's `Cookies`
-//! SQLite, values AES-128-CBC with a key from the "… Safe Storage" Keychain
-//! item (macOS asks the person once). Firefox and Zen: `cookies.sqlite`, plain.
-//! Safari: `Cookies.binarycookies`, which macOS shows only to an app with Full
-//! Disk Access.
-// ponytail: macOS only; Linux (libsecret/peanuts keys, WebKitGTK's cookie
-// manager) and Windows (DPAPI, WebView2's cookie manager) are what's left.
+//! SQLite. On macOS its values are AES-128-CBC under a key from the "… Safe
+//! Storage" Keychain item (macOS asks the person once); on Windows AES-256-GCM
+//! under the DPAPI-wrapped key in `Local State`, except Chrome 127+'s
+//! app-bound `v20` values, which only the browser itself can open. Firefox and
+//! Zen: `cookies.sqlite`, plain. Safari (macOS): `Cookies.binarycookies`,
+//! which macOS shows only to an app with Full Disk Access.
+// ponytail: macOS and Windows; Linux (libsecret/peanuts keys, a cookie command
+// in the WebKitGTK helper) is what's left.
+#![cfg_attr(windows, allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 
@@ -40,6 +43,7 @@ pub enum SameSite {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(windows, allow(dead_code))]
 enum Engine {
     Chromium {
         service: &'static str,
@@ -53,14 +57,23 @@ enum Engine {
 pub struct Source {
     pub name: &'static str,
     engine: Engine,
-    /// Under the home folder.
+    /// Under the home folder on macOS; on Windows under `%LOCALAPPDATA%` for
+    /// Chromium and `%APPDATA%` for Firefox.
     root: &'static str,
 }
 
 impl Source {
     /// Chromium browsers keep their cookie key in the Keychain, which macOS may ask about.
     pub fn asks_keychain(&self) -> bool {
-        matches!(self.engine, Engine::Chromium { .. })
+        cfg!(target_os = "macos") && matches!(self.engine, Engine::Chromium { .. })
+    }
+
+    fn base(&self) -> Option<PathBuf> {
+        #[cfg(target_os = "macos")]
+        let base = "HOME";
+        #[cfg(windows)]
+        let base = if matches!(self.engine, Engine::Chromium { .. }) { "LOCALAPPDATA" } else { "APPDATA" };
+        std::env::var_os(base).map(PathBuf::from)
     }
 }
 
@@ -68,6 +81,7 @@ const fn chromium(name: &'static str, service: &'static str, account: &'static s
     Source { name, engine: Engine::Chromium { service, account }, root }
 }
 
+#[cfg(target_os = "macos")]
 pub const SOURCES: &[Source] = &[
     chromium("Chrome", "Chrome Safe Storage", "Chrome", "Library/Application Support/Google/Chrome"),
     chromium("Arc", "Arc Safe Storage", "Arc", "Library/Application Support/Arc/User Data"),
@@ -80,6 +94,19 @@ pub const SOURCES: &[Source] = &[
     Source { name: "Safari", engine: Engine::Safari, root: "Library/Containers/com.apple.Safari/Data/Library" },
     Source { name: "Firefox", engine: Engine::Firefox, root: "Library/Application Support/Firefox" },
     Source { name: "Zen", engine: Engine::Firefox, root: "Library/Application Support/zen" },
+];
+
+// Opera keeps a different layout on Windows, and Arc lives in its package; both left out.
+#[cfg(windows)]
+pub const SOURCES: &[Source] = &[
+    chromium("Chrome", "", "", "Google/Chrome/User Data"),
+    chromium("Microsoft Edge", "", "", "Microsoft/Edge/User Data"),
+    chromium("Brave", "", "", "BraveSoftware/Brave-Browser/User Data"),
+    chromium("Helium", "", "", "imput/Helium/User Data"),
+    chromium("Vivaldi", "", "", "Vivaldi/User Data"),
+    chromium("Chromium", "", "", "Chromium/User Data"),
+    Source { name: "Firefox", engine: Engine::Firefox, root: "Mozilla/Firefox" },
+    Source { name: "Zen", engine: Engine::Firefox, root: "zen" },
 ];
 
 /// A profile of a source browser, and its cookie file.
@@ -98,6 +125,8 @@ pub enum ImportError {
     KeychainDenied(&'static str),
     KeychainMissing(&'static str),
     FullDiskAccess,
+    /// Windows Chrome 127+ and its kin: every value is app-bound (`v20`).
+    AppBound(&'static str),
     Read(String),
 }
 
@@ -107,6 +136,7 @@ impl std::fmt::Display for ImportError {
             Self::KeychainDenied(item) => write!(f, "Keychain access to \u{201c}{item}\u{201d} was denied. Import again and choose Allow when macOS asks."),
             Self::KeychainMissing(item) => write!(f, "The Keychain has no \u{201c}{item}\u{201d}. Open the browser once, then import again."),
             Self::FullDiskAccess => write!(f, "Reading Safari's cookies needs Full Disk Access for Commutator. Turn it on in System Settings, reopen Commutator if asked, then import again."),
+            Self::AppBound(name) => write!(f, "{name} on Windows locks its cookies to itself (app-bound encryption), so no other app can read them. Sign in here, or import from Firefox, Zen or Helium."),
             Self::Read(why) => write!(f, "Couldn't read the cookies: {why}"),
         }
     }
@@ -120,15 +150,16 @@ pub struct Imported {
 
 /// The installed source browsers with their profiles that have a cookie file.
 pub fn installed() -> Vec<(Source, Vec<Profile>)> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return Vec::new();
-    };
     SOURCES
         .iter()
-        .map(|source| (*source, profiles(source, &home.join(source.root))))
+        .filter_map(|source| Some((*source, profiles(source, &source.base()?.join(source.root)))))
         .filter(|(_, profiles)| !profiles.is_empty())
         .collect()
 }
+
+/// macOS's EPERM: what TCC answers without Full Disk Access (EACCES is a plain
+/// permission Full Disk Access can't fix).
+const EPERM: i32 = 1;
 
 fn profiles(source: &Source, root: &Path) -> Vec<Profile> {
     match source.engine {
@@ -143,18 +174,40 @@ fn profiles(source: &Source, root: &Path) -> Vec<Profile> {
     .map(|mut p| {
         // stat works without Full Disk Access; opening is what TCC refuses.
         p.needs_full_disk_access = source.engine == Engine::Safari
-            && std::fs::File::open(&p.file).is_err_and(|e| e.raw_os_error() == Some(libc::EPERM));
-        // Safari writes its jar whole, so an open Safari doesn't matter.
-        p.running = match source.engine {
-            Engine::Chromium { .. } => lock_held(&root.join("SingletonLock"), '-'),
-            Engine::Firefox => p.file.parent().is_some_and(|dir| lock_held(&dir.join("lock"), ':')),
-            Engine::Safari => false,
-        };
+            && std::fs::File::open(&p.file).is_err_and(|e| e.raw_os_error() == Some(EPERM));
+        p.running = running(source.engine, root, &p.file);
         p
     })
     .collect()
 }
 
+#[cfg(target_os = "macos")]
+fn running(engine: Engine, root: &Path, file: &Path) -> bool {
+    // Safari writes its jar whole, so an open Safari doesn't matter.
+    match engine {
+        Engine::Chromium { .. } => lock_held(&root.join("SingletonLock"), '-'),
+        Engine::Firefox => file.parent().is_some_and(|dir| lock_held(&dir.join("lock"), ':')),
+        Engine::Safari => false,
+    }
+}
+
+/// On Windows a running Chromium holds its cookie file, and Firefox its
+/// profile's `parent.lock`, without sharing: opening one is refused.
+#[cfg(windows)]
+fn running(engine: Engine, _: &Path, file: &Path) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let held = match engine {
+        Engine::Firefox => file.with_file_name("parent.lock"),
+        _ => file.to_path_buf(),
+    };
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(engine == Engine::Firefox)
+        .open(held)
+        .is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+}
+
+#[cfg(target_os = "macos")]
 /// Whether a browser's lock symlink names a live process: Chromium's
 /// `SingletonLock` points at `host-pid`, Firefox's `lock` at `address:+pid`.
 // ponytail: the host part isn't compared; a home shared between Macs is rare.
@@ -301,14 +354,23 @@ pub fn read(source: &Source, profile: &Profile) -> Result<Imported, ImportError>
     let read_error = |e: rusqlite::Error| ImportError::Read(e.to_string());
     match source.engine {
         Engine::Chromium { service, account } => {
-            let key = keychain_key(service, account)?;
-            read_chromium(&profile.file, &key).map_err(read_error)
+            #[cfg(target_os = "macos")]
+            let key = Key::Cbc(keychain_key(service, account)?);
+            #[cfg(windows)]
+            let key = {
+                let _ = (service, account);
+                Key::Gcm(windows_key(&profile.file)?)
+            };
+            let imported = read_chromium(&profile.file, &key).map_err(read_error)?;
+            if cfg!(windows) && imported.cookies.is_empty() && imported.skipped > 0 {
+                return Err(ImportError::AppBound(source.name));
+            }
+            Ok(imported)
         }
         Engine::Firefox => read_firefox(&profile.file).map_err(read_error),
         Engine::Safari => {
             let bytes = std::fs::read(&profile.file).map_err(|e| match e.raw_os_error() {
-                // TCC answers EPERM; EACCES is a plain permission Full Disk Access can't fix.
-                Some(libc::EPERM) => ImportError::FullDiskAccess,
+                Some(EPERM) => ImportError::FullDiskAccess,
                 _ => ImportError::Read(e.to_string()),
             })?;
             let cookies = parse_binary_cookies(&bytes)
@@ -321,6 +383,7 @@ pub fn read(source: &Source, profile: &Profile) -> Result<Imported, ImportError>
 pub const FULL_DISK_ACCESS_SETTINGS: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
 
+#[cfg(target_os = "macos")]
 fn keychain_key(service: &'static str, account: &str) -> Result<[u8; 16], ImportError> {
     let secret = security_framework::passwords::get_generic_password(service, account).map_err(|e| {
         match e.code() {
@@ -329,6 +392,58 @@ fn keychain_key(service: &'static str, account: &str) -> Result<[u8; 16], Import
         }
     })?;
     Ok(chromium_key(&secret))
+}
+
+/// Windows OSCrypt's key: `Local State`'s `os_crypt.encrypted_key`, base64 of
+/// "DPAPI" and the key wrapped for this Windows user.
+#[cfg(windows)]
+fn windows_key(cookies: &Path) -> Result<[u8; 32], ImportError> {
+    use base64::Engine as _;
+    let unreadable = || ImportError::Read("the browser's Local State has no cookie key Windows can unlock".into());
+    let state = cookies
+        .ancestors()
+        .map(|dir| dir.join("Local State"))
+        .find(|file| file.is_file())
+        .ok_or_else(unreadable)?;
+    let state: serde_json::Value = std::fs::read(&state)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(unreadable)?;
+    let wrapped = state["os_crypt"]["encrypted_key"]
+        .as_str()
+        .and_then(|key| base64::engine::general_purpose::STANDARD.decode(key).ok())
+        .ok_or_else(unreadable)?;
+    let wrapped = wrapped.strip_prefix(b"DPAPI").ok_or_else(unreadable)?;
+    dpapi_unprotect(wrapped)
+        .and_then(|key| <[u8; 32]>::try_from(key.as_slice()).ok())
+        .ok_or_else(unreadable)
+}
+
+#[cfg(windows)]
+fn dpapi_unprotect(data: &[u8]) -> Option<Vec<u8>> {
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptUnprotectData},
+    };
+    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
+    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    unsafe {
+        let ok = CryptUnprotectData(
+            &input,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            &mut output,
+        );
+        if ok == 0 || output.pbData.is_null() {
+            return None;
+        }
+        let key = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        LocalFree(output.pbData.cast());
+        Some(key)
+    }
 }
 
 /// OSCrypt's macOS key: PBKDF2-HMAC-SHA1 of the Keychain secret, "saltysalt", 1003 rounds.
@@ -364,7 +479,13 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
 /// Chromium's time: microseconds since 1601.
 const WINDOWS_EPOCH_OFFSET: f64 = 11_644_473_600.0;
 
-fn read_chromium(path: &Path, key: &[u8; 16]) -> rusqlite::Result<Imported> {
+/// A Chromium cookie key: macOS's AES-128-CBC one, or Windows' AES-256-GCM one.
+enum Key {
+    Cbc([u8; 16]),
+    Gcm([u8; 32]),
+}
+
+fn read_chromium(path: &Path, key: &Key) -> rusqlite::Result<Imported> {
     let db = open(path)?;
     let mut imported = Imported { cookies: Vec::new(), skipped: 0 };
     // Chromium razes a damaged jar to an empty file and rebuilds it later.
@@ -419,20 +540,32 @@ fn read_chromium(path: &Path, key: &[u8; 16]) -> rusqlite::Result<Imported> {
     Ok(imported)
 }
 
-/// macOS OSCrypt: `v10` + AES-128-CBC with an IV of 16 spaces. Database
-/// version 24 on prefixes the plaintext with SHA-256 of the cookie's host.
-fn decrypt_chromium(encrypted: &[u8], key: &[u8; 16], host: &str, version: i64) -> Option<String> {
+/// macOS OSCrypt: `v10` + AES-128-CBC with an IV of 16 spaces (no prefix:
+/// plain). Windows: `v10` + a 12-byte nonce + AES-256-GCM; `v20` is
+/// app-bound. Database version 24 on prefixes the plaintext with SHA-256 of
+/// the cookie's host.
+fn decrypt_chromium(encrypted: &[u8], key: &Key, host: &str, version: i64) -> Option<String> {
     use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
-    let plain;
     let mut buffer;
-    if let Some(payload) = encrypted.strip_prefix(b"v10").or_else(|| encrypted.strip_prefix(b"v11")) {
-        buffer = payload.to_vec();
-        plain = cbc::Decryptor::<aes::Aes128>::new(key.into(), &[b' '; 16].into())
-            .decrypt_padded_mut::<Pkcs7>(&mut buffer)
-            .ok()?;
-    } else {
-        plain = encrypted;
-    }
+    let plain: &[u8] = match key {
+        Key::Cbc(key) => match encrypted.strip_prefix(b"v10").or_else(|| encrypted.strip_prefix(b"v11")) {
+            Some(payload) => {
+                buffer = payload.to_vec();
+                cbc::Decryptor::<aes::Aes128>::new(key.into(), &[b' '; 16].into())
+                    .decrypt_padded_mut::<Pkcs7>(&mut buffer)
+                    .ok()?
+            }
+            None => encrypted,
+        },
+        Key::Gcm(key) => {
+            use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+            let (nonce, sealed) = encrypted.strip_prefix(b"v10")?.split_at_checked(12)?;
+            buffer = sealed.to_vec();
+            let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).ok()?);
+            key.open_in_place(Nonce::try_assume_unique_for_key(nonce).ok()?, Aad::empty(), &mut buffer)
+                .ok()?
+        }
+    };
     let plain = if version >= 24 {
         plain.strip_prefix(Sha256::digest(host.as_bytes()).as_slice())?
     } else {
@@ -581,7 +714,7 @@ mod tests {
             db.execute(insert, rusqlite::params![host, name, value, enc, expires, same_site, partition]).unwrap();
         }
         drop(db);
-        let read = read_chromium(&chrome, &key).unwrap();
+        let read = read_chromium(&chrome, &Key::Cbc(key)).unwrap();
         assert_eq!(read.skipped, 2);
         let [sid, plain] = &read.cookies[..] else { panic!("two cookies") };
         assert_eq!((sid.domain.as_str(), sid.name.as_str(), sid.value.as_str()), (".example.test", "sid", "fixture-value"));
@@ -589,6 +722,20 @@ mod tests {
         assert_eq!(sid.expires, Some(2_000_000_000.0));
         assert_eq!((plain.value.as_str(), plain.expires.is_none()), ("open", true));
         assert!(plain.same_site == SameSite::Strict);
+
+        // Windows: v10 + nonce + AES-256-GCM, host-bound too; v20 (app-bound) is skipped.
+        let gcm = [7u8; 32];
+        let sealed = {
+            use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+            let mut data = Sha256::digest(b".example.test").to_vec();
+            data.extend_from_slice(b"windows-value");
+            let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &gcm).unwrap());
+            key.seal_in_place_append_tag(Nonce::assume_unique_for_key([3; 12]), Aad::empty(), &mut data).unwrap();
+            [b"v10".as_slice(), &[3; 12], &data].concat()
+        };
+        assert_eq!(decrypt_chromium(&sealed, &Key::Gcm(gcm), ".example.test", 24).as_deref(), Some("windows-value"));
+        assert!(decrypt_chromium(&sealed, &Key::Gcm([8; 32]), ".example.test", 24).is_none());
+        assert!(decrypt_chromium(&[b"v20".as_slice(), &sealed[3..]].concat(), &Key::Gcm(gcm), ".example.test", 24).is_none());
 
         let firefox = dir.path().join("cookies.sqlite");
         let db = Connection::open(&firefox).unwrap();
@@ -638,12 +785,15 @@ mod tests {
 
         assert_eq!(unexpired(safari, 2_000_000_001.0).len(), 0);
 
-        let lock = dir.path().join("SingletonLock");
-        std::os::unix::fs::symlink(format!("host-{}", std::process::id()), &lock).unwrap();
-        assert!(lock_held(&lock, '-'));
-        let stale = dir.path().join("lock");
-        std::os::unix::fs::symlink("127.0.0.1:+999999999", &stale).unwrap();
-        assert!(!lock_held(&stale, ':'));
+        #[cfg(target_os = "macos")]
+        {
+            let lock = dir.path().join("SingletonLock");
+            std::os::unix::fs::symlink(format!("host-{}", std::process::id()), &lock).unwrap();
+            assert!(lock_held(&lock, '-'));
+            let stale = dir.path().join("lock");
+            std::os::unix::fs::symlink("127.0.0.1:+999999999", &stale).unwrap();
+            assert!(!lock_held(&stale, ':'));
+        }
 
         let ini = "[Install123]\nDefault=Profiles/x\n[Profile0]\nName=default-release\nIsRelative=1\nPath=Profiles/abc.default\n[Profile1]\nName=Escape\nIsRelative=1\nPath=../../etc\n";
         let found = firefox_profiles(ini, Path::new("/ff"));
