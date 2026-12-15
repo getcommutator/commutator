@@ -1349,8 +1349,8 @@ fn place_user(u: &UserBubble, px: Px, x: f32, y: f32, cw: f32, out: Option<&mut 
     let attach_h = (files_y + u.files.len() as f32 * (pill_h + gap) - gap).max(0.0);
     let thumbs_h = if attach_h > 0.0 { attach_h + if bubble_h > 0.0 { px.v(8.0) } else { 0.0 } } else { 0.0 };
     let caption_h = u.sender.as_ref().map_or(0.0, |c| c.lh + px.v(CAPTION_GAP));
-    // The guest badge: a pill whose centre is the bubble's top-left corner,
-    // so half of it rides above the bubble.
+    // The guest badge: a pill half its height above and half its height left
+    // of the bubble's top-left corner, so the corner is its left end's centre.
     let badge_icon = px.v(12.0);
     let badge = u.guest.as_ref().filter(|_| bubble_h > 0.0).map(|g| {
         let name_w = g.p.max_content_width().ceil().min(max_w * 0.6);
@@ -1394,7 +1394,7 @@ fn place_user(u: &UserBubble, px: Px, x: f32, y: f32, cw: f32, out: Option<&mut 
         out.fill(bx, by, bubble_w, bubble_h, px.v(BUBBLE_RADIUS).min(bubble_h / 2.0), ColorRole::UserBubble);
         place_text_lines(&u.text, bx + pad_x, by + pad_y, text_w, shown, px, out);
         if let Some((g, name_w, bw, bh)) = badge {
-            let gx = (bx - bw / 2.0).max(x);
+            let gx = (bx - bh / 2.0).max(x);
             let gy = by - bh / 2.0;
             out.fill(gx, gy, bw, bh, bh / 2.0, ColorRole::UserBubble);
             out.hairline(gx, gy, bw, bh, bh / 2.0, ColorRole::Rule);

@@ -8477,8 +8477,11 @@ impl Transcript {
                     );
                 }
                 if !text.is_empty() {
-                    // A guest's badge is centred on the bubble's top-left
-                    // corner: a zero-size box there centres it on that point.
+                    // A guest's badge sits on the bubble's top-left corner, half
+                    // its height above and half its height to the left: the
+                    // corner is the centre of its rounded left end. A zero-size
+                    // box there centres it vertically.
+                    let badge_h = 20.0;
                     let badge = guest.map(|name| {
                         div()
                             .absolute()
@@ -8487,15 +8490,15 @@ impl Transcript {
                             .size_0()
                             .flex()
                             .items_center()
-                            .justify_center()
                             .child(
                                 div()
                                     .flex_none()
+                                    .ml(px(-badge_h / 2.0))
+                                    .h(px(badge_h))
                                     .flex()
                                     .items_center()
                                     .gap(px(4.0))
                                     .px(px(7.0))
-                                    .py(px(2.0))
                                     .rounded_full()
                                     .bg(theme.surface)
                                     .border_1()

@@ -205,10 +205,10 @@ fn a_guests_name_is_a_badge_on_the_bubbles_corner() {
     let d = frame.display(0).unwrap();
     assert!(d.text.contains("hi there") && d.text.contains("Ann"), "{}", d.text);
     assert_eq!(frame.message_text(0).as_deref(), Some("hi there"));
-    // The badge's fill is centred on the bubble's top-left corner.
+    // The bubble's top-left corner is the centre of the badge's left end.
     let mut fills = d.boxes.iter().filter(|b| b.color == display::ColorRole::UserBubble);
     let (bubble, badge) = (fills.next().unwrap(), fills.next().unwrap());
-    let (cx, cy) = (badge.x + badge.w / 2.0, badge.y + badge.h / 2.0);
+    let (cx, cy) = (badge.x + badge.h / 2.0, badge.y + badge.h / 2.0);
     assert!((cx - bubble.x).abs() < 1.0 && (cy - bubble.y).abs() < 1.0, "{bubble:?} {badge:?}");
     assert!(d.widgets.iter().any(|w| matches!(&w.kind, display::WidgetKind::Icon { name, .. } if name == "person")));
 }

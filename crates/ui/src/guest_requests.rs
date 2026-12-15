@@ -113,7 +113,7 @@ impl Composer {
         let chat_id = self.guest_share.chat_id.clone()?;
         let theme = Theme::of(cx).clone();
         let until = chrono::DateTime::from_timestamp_millis(view.expires_at)
-            .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
+            .map(|at| until_label(at.with_timezone(&chrono::Local), chrono::Local::now()))
             .unwrap_or_default();
         let (who, when) = match &view.guest_name {
             Some(name) => (name.clone(), format!("until {until}")),
@@ -287,5 +287,29 @@ impl Composer {
                 .child(crate::frost::frosted(crate::queue::PANEL_RADIUS, crate::frost::MENU_BLUR, surface))
                 .into_any_element(),
         )
+    }
+}
+
+/// When a link ends, as the tray says it: `18:01` today, `tomorrow 18:01`,
+/// else the date too.
+fn until_label(at: chrono::DateTime<chrono::Local>, now: chrono::DateTime<chrono::Local>) -> String {
+    let time = at.format("%H:%M");
+    match (at.date_naive() - now.date_naive()).num_days() {
+        0 => time.to_string(),
+        1 => format!("tomorrow {time}"),
+        _ => format!("{} {time}", at.format("%b %-d")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+
+    #[test]
+    fn a_link_ending_tomorrow_says_so() {
+        let at = |d, h| chrono::Local.with_ymd_and_hms(2026, 12, d, h, 1, 0).unwrap();
+        assert_eq!(super::until_label(at(15, 18), at(15, 9)), "18:01");
+        assert_eq!(super::until_label(at(16, 18), at(15, 19)), "tomorrow 18:01");
+        assert_eq!(super::until_label(at(18, 18), at(15, 19)), "Dec 18 18:01");
     }
 }
