@@ -201,10 +201,10 @@
     const atBottom = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
     document.title = view.title + " · Commutator";
     $("title").textContent = view.title;
-    const until = new Date(view.expiresAt).toLocaleString([], { hour: "2-digit", minute: "2-digit", weekday: "short" });
-    $("status").textContent = "as " + view.guestName;
-    $("hint").textContent = (view.autoSend ? "Your messages go straight to the agent"
-      : "The host sees your message before the agent does") + " · link valid until " + until;
+    // ponytail: time only; a link lasts at most 24 hours.
+    const until = new Date(view.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    $("status").textContent = "as " + view.guestName + " · until " + until;
+    $("hint").textContent = view.autoSend ? "Goes straight to the agent" : "The host reads it first";
     const next = new Map(), children = [];
     const keep = (id, data, make) => {
       const key = JSON.stringify(data), old = rows.get(id);
