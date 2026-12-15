@@ -60,6 +60,8 @@ pub struct Source {
     /// Under the home folder on macOS; on Windows under `%LOCALAPPDATA%` for
     /// Chromium and `%APPDATA%` for Firefox.
     root: &'static str,
+    /// The macOS app's bundle id, for its icon.
+    bundle: &'static str,
 }
 
 impl Source {
@@ -77,36 +79,36 @@ impl Source {
     }
 }
 
-const fn chromium(name: &'static str, service: &'static str, account: &'static str, root: &'static str) -> Source {
-    Source { name, engine: Engine::Chromium { service, account }, root }
+const fn chromium(name: &'static str, service: &'static str, account: &'static str, root: &'static str, bundle: &'static str) -> Source {
+    Source { name, engine: Engine::Chromium { service, account }, root, bundle }
 }
 
 #[cfg(target_os = "macos")]
 pub const SOURCES: &[Source] = &[
-    chromium("Chrome", "Chrome Safe Storage", "Chrome", "Library/Application Support/Google/Chrome"),
-    chromium("Arc", "Arc Safe Storage", "Arc", "Library/Application Support/Arc/User Data"),
-    chromium("Brave", "Brave Safe Storage", "Brave", "Library/Application Support/BraveSoftware/Brave-Browser"),
-    chromium("Microsoft Edge", "Microsoft Edge Safe Storage", "Microsoft Edge", "Library/Application Support/Microsoft Edge"),
-    chromium("Helium", "Helium Storage Key", "Helium", "Library/Application Support/net.imput.helium"),
-    chromium("Vivaldi", "Vivaldi Safe Storage", "Vivaldi", "Library/Application Support/Vivaldi"),
-    chromium("Opera", "Opera Safe Storage", "Opera", "Library/Application Support/com.operasoftware.Opera"),
-    chromium("Chromium", "Chromium Safe Storage", "Chromium", "Library/Application Support/Chromium"),
-    Source { name: "Safari", engine: Engine::Safari, root: "Library/Containers/com.apple.Safari/Data/Library" },
-    Source { name: "Firefox", engine: Engine::Firefox, root: "Library/Application Support/Firefox" },
-    Source { name: "Zen", engine: Engine::Firefox, root: "Library/Application Support/zen" },
+    chromium("Chrome", "Chrome Safe Storage", "Chrome", "Library/Application Support/Google/Chrome", "com.google.Chrome"),
+    chromium("Arc", "Arc Safe Storage", "Arc", "Library/Application Support/Arc/User Data", "company.thebrowser.Browser"),
+    chromium("Brave", "Brave Safe Storage", "Brave", "Library/Application Support/BraveSoftware/Brave-Browser", "com.brave.Browser"),
+    chromium("Microsoft Edge", "Microsoft Edge Safe Storage", "Microsoft Edge", "Library/Application Support/Microsoft Edge", "com.microsoft.edgemac"),
+    chromium("Helium", "Helium Storage Key", "Helium", "Library/Application Support/net.imput.helium", "net.imput.helium"),
+    chromium("Vivaldi", "Vivaldi Safe Storage", "Vivaldi", "Library/Application Support/Vivaldi", "com.vivaldi.Vivaldi"),
+    chromium("Opera", "Opera Safe Storage", "Opera", "Library/Application Support/com.operasoftware.Opera", "com.operasoftware.Opera"),
+    chromium("Chromium", "Chromium Safe Storage", "Chromium", "Library/Application Support/Chromium", "org.chromium.Chromium"),
+    Source { name: "Safari", engine: Engine::Safari, root: "Library/Containers/com.apple.Safari/Data/Library", bundle: "com.apple.Safari" },
+    Source { name: "Firefox", engine: Engine::Firefox, root: "Library/Application Support/Firefox", bundle: "org.mozilla.firefox" },
+    Source { name: "Zen", engine: Engine::Firefox, root: "Library/Application Support/zen", bundle: "app.zen-browser.zen" },
 ];
 
 // Opera keeps a different layout on Windows, and Arc lives in its package; both left out.
 #[cfg(windows)]
 pub const SOURCES: &[Source] = &[
-    chromium("Chrome", "", "", "Google/Chrome/User Data"),
-    chromium("Microsoft Edge", "", "", "Microsoft/Edge/User Data"),
-    chromium("Brave", "", "", "BraveSoftware/Brave-Browser/User Data"),
-    chromium("Helium", "", "", "imput/Helium/User Data"),
-    chromium("Vivaldi", "", "", "Vivaldi/User Data"),
-    chromium("Chromium", "", "", "Chromium/User Data"),
-    Source { name: "Firefox", engine: Engine::Firefox, root: "Mozilla/Firefox" },
-    Source { name: "Zen", engine: Engine::Firefox, root: "zen" },
+    chromium("Chrome", "", "", "Google/Chrome/User Data", ""),
+    chromium("Microsoft Edge", "", "", "Microsoft/Edge/User Data", ""),
+    chromium("Brave", "", "", "BraveSoftware/Brave-Browser/User Data", ""),
+    chromium("Helium", "", "", "imput/Helium/User Data", ""),
+    chromium("Vivaldi", "", "", "Vivaldi/User Data", ""),
+    chromium("Chromium", "", "", "Chromium/User Data", ""),
+    Source { name: "Firefox", engine: Engine::Firefox, root: "Mozilla/Firefox", bundle: "" },
+    Source { name: "Zen", engine: Engine::Firefox, root: "zen", bundle: "" },
 ];
 
 /// A profile of a source browser, and its cookie file.
@@ -146,6 +148,31 @@ pub struct Imported {
     pub cookies: Vec<Cookie>,
     /// Ones that couldn't be decrypted, or are partitioned (no place for them here).
     pub skipped: usize,
+}
+
+/// The browser app's icon, 64 px square, as a PNG; `None` when the app isn't
+/// installed (its profiles can outlive it) or off macOS.
+pub fn icon_png(source: &Source) -> Option<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2::AnyThread;
+        use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSWorkspace};
+        use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+        let workspace = NSWorkspace::sharedWorkspace();
+        let app = workspace.URLForApplicationWithBundleIdentifier(&NSString::from_str(source.bundle))?;
+        let path = app.path()?;
+        let image = workspace.iconForFile(&path);
+        let mut rect = NSRect::new(NSPoint::ZERO, NSSize::new(64.0, 64.0));
+        let cg = image.CGImageForProposedRect_context_hints(&mut rect, None, None)?;
+        let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg);
+        let png = rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())?;
+        Some(png.to_vec())
+    }
+    #[cfg(windows)]
+    {
+        let _ = source.bundle;
+        None
+    }
 }
 
 /// The installed source browsers with their profiles that have a cookie file.
@@ -482,6 +509,7 @@ const WINDOWS_EPOCH_OFFSET: f64 = 11_644_473_600.0;
 /// A Chromium cookie key: macOS's AES-128-CBC one, or Windows' AES-256-GCM one.
 enum Key {
     Cbc([u8; 16]),
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Gcm([u8; 32]),
 }
 
