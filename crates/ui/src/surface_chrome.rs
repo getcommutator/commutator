@@ -266,13 +266,20 @@ pub(crate) fn tab_strip_region(
     scroll: &gpui::ScrollHandle,
     _theme: &Theme,
 ) -> gpui::AnyElement {
+    // The strips sit in titlebar drag regions. Windows asks the window's
+    // control hitboxes on every click, and a tab's `block_mouse_except_scroll`
+    // doesn't end that hit test: the drag region still counts, Windows answers
+    // HTCAPTION and starts a window move that swallows the click (tabs and `+`
+    // did nothing there). A BlockMouse box around the strip ends it, below the
+    // strip's own scroll hitbox, so a wheel still scrolls the tabs; the empty
+    // titlebar past the strip still drags.
     let region = div()
         .relative()
         .min_w_0()
         .size_full()
         .flex()
         .items_center()
-        .child(strip);
+        .child(div().min_w_0().flex().occlude().child(strip));
     crate::edge_fade::edge_faded(TAB_STRIP_FADE, false, false, region)
         .fade_left(true)
         .fade_right(true)
