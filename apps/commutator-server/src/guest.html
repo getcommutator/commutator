@@ -37,7 +37,10 @@
   header h1 { flex: 1; margin: 0; font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   header small { color: var(--faint); font-size: 12.5px; white-space: nowrap; }
 
-  main { flex: 1; overflow-y: auto; }
+  /* The footer lives in main, sticky at its bottom: the chat scrolls under
+     the composer, fading out above it, and its last line still clears it. */
+  main { flex: 1; overflow-y: auto; display: flex; flex-direction: column; }
+  main > .wrap:first-child { flex: 1 0 auto; width: 100%; }
   .wrap { max-width: 760px; margin: 0 auto; padding: 0 20px; }
   #log { padding: 28px 0 12px; }
   #log:empty { display: none; }
@@ -106,7 +109,7 @@
   /* Composer: the desktop's card, its input above a bar with + and Send.
      Trays (the guest's waiting messages) sit above it, a step narrower,
      tucked under its top edge. */
-  footer { flex: none; padding: 8px 0 14px; }
+  footer { position: sticky; bottom: 0; flex: none; padding: 28px 0 14px; background: linear-gradient(to bottom, transparent, var(--bg) 28px); }
   .stack { position: relative; }
   .tray { margin: 0 14px -18px; padding: 4px 4px 22px; background: var(--card); border: 1px solid var(--line); border-bottom: 0; border-radius: 16px 16px 0 0; }
   .tray-head { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; font-size: 13px; color: var(--faint); }
@@ -118,8 +121,7 @@
   .tray-row .files { color: var(--faint); }
   .icon-btn { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 7px; background: none; color: var(--faint); }
   .icon-btn:hover { background: var(--raised); color: var(--text); }
-  .composer { position: relative; background: var(--composer); border: 1px solid var(--line); border-radius: 24px; padding: 12px 10px 8px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.08); transition: border-color .15s; }
-  .composer:focus-within { border-color: var(--faint); }
+  .composer { position: relative; background: var(--composer); border: 1px solid var(--line); border-radius: 24px; padding: 12px 10px 8px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.08); }
   .composer.drop { border-color: var(--accent); border-style: dashed; }
   .composer textarea { display: block; width: 100%; min-height: 24px; max-height: 40vh; margin: 0; padding: 0 6px 0 0; border: 0; outline: 0; resize: none; background: none; color: var(--text); font: 15px/24px var(--sans); }
   .composer textarea::placeholder { color: var(--faint); }
@@ -146,9 +148,18 @@
   .join h2 { margin: 16px 0 6px; font-size: 19px; font-weight: 600; }
   .join p { margin: 0 0 20px; color: var(--muted); font-size: 14px; }
   .join input { width: 100%; font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; outline: 0; }
-  .join input:focus { border-color: var(--faint); }
   .join button { width: 100%; margin-top: 10px; border: 0; border-radius: 12px; padding: 10px; background: var(--accent); color: var(--on-accent); font-weight: 500; }
   .join button:disabled { opacity: .5; }
+  /* Squircles where the browser draws them (postcss-smooth-corners' rule:
+     corner-shape squircle at 1.715x the radius); round corners elsewhere. */
+  @supports (corner-shape: squircle) {
+    .composer, .bubble, .tray, .tile, .shots a, .code, .prose pre.math, .join input, .join button { corner-shape: squircle; }
+    .composer { border-radius: 41px; }
+    .bubble { border-radius: 31px; }
+    .tray { border-radius: 27px 27px 0 0; }
+    .tile, .shots a, .code, .prose pre.math { border-radius: 21px; }
+    .join input, .join button { border-radius: 21px; }
+  }
 </style>
 </head>
 <body>
@@ -165,7 +176,6 @@
     <div id="log"></div>
     <p id="note">Connecting…</p>
   </div>
-</main>
 <footer id="footer" hidden>
   <div class="wrap">
     <div class="stack">
@@ -187,6 +197,7 @@
     <p class="hint" id="hint"></p>
   </div>
 </footer>
+</main>
 <script src="/guest.js"></script>
 </body>
 </html>
