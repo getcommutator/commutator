@@ -4,13 +4,48 @@
 //! Send automatically on, the host's engine sends each one as it comes.
 //! The link itself is made from the chat menu (Share with guest).
 
+use std::time::Duration;
+
 use gpui::{AnyElement, Context, ElementId, SharedString, Task, div, prelude::*, px};
 use serde::Deserialize;
 
 use commutator_rpc::methods;
 
-use crate::composer::Composer;
+use crate::composer::{Composer, QUEUE_COMPOSER_OVERLAP};
+use crate::icons::{self, icon};
 use crate::theme::Theme;
+use crate::tooltip::text_tooltip;
+
+// The Todo and background trays' measures, so the stack reads as one.
+const ROW_HEIGHT: f32 = 32.0;
+const ROW_PAD_X: f32 = 8.0;
+const TEXT_SIZE: f32 = 12.5;
+const ACTION_SIZE: f32 = 24.0;
+const SIDE_INSET: f32 = 16.0;
+const TOOLTIP_DELAY: Duration = Duration::from_millis(350);
+
+fn icon_action(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    label: &'static str,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .size(px(ACTION_SIZE))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.element_hover))
+        .tooltip(text_tooltip(label))
+        .tooltip_show_delay(TOOLTIP_DELAY)
+        .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
+}
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,21 +70,6 @@ pub(crate) struct GuestShareWatch {
     chat_id: Option<String>,
     view: Option<GuestShareView>,
     _task: Option<Task<()>>,
-}
-
-fn button(id: impl Into<ElementId>, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .px(px(8.0))
-        .py(px(2.0))
-        .rounded(px(5.0))
-        .cursor_pointer()
-        .text_xs()
-        .text_color(theme.text)
-        .bg(crate::theme::ink(0.06))
-        .hover(|style| style.bg(crate::theme::ink(0.12)))
-        .child(label)
 }
 
 impl Composer {
@@ -99,8 +119,9 @@ impl Composer {
         .detach();
     }
 
-    /// The strip, or `None` when the open chat isn't shared.
-    pub(crate) fn render_guest_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The tray, or `None` when the open chat isn't shared. It tops the
+    /// composer's tray stack, one step narrower than the `trays_below` under it.
+    pub(crate) fn render_guest_panel(&mut self, trays_below: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.follow_guest_share(cx);
         let view = self.guest_share.view.clone()?;
         let chat_id = self.guest_share.chat_id.clone()?;
@@ -108,56 +129,70 @@ impl Composer {
         let until = chrono::DateTime::from_timestamp_millis(view.expires_at)
             .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
             .unwrap_or_default();
-        let name = view.guest_name.clone().unwrap_or_else(|| "Guest".into());
-        let heading = match &view.guest_name {
-            Some(name) => format!("Shared with {name} until {until}"),
-            None => format!("Guest link not opened yet · valid until {until}"),
+        let (who, when) = match &view.guest_name {
+            Some(name) => (name.clone(), format!("until {until}")),
+            None => ("Guest link".to_owned(), format!("not opened yet · until {until}")),
         };
-        let stop_chat = chat_id.clone();
+
         let auto_chat = chat_id.clone();
         let auto_on = view.auto_send;
-        let auto = button("guest-auto-send", if auto_on { "Auto-send on" } else { "Send automatically" }, &theme)
-            .when(auto_on, |b| b.bg(crate::theme::ink(0.16)))
-            .tooltip(crate::tooltip::text_tooltip(if auto_on {
-                "The guest's messages go straight to the agent. Click to hold them for Send again."
+        let auto = div()
+            .id("guest-auto-send")
+            .role(gpui::Role::Switch)
+            .aria_label("Auto-send")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .pl(px(8.0))
+            .cursor_pointer()
+            .text_size(px(TEXT_SIZE))
+            .text_color(theme.text_faint)
+            .tooltip(text_tooltip(if auto_on {
+                "The guest's messages go straight to the agent. Turn off to hold them for Send."
             } else {
-                "Send the guest's messages to the agent as they come, with this chat's permissions."
+                "Send the guest's messages to the agent as they arrive, with this chat's permissions."
             }))
+            .tooltip_show_delay(TOOLTIP_DELAY)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.guest_call(
                     methods::SET_GUEST_AUTO_SEND,
                     serde_json::json!({ "chatId": auto_chat, "on": !auto_on }),
                     cx,
                 )
-            }));
-        let mut panel = div()
+            }))
+            .child("Auto-send")
+            .child(crate::settings::widgets::toggle_switch(&theme, auto_on, "guest-auto-send"));
+
+        let stop_chat = chat_id.clone();
+        let stop = icon_action("guest-stop", icons::CLOSE, "Stop sharing", &theme).on_click(cx.listener(
+            move |this, _, _, cx| {
+                this.guest_call(methods::STOP_GUEST_SHARE, serde_json::json!({ "chatId": stop_chat }), cx)
+            },
+        ));
+
+        let header = div()
+            .h(px(ROW_HEIGHT))
+            .px(px(ROW_PAD_X))
             .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .p(px(8.0))
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(crate::popover::surface_bg(&theme))
+            .items_center()
+            .gap(px(8.0))
+            .child(icon(icons::LUCIDE_USERS).size(px(14.0)).text_color(theme.text_muted))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .text_xs()
-                    .text_color(theme.text_muted)
-                    .child(div().flex_1().child(SharedString::from(heading)))
-                    .child(auto)
-                    .child(button("guest-stop", "Stop sharing", &theme).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.guest_call(
-                                methods::STOP_GUEST_SHARE,
-                                serde_json::json!({ "chatId": stop_chat }),
-                                cx,
-                            )
-                        },
-                    ))),
-            );
+                    .items_baseline()
+                    .gap(px(6.0))
+                    .text_size(px(TEXT_SIZE))
+                    .child(div().flex_none().font_weight(gpui::FontWeight::MEDIUM).text_color(theme.text).child(who))
+                    .child(div().min_w_0().truncate().text_color(theme.text_faint).child(when)),
+            )
+            .child(auto)
+            .child(stop);
+
+        let mut surface = crate::queue::queue_panel_surface(&theme, cx.has_active_drag()).child(header);
         for request in view.requests {
             let resolve = |send: bool| {
                 let chat_id = chat_id.clone();
@@ -170,34 +205,69 @@ impl Composer {
                     )
                 })
             };
-            panel = panel.child(
+            let send = div()
+                .id(SharedString::from(format!("guest-send-{}", request.id)))
+                .role(gpui::Role::Button)
+                .aria_label("Send to the agent")
+                .flex_none()
+                .h(px(ACTION_SIZE))
+                .px(px(8.0))
+                .flex()
+                .items_center()
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .text_size(px(11.5))
+                .text_color(theme.text_muted)
+                .hover(|s| s.bg(crate::theme::ink(0.07)).text_color(theme.text))
+                .tooltip(text_tooltip("Send to the agent as a queued message"))
+                .tooltip_show_delay(TOOLTIP_DELAY)
+                .on_click(resolve(true))
+                .child("Send");
+            let dismiss = icon_action(
+                SharedString::from(format!("guest-dismiss-{}", request.id)),
+                icons::TRASH_BIN_MINIMALISTIC,
+                "Dismiss",
+                &theme,
+            )
+            .on_click(resolve(false));
+            // One line per message, like the queue; the whole text on hover.
+            let line = request.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            surface = surface.child(
                 div()
+                    .id(SharedString::from(format!("guest-request-{}", request.id)))
+                    .h(px(ROW_HEIGHT))
+                    .pl(px(ROW_PAD_X + 22.0))
+                    .pr(px(ROW_PAD_X))
                     .flex()
-                    .items_start()
-                    .gap(px(8.0))
+                    .items_center()
+                    .gap(px(4.0))
+                    .rounded(px(crate::queue::ROW_RADIUS))
+                    .hover(|s| s.bg(theme.element_hover))
                     .child(
                         div()
+                            .id(SharedString::from(format!("guest-text-{}", request.id)))
                             .flex_1()
                             .min_w_0()
-                            .text_sm()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.text_muted)
-                                    .child(SharedString::from(format!("{name} asks"))),
-                            )
-                            .child(div().line_clamp(4).child(SharedString::from(request.text.clone()))),
+                            .truncate()
+                            .text_size(px(TEXT_SIZE))
+                            .text_color(theme.text)
+                            .tooltip(text_tooltip(request.text.clone()))
+                            .tooltip_show_delay(TOOLTIP_DELAY)
+                            .child(line),
                     )
-                    .child(
-                        button(SharedString::from(format!("guest-send-{}", request.id)), "Send", &theme)
-                            .on_click(resolve(true)),
-                    )
-                    .child(
-                        button(SharedString::from(format!("guest-dismiss-{}", request.id)), "Dismiss", &theme)
-                            .on_click(resolve(false)),
-                    ),
+                    .child(send)
+                    .child(dismiss),
             );
         }
-        Some(panel.into_any_element())
+        // The lowest strip hides behind the tray below; keep the last row clear.
+        let surface = surface.child(div().h(px(2.0)));
+
+        Some(
+            div()
+                .mx(px(SIDE_INSET * (trays_below + 1) as f32))
+                .mb(px(-(Theme::SPACE_SM + QUEUE_COMPOSER_OVERLAP)))
+                .child(crate::frost::frosted(crate::queue::PANEL_RADIUS, crate::frost::MENU_BLUR, surface))
+                .into_any_element(),
+        )
     }
 }

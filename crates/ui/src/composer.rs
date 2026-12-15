@@ -10646,15 +10646,15 @@ impl Render for Composer {
         let has_queue = !self.state.read(cx).queue.is_empty();
         let todo = self.render_todo_panel(has_queue, window, cx);
         let trays_below = usize::from(has_queue) + usize::from(todo.is_some());
-        // A guest link's strip tops the stack as a card of its own: the trays
-        // below tuck into each other and the composer, not into it.
-        let container = container.when_some(self.render_guest_panel(cx), |el, panel| {
-            el.child(motion::fade_quick("composer-guest", div().mx(px(QUEUE_SIDE_INSET)).child(panel)))
+        let background = self.render_background_tray(trays_below, window, cx);
+        // A guest link's tray tops the stack, a step narrower than everything under it.
+        let guest = self.render_guest_panel(trays_below + usize::from(background.is_some()), cx);
+        let container = container.when_some(guest, |el, panel| {
+            el.child(motion::fade_quick("composer-guest", div().child(panel)))
         });
-        let container = container.when_some(
-            self.render_background_tray(trays_below, window, cx),
-            |el, tray| el.child(motion::fade_quick("composer-background", div().child(tray))),
-        );
+        let container = container.when_some(background, |el, tray| {
+            el.child(motion::fade_quick("composer-background", div().child(tray)))
+        });
         let container = container.when_some(todo, |el, panel| {
             el.child(motion::fade_quick("composer-todo", div().child(panel)))
         });
