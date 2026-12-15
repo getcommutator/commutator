@@ -5932,9 +5932,13 @@ fn sent_history(transcript: &[SessionMessageEntry]) -> Vec<String> {
     history
 }
 
-/// A sent prompt as the composer shows it: mention links as their chip labels.
+/// A sent prompt as the history preview shows it: mention links as their chip
+/// labels, without the room a drawn chip keeps around its label.
 fn history_display(raw: &str) -> String {
-    sent_mention_display(raw).map_or_else(|| raw.to_string(), |(display, _)| display)
+    sent_mention_display(raw)
+        .map_or_else(|| raw.to_string(), |(display, _)| display)
+        .replace(CHIP_ICON_SLOT, "")
+        .replace(CHIP_TRAILING_PAD, "")
 }
 
 fn references_require_update(text: &str, supported: bool) -> bool {
@@ -8342,12 +8346,11 @@ impl Composer {
             .iter()
             .enumerate()
             .map(|(ix, text)| {
-                let display = history_display(text);
-                let label: SharedString = display
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .to_string()
+                // One row per message: its lines run together.
+                let label: SharedString = history_display(text)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
                     .into();
                 let selected = self.history_active == Some(ix);
                 crate::popover::menu_row(theme, selected, format!("history-{ix}"))
