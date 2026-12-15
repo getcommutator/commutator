@@ -1721,11 +1721,12 @@ impl EngineRpc {
                     return RpcReply::value(&serde_json::json!({ "sent": false }));
                 };
                 if p.send {
+                    let text = links
+                        .for_chat(&p.chat_id, now_ms())
+                        .map(|share| share.guest_text(&request.text))
+                        .unwrap_or_else(|| request.text.clone());
                     let queued = self
-                        .handle(
-                            methods::QUEUE_MESSAGE,
-                            serde_json::json!({ "chatId": p.chat_id, "text": request.text }),
-                        )
+                        .handle(methods::QUEUE_MESSAGE, serde_json::json!({ "chatId": p.chat_id, "text": text }))
                         .await;
                     if let Err(error) = queued {
                         // Put it back so the owner can try again.
@@ -1734,6 +1735,27 @@ impl EngineRpc {
                     }
                 }
                 RpcReply::value(&serde_json::json!({ "sent": p.send }))
+            }
+            methods::SET_GUEST_AUTO_SEND => {
+                let on = params["on"].as_bool().unwrap_or(false);
+                let (share, waiting) = links.set_auto_send(&chat_id, on, now_ms())?;
+                let mut sent = 0;
+                for request in waiting {
+                    let queued = self
+                        .handle(
+                            methods::QUEUE_MESSAGE,
+                            serde_json::json!({ "chatId": chat_id, "text": share.guest_text(&request.text) }),
+                        )
+                        .await;
+                    match queued {
+                        Ok(_) => sent += 1,
+                        Err(error) => {
+                            tracing::warn!(%error, "guest links: sending a waiting message failed");
+                            let _ = links.restore(&chat_id, request);
+                        }
+                    }
+                }
+                RpcReply::value(&serde_json::json!({ "autoSend": on, "sent": sent }))
             }
             _ => Err(RpcError::UnknownMethod(method.to_string())),
         }
@@ -2520,6 +2542,7 @@ fn peer_routed(method: &str) -> bool {
             | methods::STOP_GUEST_SHARE
             | methods::WATCH_GUEST_SHARE
             | methods::RESOLVE_GUEST_REQUEST
+            | methods::SET_GUEST_AUTO_SEND
     )
 }
 
@@ -3238,6 +3261,7 @@ impl RpcService for EngineRpc {
                 | methods::STOP_GUEST_SHARE
                 | methods::WATCH_GUEST_SHARE
                 | methods::RESOLVE_GUEST_REQUEST
+                | methods::SET_GUEST_AUTO_SEND
         ) {
             return Box::pin(self.guest_link_call(method, params)).await;
         }

@@ -203,7 +203,8 @@
     $("title").textContent = view.title;
     const until = new Date(view.expiresAt).toLocaleString([], { hour: "2-digit", minute: "2-digit", weekday: "short" });
     $("status").textContent = "as " + view.guestName;
-    $("hint").textContent = "The host sees your message before the agent does · link valid until " + until;
+    $("hint").textContent = (view.autoSend ? "Your messages go straight to the agent"
+      : "The host sees your message before the agent does") + " · link valid until " + until;
     const next = new Map(), children = [];
     const keep = (id, data, make) => {
       const key = JSON.stringify(data), old = rows.get(id);

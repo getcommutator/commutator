@@ -1,6 +1,7 @@
 //! Guest links (Labs): the open chat's link and what its guest wrote,
 //! docked above the composer like the queue. A guest's message runs only when
-//! the owner sends it (a queued message of the chat); Dismiss drops it.
+//! the owner sends it (a queued message of the chat); Dismiss drops it. With
+//! Send automatically on, the host's engine sends each one as it comes.
 //! The link itself is made from the chat menu (Share with guest).
 
 use gpui::{AnyElement, Context, ElementId, SharedString, Task, div, prelude::*, px};
@@ -18,6 +19,8 @@ pub(crate) struct GuestShareView {
     expires_at: i64,
     #[serde(default)]
     requests: Vec<GuestRequestView>,
+    #[serde(default)]
+    auto_send: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -111,6 +114,22 @@ impl Composer {
             None => format!("Guest link not opened yet · valid until {until}"),
         };
         let stop_chat = chat_id.clone();
+        let auto_chat = chat_id.clone();
+        let auto_on = view.auto_send;
+        let auto = button("guest-auto-send", if auto_on { "Auto-send on" } else { "Send automatically" }, &theme)
+            .when(auto_on, |b| b.bg(crate::theme::ink(0.16)))
+            .tooltip(crate::tooltip::text_tooltip(if auto_on {
+                "The guest's messages go straight to the agent. Click to hold them for Send again."
+            } else {
+                "Send the guest's messages to the agent as they come, with this chat's permissions."
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.guest_call(
+                    methods::SET_GUEST_AUTO_SEND,
+                    serde_json::json!({ "chatId": auto_chat, "on": !auto_on }),
+                    cx,
+                )
+            }));
         let mut panel = div()
             .flex()
             .flex_col()
@@ -128,6 +147,7 @@ impl Composer {
                     .text_xs()
                     .text_color(theme.text_muted)
                     .child(div().flex_1().child(SharedString::from(heading)))
+                    .child(auto)
                     .child(button("guest-stop", "Stop sharing", &theme).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.guest_call(

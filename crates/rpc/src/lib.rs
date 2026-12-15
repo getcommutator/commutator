@@ -264,6 +264,9 @@ pub mod methods {
     /// `{chatId, id, send}` → `{sent}`: send a guest's message as a queued
     /// message of the chat, or (`send: false`) dismiss it.
     pub const RESOLVE_GUEST_REQUEST: &str = "ResolveGuestRequest";
+    /// `{chatId, on}` → `{autoSend, sent}`: the guest's messages go to the
+    /// agent without Send; turning it on sends what was waiting.
+    pub const SET_GUEST_AUTO_SEND: &str = "SetGuestAutoSend";
     /// The device's browse roots: home plus mounted drives/volumes.
     pub const LIST_DRIVES: &str = "ListDrives";
     /// Folders under the host's home by name (new-project picker).

@@ -222,6 +222,7 @@ const CHAT_MENU_ROW_DELETE: u8 = 4;
 const CHAT_MENU_ROW_TAB: u8 = 5; // and the three tab rows after it
 const CHAT_MENU_ROW_SLEEP: u8 = 12;
 const CHAT_MENU_ROW_GUEST: u8 = 13;
+const CHAT_MENU_ROW_GUEST_STOP: u8 = 14;
 
 impl ChatMenuPage {
     /// The submenu a chat-menu row opens on hover, by its hover key.
@@ -5700,6 +5701,28 @@ impl Shell {
         .detach();
     }
 
+    fn stop_guest_share(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        self.close_chat_menu(cx);
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call(methods::STOP_GUEST_SHARE, serde_json::json!({ "chatId": chat_id }))
+                .await;
+            this.update(cx, |this, cx| match result {
+                Ok(reply) if reply["stopped"].as_bool() == Some(true) => {
+                    this.show_notice(crate::toast::ToastKind::Success, "Guest link ended", cx)
+                }
+                Ok(_) => this.show_notice(crate::toast::ToastKind::Info, "This chat has no guest link", cx),
+                Err(error) => this.show_notice(crate::toast::ToastKind::Error, error.to_string(), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn copy_commutator_conversation_link(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         let link = {
             let state = self.state.read(cx);
@@ -10958,13 +10981,27 @@ impl Shell {
                             }))
                             .child(icon(icons::LUCIDE_USERS).size(px(16.0)).text_color(theme.text_muted))
                             .child(SharedString::from("Share with guest"));
-                        self.chat_menu_hover_row(CHAT_MENU_ROW_GUEST, row, cx)
+                        // ponytail: shown with the Lab on, shared or not; the reply says which.
+                        let stop_id = chat_id.clone();
+                        let stop = popover::menu_row(&theme, false, format!("chat-menu-guest-stop-{chat_id}"))
+                            .id("chat-menu-guest-stop")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.stop_guest_share(stop_id.clone(), cx)
+                            }))
+                            .child(
+                                icon(icons::LUCIDE_USER_ROUND_X).size(px(16.0)).text_color(theme.text_muted),
+                            )
+                            .child(SharedString::from("Stop sharing with guest"));
+                        [
+                            self.chat_menu_hover_row(CHAT_MENU_ROW_GUEST, row, cx),
+                            self.chat_menu_hover_row(CHAT_MENU_ROW_GUEST_STOP, stop, cx),
+                        ]
                     });
                     menu.child(self.chat_menu_hover_row(CHAT_MENU_ROW_PIN, pin, cx))
                         .child(self.chat_menu_hover_row(CHAT_MENU_ROW_SLEEP, sleep, cx))
                         .child(self.chat_menu_hover_row(CHAT_MENU_ROW_ARCHIVE, archive, cx))
                         .child(self.chat_menu_hover_row(CHAT_MENU_ROW_COPY, copy, cx))
-                        .children(guest)
+                        .children(guest.into_iter().flatten())
                 };
                 let delete = popover::menu_row(&theme, false, format!("chat-menu-delete-{chat_id}"))
                     .id("chat-menu-delete")

@@ -50,6 +50,9 @@ pub struct Share {
     pub expires_at: i64,
     #[serde(default)]
     pub requests: Vec<GuestRequest>,
+    /// The guest's messages go to the agent without the owner's Send.
+    #[serde(default)]
+    pub auto_send: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,7 +71,13 @@ impl Share {
             "guestName": self.guest_name,
             "expiresAt": self.expires_at,
             "requests": self.requests,
+            "autoSend": self.auto_send,
         })
+    }
+
+    /// A guest's message as the chat gets it, so the agent knows who asked.
+    pub fn guest_text(&self, text: &str) -> String {
+        format!("{} (guest): {text}", self.guest_name.as_deref().unwrap_or("Guest"))
     }
 }
 
@@ -159,6 +168,7 @@ impl GuestLinks {
             guest_name: None,
             expires_at: now + TTL_MS,
             requests: Vec::new(),
+            auto_send: false,
         };
         self.update(now, |shares| {
             shares.retain(|s| s.chat_id != chat_id);
@@ -241,6 +251,20 @@ impl GuestLinks {
         })
     }
 
+    /// Turn auto-send on or off; turning it on hands back what was waiting,
+    /// for the caller to send, with the share as it is now.
+    pub fn set_auto_send(&self, chat_id: &str, on: bool, now: i64) -> Result<(Share, Vec<GuestRequest>), RpcError> {
+        self.update(now, |shares| {
+            let share = shares
+                .iter_mut()
+                .find(|s| s.chat_id == chat_id)
+                .ok_or_else(|| failed("This chat has no guest link."))?;
+            share.auto_send = on;
+            let waiting = if on { std::mem::take(&mut share.requests) } else { Vec::new() };
+            Ok((share.clone(), waiting))
+        })
+    }
+
     /// Take a guest's request off `chat_id`'s share, to send or drop.
     pub fn take(&self, chat_id: &str, id: &str, now: i64) -> Result<Option<GuestRequest>, RpcError> {
         self.update(now, |shares| {
@@ -309,7 +333,26 @@ impl RpcService for GuestService {
             }
             "GuestSend" => {
                 let request = links.submit(&p.session, &p.text, now_ms())?;
-                RpcReply::value(&json!({ "id": request.id }))
+                let share = links.by_session(&p.session, now_ms())?;
+                let mut sent = false;
+                if share.auto_send && links.take(&share.chat_id, &request.id, now_ms())?.is_some() {
+                    let queued = self
+                        .rpc
+                        .handle(
+                            methods::QUEUE_MESSAGE,
+                            json!({ "chatId": share.chat_id, "text": share.guest_text(&request.text) }),
+                        )
+                        .await;
+                    match queued {
+                        Ok(_) => sent = true,
+                        // It waits for the owner instead.
+                        Err(error) => {
+                            tracing::warn!(%error, "guest links: auto-send failed");
+                            links.restore(&share.chat_id, request.clone())?;
+                        }
+                    }
+                }
+                RpcReply::value(&json!({ "id": request.id, "sent": sent }))
             }
             "GuestWatch" => self.watch(p.session).await,
             _ => Err(failed("Not available to guests.")),
@@ -416,6 +459,7 @@ pub fn guest_view(share: &Share, entries: &[commutator_doc::SessionMessageEntry]
         "title": share.title,
         "guestName": share.guest_name,
         "expiresAt": share.expires_at,
+        "autoSend": share.auto_send,
         "messages": messages,
         "requests": share.requests,
     })
@@ -605,6 +649,21 @@ mod tests {
 
         assert_eq!(links.take("chat-1", &request.id, 1_005).unwrap(), Some(request.clone()));
         assert_eq!(links.take("chat-1", &request.id, 1_005).unwrap(), None);
+
+        // Auto-send hands back what waited and is kept; the agent sees who asked.
+        let waiting = links.submit(&session, "and the Linux job", 1_006).unwrap();
+        let (share_now, drained) = links.set_auto_send("chat-1", true, 1_007).unwrap();
+        assert_eq!(drained, vec![waiting]);
+        assert!(share_now.auto_send && share_now.requests.is_empty());
+        assert_eq!(share_now.guest_text("hi"), "Ann (guest): hi");
+        assert!(GuestLinks::open(dir.path()).for_chat("chat-1", 1_008).unwrap().auto_send);
+        assert!(links.set_auto_send("no-such-chat", true, 1_008).is_err());
+        // A file from before auto-send still loads.
+        let old: Share = serde_json::from_value(json!({
+            "id": "s", "chatId": "c", "title": "t", "secretSha": "x", "expiresAt": 1
+        }))
+        .unwrap();
+        assert!(!old.auto_send);
 
         // Expiry, then a new link ends the old one.
         assert!(links.by_session(&session, share.expires_at).is_err());
