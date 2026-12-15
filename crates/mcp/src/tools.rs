@@ -913,14 +913,21 @@ pub struct ListedTool {
     pub name: String,
     pub description: String,
     pub input_schema: Value,
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
 
 impl From<ToolDef> for ListedTool {
     fn from(def: ToolDef) -> Self {
+        // Claude defers MCP tools behind its tool search; one that waits
+        // there unloaded gets the credential asked for in the chat instead.
+        let meta =
+            (def.name == secrets::REQUEST_SECRET).then(|| json!({ "anthropic/alwaysLoad": true }));
         Self {
             name: def.name.to_owned(),
             description: def.description.to_owned(),
             input_schema: def.input_schema,
+            meta,
         }
     }
 }
@@ -2797,6 +2804,26 @@ mod tests {
             chat(commutator_proto::LabsSettings { request_secret: true, ..Default::default() }),
         );
         assert!(secrets.has("request_secret") && !secrets.has("pull_request_watch"));
+        let listed = serde_json::to_value(ListedTool::from(
+            secrets
+                .list()
+                .into_iter()
+                .find(|t| t.name == "request_secret")
+                .unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(listed["_meta"]["anthropic/alwaysLoad"], true);
+        let other = secrets
+            .list()
+            .into_iter()
+            .find(|t| t.name == "list_chats")
+            .unwrap();
+        assert!(
+            serde_json::to_value(ListedTool::from(other))
+                .unwrap()
+                .get("_meta")
+                .is_none()
+        );
         let both = tools(
             world.clone(),
             chat(commutator_proto::LabsSettings { request_secret: true, pull_request_watch: true, ..Default::default() }),

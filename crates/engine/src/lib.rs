@@ -979,8 +979,8 @@ impl Engine {
         );
         core.pr_watches
             .spawn(core.rpc_service(), core.workspace.clone());
-        // Secret files a day old go, now and hourly.
-        core.sessions.secrets().spawn_sweep();
+        // Secret files a day old go, now and hourly; an archived chat's at once.
+        core.sessions.secrets().spawn_sweep(core.workspace.watch_chats());
         let keep_awake = {
             let sessions = core.sessions.clone();
             tokio::spawn(keep_awake::hold_while_working(

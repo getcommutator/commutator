@@ -217,14 +217,21 @@ fn mcp_server_entry(server: &commutator_proto::McpServer) -> Value {
             "type": "http",
             "url": http.url,
             "headers": http.headers,
+            "timeout": MCP_TOOL_TIMEOUT_MS,
         }),
         None => serde_json::json!({
             "command": server.command,
             "args": server.args,
             "env": server.env,
+            "timeout": MCP_TOOL_TIMEOUT_MS,
         }),
     }
 }
+
+/// A tool call's wall-clock limit (ms): `request_secret` and `wait_for_turn`
+/// may wait an hour. A per-server timeout also stops Claude's idle timer
+/// aborting a call sooner, so a long wait isn't cut off at 60 s.
+const MCP_TOOL_TIMEOUT_MS: u64 = (3600 + 120) * 1000;
 
 /// Whether an entry carries a credential (a run's MCP token), so the config
 /// must not ride the command line, where `ps` shows it to every local user.
@@ -3230,6 +3237,7 @@ mod mcp_injection_tests {
         assert!(secret);
         let parsed: Value = serde_json::from_str(&config).unwrap();
         assert_eq!(parsed["mcpServers"]["commutator"]["type"], "http");
+        assert!(parsed["mcpServers"]["commutator"]["timeout"].as_u64().unwrap() > 3_600_000);
         assert_eq!(parsed["mcpServers"]["commutator"]["url"], "http://127.0.0.1:4321/mcp");
         assert_eq!(
             parsed["mcpServers"]["commutator"]["headers"]["Authorization"],

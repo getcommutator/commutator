@@ -6353,6 +6353,8 @@ async fn drive_run(
                     *status = settled(request_id);
                 }
             }
+            // Its turn is over: what it was given goes with it.
+            secrets.drop_chat_files(&chat_id);
             // A Done landing on a PARKED session with nothing streamed (the
             // idle reaper's or an interrupt's own teardown) has no entry to
             // finalize — writing one would leave an empty aborted stub.

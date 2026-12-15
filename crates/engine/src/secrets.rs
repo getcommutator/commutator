@@ -4,11 +4,12 @@
 //! the host opens them into owner-only files the agent's commands read.
 //!
 //! Kept in memory: the request, its key, its status and the paths. Only the
-//! files touch disk, under `<data>/secrets` (dir `0700`, files `0600`), and
-//! they're swept a day after they were written. Nothing here logs a value,
-//! a file's contents or an envelope.
+//! files touch disk, under `<data>/secrets/<chat>` (dirs `0700`, files
+//! `0600`). A chat's folder goes when its turn ends and when it's archived;
+//! what a crash left behind is swept a day after it was written. Nothing
+//! here logs a value, a file's contents or an envelope.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -264,7 +265,7 @@ impl SecretRequests {
         let mut files = BTreeMap::new();
         for field in request.fields.iter().filter(|f| f.secret) {
             let value = values.remove(&field.name).unwrap_or_default();
-            match write_secret(dir, &value) {
+            match write_secret(&chat_dir(dir, chat_id), &value) {
                 Ok(path) => {
                     files.insert(field.name.clone(), path.to_string_lossy().into_owned());
                 }
@@ -332,6 +333,25 @@ impl SecretRequests {
         cancelled
     }
 
+    /// Delete the chat's secret files: its turn ended, or it was archived.
+    pub fn drop_chat_files(&self, chat_id: &str) {
+        let Some(dir) = self.dir.as_deref() else {
+            return;
+        };
+        for request in lock(&self.requests).values_mut() {
+            if request.chat_id == chat_id {
+                request.files.clear();
+            }
+        }
+        match std::fs::remove_dir_all(chat_dir(dir, chat_id)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                tracing::warn!(chat = %chat_id, error = %err, "secrets: couldn't delete a chat's files");
+            }
+        }
+    }
+
     /// Delete the files written at least `older_than` ago: how many.
     pub fn sweep(&self, older_than: Duration) -> std::io::Result<usize> {
         match self.dir.as_deref() {
@@ -340,22 +360,48 @@ impl SecretRequests {
         }
     }
 
-    /// Sweep files a day old now, then hourly, until [`Self::stop_sweep`]
+    /// Sweep files a day old now, then hourly, and delete an archived
+    /// chat's files as `chats` show it archived, until [`Self::stop_sweep`]
     /// (or another `spawn_sweep`, which replaces it).
-    pub fn spawn_sweep(&self) {
+    pub fn spawn_sweep(
+        &self,
+        mut chats: tokio::sync::watch::Receiver<Vec<commutator_proto::Chat>>,
+    ) {
         let Some(dir) = self.dir.clone() else {
             return;
         };
+        let store = self.clone();
         let task = tokio::spawn(async move {
+            let mut archived = HashSet::<String>::new();
+            let mut chats_open = true;
+            let mut next_sweep = tokio::time::Instant::now();
             loop {
-                let swept = dir.clone();
-                match tokio::task::spawn_blocking(move || sweep_dir(&swept, FILE_LIFETIME)).await {
-                    Ok(Ok(0)) => {}
-                    Ok(Ok(removed)) => tracing::info!(removed, "secrets: swept old files"),
-                    Ok(Err(err)) => tracing::warn!(error = %err, "secrets: sweep failed"),
-                    Err(_) => {}
+                if tokio::time::Instant::now() >= next_sweep {
+                    let swept = dir.clone();
+                    match tokio::task::spawn_blocking(move || sweep_dir(&swept, FILE_LIFETIME))
+                        .await
+                    {
+                        Ok(Ok(0)) => {}
+                        Ok(Ok(removed)) => tracing::info!(removed, "secrets: swept old files"),
+                        Ok(Err(err)) => tracing::warn!(error = %err, "secrets: sweep failed"),
+                        Err(_) => {}
+                    }
+                    next_sweep = tokio::time::Instant::now() + SWEEP_EVERY;
                 }
-                tokio::time::sleep(SWEEP_EVERY).await;
+                let now_archived: HashSet<String> = chats
+                    .borrow_and_update()
+                    .iter()
+                    .filter(|chat| chat.archived)
+                    .map(|chat| chat.id.clone())
+                    .collect();
+                for id in now_archived.difference(&archived) {
+                    store.drop_chat_files(id);
+                }
+                archived = now_archived;
+                tokio::select! {
+                    changed = chats.changed(), if chats_open => chats_open = changed.is_ok(),
+                    () = tokio::time::sleep_until(next_sweep) => {}
+                }
             }
         });
         if let Some(old) = lock(&self.sweep_task).replace(task.abort_handle()) {
@@ -370,7 +416,18 @@ impl SecretRequests {
     }
 }
 
-/// Delete the files in `dir` written at least `older_than` ago: how many.
+/// The folder `chat_id`'s files go in: named by a hash, so any id is safe.
+fn chat_dir(dir: &Path, chat_id: &str) -> PathBuf {
+    let digest = ring::digest::digest(&ring::digest::SHA256, chat_id.as_bytes());
+    let name: String = digest.as_ref()[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    dir.join(name)
+}
+
+/// Delete the files in `dir` and its chats' folders written at least
+/// `older_than` ago: how many. A chat's folder left empty goes too.
 fn sweep_dir(dir: &Path, older_than: Duration) -> std::io::Result<usize> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -383,15 +440,22 @@ fn sweep_dir(dir: &Path, older_than: Duration) -> std::io::Result<usize> {
         let Ok(meta) = entry.metadata() else {
             continue;
         };
-        if !meta.is_file() {
+        let age = |meta: &std::fs::Metadata| {
+            meta.modified()
+                .ok()
+                .and_then(|written| now.duration_since(written).ok())
+                .unwrap_or(Duration::ZERO)
+        };
+        if meta.is_dir() {
+            removed += sweep_dir(&entry.path(), older_than)?;
+            // Only an old one: a new chat's folder may be about to get a file.
+            if std::fs::metadata(entry.path()).is_ok_and(|m| age(&m) >= older_than) {
+                let _ = std::fs::remove_dir(entry.path()); // fails unless empty
+            }
             continue;
         }
-        let age = meta
-            .modified()
-            .ok()
-            .and_then(|written| now.duration_since(written).ok())
-            .unwrap_or(Duration::ZERO);
-        if age >= older_than && std::fs::remove_file(entry.path()).is_ok() {
+        if meta.is_file() && age(&meta) >= older_than && std::fs::remove_file(entry.path()).is_ok()
+        {
             removed += 1;
         }
     }
@@ -738,6 +802,32 @@ mod tests {
             Err(SecretError::NotPending(SecretStatus::Cancelled))
         );
         assert_eq!(dir_entries(&dir), 0);
+    }
+
+    #[test]
+    fn drop_chat_files_deletes_only_that_chats_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("secrets");
+        let store = SecretRequests::new(dir.clone());
+        let saved = |chat: &str| {
+            let (id, key) = started(&store, chat, ask(Vec::new()));
+            let envelope = sealed(&key, chat, &id, &[("value", "hunter2")]);
+            store.answer(chat, &id, Some(&envelope)).unwrap();
+            (
+                id.clone(),
+                store.get(chat, &id).unwrap().files["value"].clone(),
+            )
+        };
+        let (a, a_file) = saved("a");
+        let (_, b_file) = saved("b");
+        store.drop_chat_files("a");
+        assert!(!std::path::Path::new(&a_file).exists());
+        assert!(store.get("a", &a).unwrap().files.is_empty());
+        assert_eq!(std::fs::read_to_string(&b_file).unwrap(), "hunter2");
+        assert_eq!(dir_entries(&dir), 1);
+        store.drop_chat_files("a"); // nothing left: fine
+        // A chat id never escapes the folder.
+        assert!(chat_dir(&dir, "../..").starts_with(&dir));
     }
 
     #[test]
