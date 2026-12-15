@@ -53,9 +53,12 @@
 //! - `GET  /device/{id}/ws?role=host|client[&connId]` (bearer): the relay.
 //! - `GET  /preview/ws?device={id}` (bearer): WebRTC signaling between the
 //!   account's devices (`signal.rs`).
-//! - `GET  /g/{device}#{secret}`, `/guest.js`, `GET /g/{device}/ws` (no
-//!   account): a guest link's page and its socket into the machine's room
-//!   (`relay.rs`); the machine checks the link.
+//! - `GET  /g/{device}#{secret}`, `/guest.js`, `/guest.css`, `GET
+//!   /g/{device}/ws` (no account): a guest link's page (built from `guest/`)
+//!   and its socket into the machine's room (`relay.rs`); the machine checks
+//!   the link. The page then tries a WebRTC DataChannel straight to the
+//!   machine (`GuestRtc`, SDP through this socket) and uses this one only
+//!   when that fails.
 
 mod apple;
 mod relay;
@@ -402,6 +405,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/g/:device", get(guest_page))
         .route("/g/:device/ws", get(relay::guest_ws))
         .route("/guest.js", get(guest_script))
+        .route("/guest.css", get(guest_style))
         .route("/push/target", axum::routing::put(push::put_target).delete(push::delete_target))
         .route("/push", post(push::post_push))
         .route("/activity", post(push::activity::post_activity))
@@ -420,14 +424,22 @@ const GUEST_HEADERS: [(header::HeaderName, &str); 3] = [
     (header::CACHE_CONTROL, "no-store"),
 ];
 
+// The page is built from `guest/` (Svelte; `npm run build` there) into
+// `guest-dist/`, which is committed, so this build needs no Node.
 async fn guest_page() -> Response {
-    (GUEST_HEADERS, Html(include_str!("guest.html"))).into_response()
+    (GUEST_HEADERS, Html(include_str!("guest-dist/index.html"))).into_response()
 }
 
 async fn guest_script() -> Response {
     let [csp, referrer, cache] = GUEST_HEADERS;
     let script = (header::CONTENT_TYPE, "text/javascript; charset=utf-8");
-    ([csp, referrer, cache, script], include_str!("guest.js")).into_response()
+    ([csp, referrer, cache, script], include_str!("guest-dist/guest.js")).into_response()
+}
+
+async fn guest_style() -> Response {
+    let [csp, referrer, cache] = GUEST_HEADERS;
+    let style = (header::CONTENT_TYPE, "text/css; charset=utf-8");
+    ([csp, referrer, cache, style], include_str!("guest-dist/guest.css")).into_response()
 }
 
 fn fail(status: StatusCode, message: &str) -> Response {

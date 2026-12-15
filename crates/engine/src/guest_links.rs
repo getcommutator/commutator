@@ -35,6 +35,9 @@ const MAX_NAME_CHARS: usize = 40;
 const MAX_FILES: usize = 10;
 /// Transcript entries a guest sees.
 const WINDOW: usize = 60;
+/// The most a guest's view holds. ponytail: every change sends the whole
+/// view; diffs when guests read chats this long.
+const MAX_WINDOW: usize = 600;
 /// A streaming reply changes many times a second; the guest gets one view per this.
 const COALESCE: Duration = Duration::from_millis(400);
 
@@ -424,6 +427,13 @@ struct Params {
     image: String,
     #[serde(default)]
     offset: u64,
+    /// `GuestRtc`: the browser's offer.
+    #[serde(default)]
+    sdp: String,
+    /// `GuestWatch`: how many of the latest messages to show (scrolling
+    /// up asks for more).
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 const PAUSED: &str = "Guest links are paused on the host's computer.";
@@ -469,7 +479,18 @@ impl RpcService for GuestService {
                 }
                 RpcReply::value(&json!({ "id": request.id, "sent": sent }))
             }
-            "GuestWatch" => self.watch(p.session).await,
+            "GuestWatch" => self.watch(p.session, p.limit.unwrap_or(WINDOW).clamp(1, MAX_WINDOW)).await,
+            // A direct connection: the same calls over a WebRTC DataChannel,
+            // past the server (`commutator_preview::guest`).
+            "GuestRtc" => {
+                links.by_session(&p.session, now_ms())?;
+                let (sdp, channel) = commutator_preview::guest::answer(&p.sdp)
+                    .await
+                    .map_err(|error| failed(&format!("No direct connection: {error}")))?;
+                let service: Arc<dyn RpcService> = Arc::new(GuestService { labs: self.labs.clone(), rpc: self.rpc.clone() });
+                tokio::spawn(commutator_rpc::serve_connection(service, channel.outgoing, channel.incoming));
+                RpcReply::value(&json!({ "sdp": sdp }))
+            }
             "GuestCancel" => RpcReply::value(&json!({ "cancelled": links.cancel(&p.session, &p.id, now_ms())? })),
             // A file the guest attaches, in chunks through the engine's own uploads.
             "GuestUpload" => {
@@ -515,14 +536,14 @@ impl RpcService for GuestService {
 impl GuestService {
     /// The chat as the guest sees it, again on every change, until the link
     /// ends or pauses.
-    async fn watch(&self, session: String) -> Result<RpcReply, RpcError> {
+    async fn watch(&self, session: String, window: usize) -> Result<RpcReply, RpcError> {
         let links = self.labs.guest_links();
         let share = links.by_session(&session, now_ms())?;
         let reply = self
             .rpc
             .handle(
                 methods::WATCH_DOC_MESSAGES,
-                json!({ "chatId": share.chat_id, "window": { "limit": WINDOW } }),
+                json!({ "chatId": share.chat_id, "window": { "limit": window } }),
             )
             .await?;
         let RpcReply::Stream(transcript) = reply else {
@@ -543,6 +564,8 @@ impl GuestService {
             entries: Vec<commutator_doc::SessionMessageEntry>,
             queue: Vec<Value>,
             opened: bool,
+            /// The window leaves out older messages.
+            older: bool,
         }
         let state = State {
             labs: self.labs.clone(),
@@ -553,6 +576,7 @@ impl GuestService {
             entries: Vec::new(),
             queue: Vec::new(),
             opened: false,
+            older: false,
         };
         let stream = futures::stream::unfold(state, |mut state| async move {
             // Wait for the opening reset, then for any change, then let a burst settle.
@@ -562,8 +586,8 @@ impl GuestService {
                     item = state.transcript.next() => {
                         let mut item = item?;
                         state.opened |= item.get("reset").is_some();
-                        if let Some(object) = item.as_object_mut() {
-                            object.remove("window");
+                        if let Some(window) = item.as_object_mut().and_then(|object| object.remove("window")) {
+                            state.older = window["start"].as_u64().is_some_and(|start| start > 0);
                         }
                         let frame: commutator_doc::transcript_delta::TranscriptFrame =
                             serde_json::from_value(item).ok()?;
@@ -589,8 +613,8 @@ impl GuestService {
                             _ = &mut settle => break,
                             item = state.transcript.next() => {
                                 let mut item = item?;
-                                if let Some(object) = item.as_object_mut() {
-                                    object.remove("window");
+                                if let Some(window) = item.as_object_mut().and_then(|object| object.remove("window")) {
+                                    state.older = window["start"].as_u64().is_some_and(|start| start > 0);
                                 }
                                 let frame = serde_json::from_value(item).ok()?;
                                 commutator_doc::transcript_delta::apply_transcript_frame(&mut state.entries, frame).ok()?;
@@ -606,6 +630,7 @@ impl GuestService {
             let share = state.labs.guest_links().by_session(&state.session, now_ms()).ok()?;
             let (mut view, images) = guest_view(&share, &state.entries);
             view["queue"] = json!(state.queue);
+            view["older"] = json!(state.older);
             state.labs.guest_links().set_images(&share.chat_id, images);
             Some((view, state))
         });

@@ -81,7 +81,7 @@ const PAIR_INTERVAL: Duration = Duration::from_secs(10);
 /// on both sides when STUN doesn't answer (a network that blocks it): host
 /// candidates are ready at once, and a STUN answer that hasn't come in a
 /// second rarely comes at all.
-const GATHER_BUDGET: Duration = Duration::from_secs(1);
+pub(crate) const GATHER_BUDGET: Duration = Duration::from_secs(1);
 #[derive(Clone)]
 pub struct Peers(Arc<Inner>);
 impl Peers {
@@ -554,7 +554,7 @@ fn lan_may_reach(ours: &HashSet<IpAddr>, theirs: &HashSet<IpAddr>) -> bool {
 ///   another network) is nominated after 100ms / 150ms instead of 500ms /
 ///   1s. Those waits only let a better pair win, and a host pair on a shared
 ///   network answers in a millisecond or two.
-fn setting_engine() -> SettingEngine {
+pub(crate) fn setting_engine() -> SettingEngine {
     let mut setting = SettingEngine::default();
     setting.set_ice_connection_attempts(Some(Duration::from_millis(50)), Some(20));
     setting.set_srflx_acceptance_min_wait(Some(Duration::from_millis(100)));

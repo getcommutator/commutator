@@ -3,6 +3,13 @@
 Google and Apple sign-in, the account's devices, and the device-room relay between them.
 Routes are listed at the top of `src/lib.rs`.
 
+The guest link's page is a Svelte app in `guest/`. Its build, `src/guest-dist/`, is
+committed and embedded, so building the server needs no Node; after changing the page:
+
+```sh
+cd apps/commutator-server/guest && npm ci && npm run build
+```
+
 ## Run
 
 ```sh

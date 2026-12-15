@@ -1,0 +1,31 @@
+// What the host's engine sends a guest (guest_links::guest_view).
+
+export type Image = { key: string; name: string };
+
+export type Message = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  html: string | null;
+  guest: string | null;
+  tools: string[];
+  images: Image[];
+  status: "streaming" | "aborted" | null;
+  at: number;
+};
+
+export type Request = { id: string; text: string; attachments: string[] };
+export type Queued = { id: string; text: string; guest: string | null; files: number };
+
+export type View = {
+  title: string;
+  guestName: string;
+  expiresAt: number;
+  autoSend: boolean;
+  flavour: number;
+  messages: Message[];
+  requests: Request[];
+  queue?: Queued[];
+  /** The window leaves out older messages. */
+  older?: boolean;
+};
