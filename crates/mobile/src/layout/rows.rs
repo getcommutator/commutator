@@ -83,6 +83,9 @@ pub(crate) struct UserBubble {
     /// `Message from [mark] Chat` over the bubble, for a message another
     /// chat sent through Commutator's `send_message`.
     pub sender: Option<PText>,
+    /// A guest's name, from the message's leading guest chip: a badge
+    /// centred on the bubble's top-left corner, as on the desktop.
+    pub guest: Option<PText>,
     pub text: PText,
     pub images: Vec<String>,
     /// Non-image attachments (desktop-sent ZIPs, docs): icon asset + name.
@@ -656,6 +659,13 @@ impl RowBuilder {
         };
         // Shared parser: strips the image trailer *and* hidden Appshot context.
         let parsed = commutator_client::attachments::parse_user_message(content);
+        // A guest's leading chip leaves the text for the bubble's corner,
+        // unless it is all the text there is.
+        let lead = commutator_proto::guest_mentions::guest_mentions(&parsed.text)
+            .into_iter()
+            .next()
+            .filter(|m| m.range.start == 0 && !parsed.text[m.range.end..].trim().is_empty());
+        let shown = lead.as_ref().map_or(parsed.text.as_str(), |m| parsed.text[m.range.end..].trim_start());
         let (size, lh) = TYPE.body;
         let style = ctx.typo.style(Family::Sans, Weight::Regular, false, size);
         let lh = ctx.typo.px(lh);
@@ -674,11 +684,12 @@ impl RowBuilder {
                 Some((mention.index, image.path.clone()))
             })
             .collect();
-        let text = prepare_user_text(ctx, parsed.text.trim(), style, lh, &previews);
+        let text = prepare_user_text(ctx, shown.trim(), style, lh, &previews);
         // Copied text reads attachment chips as their plain label.
-        let body = commutator_proto::attachment_mentions::attachment_mention_prompt(&parsed.text);
+        let body = commutator_proto::attachment_mentions::attachment_mention_prompt(shown);
         let (msize, mlh) = TYPE.small;
         let mstyle = ctx.typo.style(Family::Sans, Weight::Medium, false, msize);
+        let guest = lead.map(|m| prepare_plain(ctx, &m.name, mstyle, ctx.typo.px(mlh), ColorRole::TextSecondary, WhiteSpace::Pre));
         // Only images go to image widgets; other files (desktop-sent ZIPs)
         // get a name pill, never an image load.
         let (images, others): (Vec<_>, Vec<_>) = parsed
@@ -710,6 +721,7 @@ impl RowBuilder {
             entry_id: Arc::from(id),
             content: Content::User(UserBubble {
                 sender,
+                guest,
                 text,
                 images,
                 files,
@@ -1337,7 +1349,15 @@ fn place_user(u: &UserBubble, px: Px, x: f32, y: f32, cw: f32, out: Option<&mut 
     let attach_h = (files_y + u.files.len() as f32 * (pill_h + gap) - gap).max(0.0);
     let thumbs_h = if attach_h > 0.0 { attach_h + if bubble_h > 0.0 { px.v(8.0) } else { 0.0 } } else { 0.0 };
     let caption_h = u.sender.as_ref().map_or(0.0, |c| c.lh + px.v(CAPTION_GAP));
-    let h = caption_h + thumbs_h + bubble_h;
+    // The guest badge: a pill whose centre is the bubble's top-left corner,
+    // so half of it rides above the bubble.
+    let badge_icon = px.v(12.0);
+    let badge = u.guest.as_ref().filter(|_| bubble_h > 0.0).map(|g| {
+        let name_w = g.p.max_content_width().ceil().min(max_w * 0.6);
+        (g, name_w, px.v(6.0) + badge_icon + px.v(4.0) + name_w + px.v(8.0), g.lh + px.v(4.0))
+    });
+    let badge_top = badge.map_or(0.0, |(_, _, _, bh)| bh / 2.0);
+    let h = caption_h + thumbs_h + badge_top + bubble_h;
     let Some(out) = out else { return h };
     // The sender caption, right-aligned over everything and never wider than
     // the bubble under it; a long title fades.
@@ -1370,9 +1390,18 @@ fn place_user(u: &UserBubble, px: Px, x: f32, y: f32, cw: f32, out: Option<&mut 
     }
     if bubble_h > 0.0 {
         let bx = x + cw - bubble_w;
-        let by = y + thumbs_h;
+        let by = y + thumbs_h + badge_top;
         out.fill(bx, by, bubble_w, bubble_h, px.v(BUBBLE_RADIUS).min(bubble_h / 2.0), ColorRole::UserBubble);
         place_text_lines(&u.text, bx + pad_x, by + pad_y, text_w, shown, px, out);
+        if let Some((g, name_w, bw, bh)) = badge {
+            let gx = (bx - bw / 2.0).max(x);
+            let gy = by - bh / 2.0;
+            out.fill(gx, gy, bw, bh, bh / 2.0, ColorRole::UserBubble);
+            out.hairline(gx, gy, bw, bh, bh / 2.0, ColorRole::Rule);
+            let icon = WidgetKind::Icon { name: "person".to_owned(), color: ColorRole::TextSecondary };
+            out.widget(icon, (gx + px.v(6.0), gy + (bh - badge_icon) / 2.0, badge_icon, badge_icon), None);
+            place_text_lines(g, gx + px.v(6.0) + badge_icon + px.v(4.0), gy + (bh - g.lh) / 2.0, name_w, 1, px, out);
+        }
         if folds {
             let my = by + pad_y + text_h + px.v(4.0);
             let mw = u.more.p.max_content_width();
@@ -1414,7 +1443,7 @@ pub(crate) fn content_heap_bytes(content: &Content) -> usize {
     }
     match content {
         Content::Block(b) => block(b),
-        Content::User(u) => u.sender.as_ref().map_or(0, |c| c.p.heap_bytes()) + u.text.p.heap_bytes() + u.more.p.heap_bytes() + u.files.iter().map(|(_, n)| n.p.heap_bytes()).sum::<usize>(),
+        Content::User(u) => u.sender.as_ref().map_or(0, |c| c.p.heap_bytes()) + u.guest.as_ref().map_or(0, |g| g.p.heap_bytes()) + u.text.p.heap_bytes() + u.more.p.heap_bytes() + u.files.iter().map(|(_, n)| n.p.heap_bytes()).sum::<usize>(),
         Content::Tools(t) => super::tools::heap_bytes(t),
         Content::Chip(c) => c.text.p.heap_bytes(),
         Content::Changes(c) => c.title.p.heap_bytes() + c.files.iter().map(|f| f.path.p.heap_bytes()).sum::<usize>(),

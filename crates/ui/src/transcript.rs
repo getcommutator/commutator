@@ -1398,7 +1398,7 @@ pub fn rows_for_entry(
         let guest = commutator_proto::guest_mentions::guest_mentions(&body)
             .into_iter()
             .next()
-            .filter(|chip| chip.range.start == 0);
+            .filter(|chip| chip.range.start == 0 && !body[chip.range.end..].trim().is_empty());
         let body = match &guest {
             Some(chip) => body[chip.range.end..].trim_start().to_string(),
             None => body,
