@@ -2,7 +2,7 @@
 import { atom } from "nanostores";
 import * as net from "@/shared/api/net";
 import { device, secret, session, keepSession, forgetSession } from "@/shared/api/link";
-import type { View } from "@/shared/api/types";
+import type { Message, View } from "@/shared/api/types";
 
 export const phase = atom<"connecting" | "join" | "chat" | "paused" | "ended">("connecting");
 export const note = atom("Connecting…");
@@ -48,6 +48,9 @@ function watch() {
   watching?.cancel();
   const w = net.stream<View>("GuestWatch", { session: session(), limit }, (next) => {
     if (watching !== w) return;
+    const prev = view.get();
+    const whole = next.reset || next.remove === undefined || !prev;
+    next.messages = whole ? next.messages : merge(prev.messages, next);
     view.set(next);
     phase.set("chat");
     note.set(next.messages.length ? "" : "No messages yet.");
@@ -63,6 +66,19 @@ function watch() {
     // A way that went down: the next one watches again.
     (error: Error) => watching === w && !/^(Dis|Not )connected\.$/.test(error.message) && failed(error),
   );
+}
+
+// A change into the messages the page has. Unchanged ones stay the same
+// objects, so their rows don't render again.
+function merge(old: Message[], change: View): Message[] {
+  const gone = new Set(change.remove);
+  const changed = new Map(change.messages.map((m) => [m.id, m]));
+  const out = old.filter((m) => !gone.has(m.id)).map((m) => changed.get(m.id) ?? m);
+  const have = new Set(out.map((m) => m.id));
+  for (const m of change.messages) if (!have.has(m.id)) out.push(m);
+  if (!change.order) return out;
+  const byId = new Map(out.map((m) => [m.id, m]));
+  return change.order.flatMap((id) => byId.get(id) ?? []);
 }
 
 export function loadOlder() {

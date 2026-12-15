@@ -35,9 +35,9 @@ const MAX_NAME_CHARS: usize = 40;
 const MAX_FILES: usize = 10;
 /// Transcript entries a guest sees.
 const WINDOW: usize = 60;
-/// The most a guest's view holds. ponytail: every change sends the whole
-/// view; diffs when guests read chats this long.
-const MAX_WINDOW: usize = 600;
+/// The most a guest's view holds. A change sends only what changed, but each
+/// still renders this many entries to see what did.
+const MAX_WINDOW: usize = 2000;
 /// A streaming reply changes many times a second; the guest gets one view per this.
 const COALESCE: Duration = Duration::from_millis(400);
 
@@ -566,6 +566,7 @@ impl GuestService {
             opened: bool,
             /// The window leaves out older messages.
             older: bool,
+            sent: Sent,
         }
         let state = State {
             labs: self.labs.clone(),
@@ -577,6 +578,7 @@ impl GuestService {
             queue: Vec::new(),
             opened: false,
             older: false,
+            sent: Sent::default(),
         };
         let stream = futures::stream::unfold(state, |mut state| async move {
             // Wait for the opening reset, then for any change, then let a burst settle.
@@ -628,7 +630,7 @@ impl GuestService {
                 return None;
             }
             let share = state.labs.guest_links().by_session(&state.session, now_ms()).ok()?;
-            let (mut view, images) = guest_view(&share, &state.entries);
+            let (mut view, images) = guest_view(&share, &state.entries, &mut state.sent);
             view["queue"] = json!(state.queue);
             view["older"] = json!(state.older);
             state.labs.guest_links().set_images(&share.chat_id, images);
@@ -641,8 +643,13 @@ impl GuestService {
 /// The share as its guest sees it: the chat as text (tools as one-liners, no
 /// reasoning), its pictures, and their own messages still waiting for the
 /// host. Also the pictures' paths by the key the view names them with.
-pub fn guest_view(share: &Share, entries: &[commutator_doc::SessionMessageEntry]) -> (Value, HashMap<String, String>) {
+pub fn guest_view(
+    share: &Share,
+    entries: &[commutator_doc::SessionMessageEntry],
+    sent: &mut Sent,
+) -> (Value, HashMap<String, String>) {
     use commutator_doc::MessagePart;
+    use std::hash::{Hash, Hasher};
     // A continuation's pictures belong to the message it continues, as its text does.
     let mut shown: HashMap<&str, Vec<Value>> = HashMap::new();
     let mut paths = HashMap::new();
@@ -660,36 +667,73 @@ pub fn guest_view(share: &Share, entries: &[commutator_doc::SessionMessageEntry]
             }
         }
     }
-    let messages: Vec<Value> = commutator_mcp::render_entries(entries, commutator_mcp::RenderOptions::default())
-        .into_iter()
-        .map(|m| {
-            // A guest's own message: their name as a label, not the chip's link.
-            let (guest, text) = match commutator_proto::guest_mentions::guest_mentions(&m.text).first() {
-                Some(chip) if m.role == commutator_doc::MessageRole::User && chip.range.start == 0 => {
-                    (Some(chip.name.clone()), m.text[chip.range.end..].trim_start().to_owned())
-                }
-                _ => (None, m.text.clone()),
-            };
-            let html = message_html(&text);
-            let images = shown.remove(m.id.as_str()).unwrap_or_default();
-            // The picture itself is shown, not its one-liner.
-            let tools: Vec<&String> = m.tools.iter().filter(|t| !t.starts_with("image: ")).collect();
-            json!({
-                "id": m.id, "role": m.role, "text": text, "html": html, "guest": guest,
-                "tools": tools, "images": images, "status": m.status, "at": m.created_at,
-            })
-        })
-        .collect();
-    let view = json!({
+    let full = !sent.started;
+    sent.started = true;
+    let mut changed = Vec::new();
+    let mut hashes = HashMap::new();
+    let mut order = Vec::new();
+    for m in commutator_mcp::render_entries(entries, commutator_mcp::RenderOptions::default()) {
+        // A guest's own message: their name as a label, not the chip's link.
+        let (guest, text) = match commutator_proto::guest_mentions::guest_mentions(&m.text).first() {
+            Some(chip) if m.role == commutator_doc::MessageRole::User && chip.range.start == 0 => {
+                (Some(chip.name.clone()), m.text[chip.range.end..].trim_start().to_owned())
+            }
+            _ => (None, m.text.clone()),
+        };
+        let images = shown.remove(m.id.as_str()).unwrap_or_default();
+        // The picture itself is shown, not its one-liner.
+        let tools: Vec<&String> = m.tools.iter().filter(|t| !t.starts_with("image: ")).collect();
+        let mut message = json!({
+            "id": m.id, "role": m.role, "text": text, "guest": guest,
+            "tools": tools, "images": images, "status": m.status, "at": m.created_at,
+        });
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        message.to_string().hash(&mut hasher);
+        let hash = hasher.finish();
+        // Markdown is rendered for what the page doesn't have yet.
+        if full || sent.hashes.get(&m.id) != Some(&hash) {
+            message["html"] = json!(message_html(&text));
+            changed.push(message);
+        }
+        hashes.insert(m.id.clone(), hash);
+        order.push(m.id);
+    }
+    let mut view = json!({
         "title": share.title,
         "guestName": share.guest_name,
         "expiresAt": share.expires_at,
         "autoSend": share.auto_send,
-        "messages": messages,
+        "messages": changed,
         "requests": share.requests.iter().map(GuestRequest::guest_view).collect::<Vec<_>>(),
         "flavour": flavour_seed(&share.chat_id),
     });
+    if full {
+        view["reset"] = json!(true);
+    } else {
+        let kept = sent.order.iter().filter(|id| hashes.contains_key(*id));
+        let removed: Vec<&String> = sent.order.iter().filter(|id| !hashes.contains_key(*id)).collect();
+        // The page keeps its order and appends what's new to it; the order
+        // itself goes along only when that isn't it.
+        let expected = kept.chain(order.iter().filter(|id| !sent.hashes.contains_key(*id)));
+        if !expected.eq(order.iter()) {
+            view["order"] = json!(order);
+        }
+        view["remove"] = json!(removed);
+    }
+    sent.hashes = hashes;
+    sent.order = order;
     (view, paths)
+}
+
+/// What a guest's page holds, so a change sends only what changed: the
+/// first view is whole (`reset`), each after it the messages that are new or
+/// changed, the ids that left (`remove`), and the order when it isn't the
+/// page's own with the new ones at the end.
+#[derive(Default)]
+pub struct Sent {
+    started: bool,
+    hashes: HashMap<String, u64>,
+    order: Vec<String>,
 }
 
 /// Which of the desktop's working words a chat starts on: its
@@ -876,6 +920,48 @@ fn runs_html(runs: &[commutator_markdown::InlineRun], out: &mut String) {
 mod tests {
     use super::*;
 
+    fn said(id: &str, text: &str) -> commutator_doc::SessionMessageEntry {
+        commutator_doc::SessionMessageEntry {
+            id: id.into(),
+            role: commutator_doc::MessageRole::Assistant,
+            parts: vec![commutator_doc::MessagePart::Text { id: "t0".into(), text: text.into() }],
+            created_at: 0,
+            device_id: "dev".into(),
+            status: None,
+            continuation_of: None,
+            duration_ms: None,
+        }
+    }
+
+    #[test]
+    fn a_change_sends_only_the_messages_it_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let links = GuestLinks::open(dir.path());
+        let (share, _) = links.create("chat-1", "Fix the build", 1_000).unwrap();
+        let ids = |view: &Value| -> Vec<String> {
+            view["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect()
+        };
+        let mut sent = Sent::default();
+        let (first, _) = guest_view(&share, &[said("a", "one"), said("b", "two")], &mut sent);
+        assert_eq!(first["reset"], json!(true));
+        assert_eq!(ids(&first), ["a", "b"]);
+        assert!(first["messages"][0]["html"].as_str().unwrap().contains("one"));
+
+        let (same, _) = guest_view(&share, &[said("a", "one"), said("b", "two")], &mut sent);
+        assert_eq!(same.get("reset"), None);
+        assert!(ids(&same).is_empty(), "{same}");
+
+        // The reply streams on, a new message comes, the oldest leaves the window.
+        let (next, _) = guest_view(&share, &[said("b", "two, three"), said("c", "four")], &mut sent);
+        assert_eq!(ids(&next), ["b", "c"]);
+        assert_eq!(next["remove"], json!(["a"]));
+        assert_eq!(next.get("order"), None, "the page's own order, the new one appended");
+
+        let (moved, _) = guest_view(&share, &[said("c", "four"), said("b", "two, three")], &mut sent);
+        assert!(ids(&moved).is_empty());
+        assert_eq!(moved["order"], json!(["c", "b"]));
+    }
+
     #[test]
     fn a_link_is_one_browsers_and_holds_requests_until_taken() {
         let dir = tempfile::tempdir().unwrap();
@@ -961,7 +1047,7 @@ mod tests {
         let queued = share.queue_params(&request);
         assert_eq!(queued["attachments"], json!(["/host/uploads/shot.png"]));
         assert!(queued["text"].as_str().unwrap().starts_with("[Ann](commutator-guest:guest)"));
-        let (view, _) = guest_view(&share, &[]);
+        let (view, _) = guest_view(&share, &[], &mut Sent::default());
         assert_eq!(view["requests"][0]["attachments"], json!(["shot.png"]));
         assert!(!view.to_string().contains("/host/"), "{view}");
 

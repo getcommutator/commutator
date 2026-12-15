@@ -28,4 +28,11 @@ export type View = {
   queue?: Queued[];
   /** The window leaves out older messages. */
   older?: boolean;
+  /** The first view of a watch: `messages` is all of them. After it,
+   *  `messages` is what's new or changed, `remove` what left, and `order`
+   *  comes when it isn't the page's own with the new ones at the end. An
+   *  engine from before sends neither: each view is whole. */
+  reset?: boolean;
+  remove?: string[];
+  order?: string[];
 };
