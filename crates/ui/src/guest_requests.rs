@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use gpui::{AnyElement, Context, ElementId, SharedString, Task, div, prelude::*, px};
+use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
 use serde::Deserialize;
 
 use commutator_rpc::methods;
@@ -23,29 +23,6 @@ const TEXT_SIZE: f32 = 12.5;
 const ACTION_SIZE: f32 = 24.0;
 const SIDE_INSET: f32 = 16.0;
 const TOOLTIP_DELAY: Duration = Duration::from_millis(350);
-
-fn icon_action(
-    id: impl Into<ElementId>,
-    glyph: &'static str,
-    label: &'static str,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .role(gpui::Role::Button)
-        .aria_label(label)
-        .size(px(ACTION_SIZE))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.0))
-        .cursor_pointer()
-        .hover(|s| s.bg(theme.element_hover))
-        .tooltip(text_tooltip(label))
-        .tooltip_show_delay(TOOLTIP_DELAY)
-        .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
-}
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -245,13 +222,24 @@ impl Composer {
                 .tooltip_show_delay(TOOLTIP_DELAY)
                 .on_click(resolve(true))
                 .child("Send");
-            let dismiss = icon_action(
-                SharedString::from(format!("guest-dismiss-{}", request.id)),
-                icons::TRASH_BIN_MINIMALISTIC,
-                "Dismiss",
-                &theme,
-            )
-            .on_click(resolve(false));
+            // A stop square, as the queue's and a background command's: the
+            // message never reaches the agent.
+            let dismiss = div()
+                .id(SharedString::from(format!("guest-dismiss-{}", request.id)))
+                .role(gpui::Role::Button)
+                .aria_label("Dismiss")
+                .size(px(ACTION_SIZE))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(danger.opacity(0.14)))
+                .tooltip(text_tooltip("Dismiss"))
+                .tooltip_show_delay(TOOLTIP_DELAY)
+                .on_click(resolve(false))
+                .child(icon(icons::STOP).size(px(10.0)).text_color(theme.text_muted));
             // One line per message, like the queue; the whole text on hover.
             let mut line = request.text.split_whitespace().collect::<Vec<_>>().join(" ");
             // The guest's files ride along with Send; name them after the text.
