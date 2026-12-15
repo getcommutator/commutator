@@ -53,6 +53,9 @@
 //! - `GET  /device/{id}/ws?role=host|client[&connId]` (bearer): the relay.
 //! - `GET  /preview/ws?device={id}` (bearer): WebRTC signaling between the
 //!   account's devices (`signal.rs`).
+//! - `GET  /g/{device}#{secret}`, `/guest.js`, `GET /g/{device}/ws` (no
+//!   account): a guest link's page and its socket into the machine's room
+//!   (`relay.rs`); the machine checks the link.
 
 mod apple;
 mod relay;
@@ -66,7 +69,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Path as UrlPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -396,6 +399,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/devices/:id", delete(remove_device))
         .route("/device/:id/ws", get(relay::device_ws))
         .route("/preview/ws", get(signal::preview_ws))
+        .route("/g/:device", get(guest_page))
+        .route("/g/:device/ws", get(relay::guest_ws))
+        .route("/guest.js", get(guest_script))
         .route("/push/target", axum::routing::put(push::put_target).delete(push::delete_target))
         .route("/push", post(push::post_push))
         .route("/activity", post(push::activity::post_activity))
@@ -404,6 +410,24 @@ pub fn router(app: Arc<App>) -> Router {
             axum::routing::put(push::activity::put_target).delete(push::activity::delete_target),
         )
         .with_state(app)
+}
+
+/// The guest page: no inline script, nothing from elsewhere, and no referrer
+/// (the secret is in the fragment, which browsers never send anyway).
+const GUEST_HEADERS: [(header::HeaderName, &str); 3] = [
+    (header::CONTENT_SECURITY_POLICY, "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"),
+    (header::REFERRER_POLICY, "no-referrer"),
+    (header::CACHE_CONTROL, "no-store"),
+];
+
+async fn guest_page() -> Response {
+    (GUEST_HEADERS, Html(include_str!("guest.html"))).into_response()
+}
+
+async fn guest_script() -> Response {
+    let [csp, referrer, cache] = GUEST_HEADERS;
+    let script = (header::CONTENT_TYPE, "text/javascript; charset=utf-8");
+    ([csp, referrer, cache, script], include_str!("guest.js")).into_response()
 }
 
 fn fail(status: StatusCode, message: &str) -> Response {

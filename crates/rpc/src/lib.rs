@@ -253,6 +253,20 @@ pub mod methods {
     /// Settings → Labs on a device ([`commutator_proto::LabsSettings`]); never an agent's.
     pub const GET_LABS_SETTINGS: &str = "GetLabsSettings";
     pub const SET_LABS_SETTINGS: &str = "SetLabsSettings";
+    /// Guest links (Labs), on the chat's host: `{chatId}` → `{url, expiresAt}`,
+    /// a new link for one browser (ending the chat's old one).
+    pub const SHARE_CHAT_WITH_GUEST: &str = "ShareChatWithGuest";
+    /// `{chatId}` → `{stopped}`: end the chat's link now.
+    pub const STOP_GUEST_SHARE: &str = "StopGuestShare";
+    /// `{chatId}`: the chat's link (`{shareId, guestName, expiresAt, requests}`)
+    /// or `null`, first as it stands, then on every change.
+    pub const WATCH_GUEST_SHARE: &str = "WatchGuestShare";
+    /// `{chatId, id, send}` → `{sent}`: send a guest's message as a queued
+    /// message of the chat, or (`send: false`) dismiss it.
+    pub const RESOLVE_GUEST_REQUEST: &str = "ResolveGuestRequest";
+    /// `{chatId, on}` → `{autoSend, sent}`: the guest's messages go to the
+    /// agent without Send; turning it on sends what was waiting.
+    pub const SET_GUEST_AUTO_SEND: &str = "SetGuestAutoSend";
     /// The device's browse roots: home plus mounted drives/volumes.
     pub const LIST_DRIVES: &str = "ListDrives";
     /// Folders under the host's home by name (new-project picker).

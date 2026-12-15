@@ -871,6 +871,10 @@ pub struct LabsSettings {
     /// [`DEVICE_WEIGHTS`]. A device not listed is Normal; 0 is never picked.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub device_weights: std::collections::BTreeMap<String, u8>,
+    /// Share a chat with one person through a browser link; their messages
+    /// wait for the owner. Off pauses every link (engine `guest_links`).
+    /// Not an agent tool, so not in [`Self::to_env`].
+    pub guest_links: bool,
 }
 
 /// auto_device's preferences for a device, as T3 Code offers them.
@@ -909,6 +913,7 @@ impl LabsSettings {
             auto_device: on(Self::AUTO_DEVICE),
             // Weights stay on the device; agents read them with GetLabsSettings.
             device_weights: Default::default(),
+            guest_links: false,
         }
     }
 }

@@ -6192,6 +6192,8 @@ pub struct Composer {
     /// The queued message being edited in the composer (see
     /// [`Composer::begin_queue_edit`]).
     pub(crate) editing_queued: Option<String>,
+    /// The open chat's guest link and its waiting messages ([`crate::guest_requests`]).
+    pub(crate) guest_share: crate::guest_requests::GuestShareWatch,
     /// Host-issued generation protecting `editing_queued` from automatic
     /// delivery. The text buffer is kept until Finish receives an ACK.
     pub(crate) queue_edit_lease_id: Option<String>,
@@ -6484,6 +6486,7 @@ impl Composer {
             interrupting: HashSet::new(),
             interrupt_tasks: HashMap::new(),
             editing_queued: None,
+            guest_share: Default::default(),
             queue_edit_lease_id: None,
             queue_edit_base_text_hash: None,
             queue_edit_chat_id: None,
@@ -10864,10 +10867,15 @@ impl Render for Composer {
         let has_queue = !self.state.read(cx).queue.is_empty();
         let todo = self.render_todo_panel(has_queue, window, cx);
         let trays_below = usize::from(has_queue) + usize::from(todo.is_some());
-        let container = container.when_some(
-            self.render_background_tray(trays_below, window, cx),
-            |el, tray| el.child(motion::fade_quick("composer-background", div().child(tray))),
-        );
+        let background = self.render_background_tray(trays_below, window, cx);
+        // A guest link's tray tops the stack, a step narrower than everything under it.
+        let guest = self.render_guest_panel(trays_below + usize::from(background.is_some()), cx);
+        let container = container.when_some(guest, |el, panel| {
+            el.child(motion::fade_quick("composer-guest", div().child(panel)))
+        });
+        let container = container.when_some(background, |el, tray| {
+            el.child(motion::fade_quick("composer-background", div().child(tray)))
+        });
         let container = container.when_some(todo, |el, panel| {
             el.child(motion::fade_quick("composer-todo", div().child(panel)))
         });

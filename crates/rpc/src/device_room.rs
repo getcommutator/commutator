@@ -34,6 +34,10 @@ pub const RELAY_KIND: &str = " relay";
 pub const NUDGE_KIND: &str = "nudge";
 /// The RPC stream over the relay: both `s` (stream id) and `k` (kind) are `"rpc"`.
 pub const RPC_KIND: &str = "rpc";
+/// A guest link's browser (no account): the server stamps every frame from a
+/// guest socket with this kind, and the host serves it on
+/// [`HostRelayConfig::guest`] only. Hosts from before drop the kind unread.
+pub const GUEST_KIND: &str = "guest";
 
 /// A client that reassembles [`RPC_CHUNK_KIND`] says so in its RPC frames' stream
 /// id. The relay passes `s` through and older hosts don't read it, so neither
@@ -340,6 +344,8 @@ pub struct HostRelayConfig {
     pub max_jitter: Duration,
     /// Called each time the relay joins the room.
     pub on_connected: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// What guest-link browsers ([`GUEST_KIND`]) may call; none = guests dropped.
+    pub guest: Option<Arc<dyn RpcService>>,
 }
 
 impl HostRelayConfig {
@@ -355,6 +361,7 @@ impl HostRelayConfig {
             retry: Duration::from_secs(5),
             max_jitter: Duration::from_secs(2),
             on_connected: None,
+            guest: None,
         }
     }
 }
@@ -436,7 +443,7 @@ impl HostRelay {
                         let started = tokio::time::Instant::now();
                         let outcome = {
                             let session =
-                                host_session(&url, &service, &on_nudge, config.on_connected.as_ref());
+                                host_session(&url, &service, config.guest.as_ref(), &on_nudge, config.on_connected.as_ref());
                             tokio::pin!(session);
                             loop {
                                 tokio::select! {
@@ -536,6 +543,9 @@ struct VirtualConn {
     /// The device the edge verified for this conn (its first frame's
     /// `fromDevice`); a later frame naming another is dropped.
     device: Option<String>,
+    /// Serves a guest link's browser ([`GUEST_KIND`]); an `rpc` frame for
+    /// this conn id (or a guest frame for an account one) is dropped.
+    guest: bool,
 }
 
 /// The relay frames that carry one RPC reply to `conn_id`, [packed](crate::binary)
@@ -597,9 +607,11 @@ fn make_virtual_conn(
     chunks: bool,
     bin: bool,
     host_out: mpsc::Sender<Vec<u8>>,
+    guest: bool,
 ) -> VirtualConn {
-    // Peers never reach what only a local client may call.
-    let service = peer_service(service, device.clone());
+    // Peers never reach what only a local client may call; a guest's service
+    // is its own short list.
+    let service = if guest { service } else { peer_service(service, device.clone()) };
     let (in_tx, in_rx) = mpsc::channel::<String>(256);
     let (srv_out_tx, mut srv_out_rx) = mpsc::channel::<String>(256);
     tokio::spawn(serve_connection(service, srv_out_tx, in_rx));
@@ -617,13 +629,14 @@ fn make_virtual_conn(
             }
         }
     });
-    VirtualConn { in_tx, device }
+    VirtualConn { in_tx, device, guest }
 }
 
 /// One relay session: connect as host, serve RPC per client conn, until the socket drops.
 async fn host_session(
     url: &str,
     service: &Arc<dyn RpcService>,
+    guest: Option<&Arc<dyn RpcService>>,
     on_nudge: &NudgeHandler,
     on_connected: Option<&Arc<dyn Fn() + Send + Sync>>,
 ) -> Result<(), RpcError> {
@@ -648,7 +661,7 @@ async fn host_session(
     let mut conns: HashMap<String, VirtualConn> = HashMap::new();
     let dispatch = async {
         while let Some(bytes) = in_rx.recv().await {
-            handle_host_frame(&bytes, &mut conns, service, &out_tx, on_nudge).await;
+            handle_host_frame(&bytes, &mut conns, service, guest, &out_tx, on_nudge).await;
         }
     };
     // Poll the transport even when a virtual RPC connection is backpressured.
@@ -671,6 +684,7 @@ async fn handle_host_frame(
     bytes: &[u8],
     conns: &mut HashMap<String, VirtualConn>,
     service: &Arc<dyn RpcService>,
+    guest_service: Option<&Arc<dyn RpcService>>,
     out_tx: &mpsc::Sender<Vec<u8>>,
     on_nudge: &NudgeHandler,
 ) {
@@ -731,14 +745,18 @@ async fn handle_host_frame(
         }
         return;
     }
-    if header.k != RPC_KIND {
-        return; // future stream kinds (term, tunnel)
-    }
+    let guest = header.k == GUEST_KIND;
+    let service = match (guest, guest_service) {
+        (false, _) if header.k == RPC_KIND => service,
+        (true, Some(guest_service)) => guest_service,
+        _ => return, // future stream kinds (term, tunnel), or guests not served
+    };
     let Some(from) = header.from else {
         return;
     };
-    let device = header.from_device;
-    let chunks = header.s == RPC_CHUNKS_STREAM;
+    // A guest has no device, and its replies are never chunked or packed.
+    let device = if guest { None } else { header.from_device };
+    let chunks = !guest && header.s == RPC_CHUNKS_STREAM;
     let conn = conns.entry(from.clone()).or_insert_with(|| {
         make_virtual_conn(
             service.clone(),
@@ -747,8 +765,13 @@ async fn handle_host_frame(
             chunks,
             chunks && header.bin,
             out_tx.clone(),
+            guest,
         )
     });
+    if conn.guest != guest {
+        tracing::warn!("device-room: a conn changed between guest and account; dropping the frame");
+        return;
+    }
     if conn.device != device {
         tracing::warn!("device-room: a conn's verified device changed; dropping the frame");
         return;
@@ -1654,12 +1677,29 @@ mod tests {
             let call = serde_json::json!({"id": id, "method": "ListPlugins", "params": {}}).to_string();
             encode_device_frame(&header, call.as_bytes()).unwrap()
         };
-        handle_host_frame(&frame("c1", Some("device-a"), 1), &mut conns, &service, &out_tx, &on_nudge).await;
-        handle_host_frame(&frame("c2", None, 1), &mut conns, &service, &out_tx, &on_nudge).await;
+        let guests = Arc::new(Mutex::new(Vec::new()));
+        let guest: Arc<dyn RpcService> = Arc::new(Seen(guests.clone()));
+        let guest = Some(&guest);
+        let guest_frame = |from: &str, id: u64| {
+            let mut header = DeviceFrameHeader::new(RPC_KIND, GUEST_KIND);
+            header.from = Some(from.into());
+            header.from_device = Some("device-a".into());
+            let call = serde_json::json!({"id": id, "method": "GuestWatch", "params": {}}).to_string();
+            encode_device_frame(&header, call.as_bytes()).unwrap()
+        };
+        handle_host_frame(&frame("c1", Some("device-a"), 1), &mut conns, &service, guest, &out_tx, &on_nudge).await;
+        handle_host_frame(&frame("c2", None, 1), &mut conns, &service, guest, &out_tx, &on_nudge).await;
         // Same conn, another device: dropped.
-        handle_host_frame(&frame("c1", Some("device-b"), 2), &mut conns, &service, &out_tx, &on_nudge).await;
+        handle_host_frame(&frame("c1", Some("device-b"), 2), &mut conns, &service, guest, &out_tx, &on_nudge).await;
+        // A guest frame goes to the guest service only, with no device; an
+        // account frame on a guest's conn (or the other way round) is dropped.
+        handle_host_frame(&guest_frame("g1", 1), &mut conns, &service, guest, &out_tx, &on_nudge).await;
+        handle_host_frame(&frame("g1", None, 2), &mut conns, &service, guest, &out_tx, &on_nudge).await;
+        handle_host_frame(&guest_frame("c2", 2), &mut conns, &service, guest, &out_tx, &on_nudge).await;
+        // Without a guest service, guests are dropped.
+        handle_host_frame(&guest_frame("g2", 1), &mut conns, &service, None, &out_tx, &on_nudge).await;
         for _ in 0..50 {
-            if seen.lock().unwrap().len() >= 2 {
+            if seen.lock().unwrap().len() >= 2 && !guests.lock().unwrap().is_empty() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1669,6 +1709,9 @@ mod tests {
         assert_eq!(seen.len(), 2, "{seen:?}");
         assert!(seen.contains(&crate::Caller::Peer { device: Some("device-a".into()) }), "{seen:?}");
         assert!(seen.contains(&crate::Caller::Peer { device: None }), "{seen:?}");
+        // Served outside `peer_service`: no peer caller is set for a guest.
+        assert_eq!(guests.lock().unwrap().len(), 1);
+        assert!(!matches!(guests.lock().unwrap()[0], crate::Caller::Peer { .. }));
     }
 
     #[test]
