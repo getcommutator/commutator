@@ -131,13 +131,13 @@ pub struct BrowserContext {
 
 impl BrowserContext {
     pub(crate) fn for_profile(profile: profile::BrowserProfile) -> Self {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
             Self {
                 data: native::BrowserData::for_profile(profile),
             }
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             let _ = profile;
             Self::default()

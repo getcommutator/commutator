@@ -61,11 +61,14 @@ struct EnvironmentState {
     environment: Environment,
     /// Set once the shared folder answered ERROR_BUSY (see [`is_busy`]).
     own_folder: bool,
-    /// InPrivate profile of this window/profile's pages. Every InPrivate
-    /// controller with the same profile name shares one cookie jar — across
-    /// windows, profile switches and processes sharing the folder — so each
-    /// `BrowserData` gets its own, as macOS gets a fresh non-persistent store.
+    /// WebView2 profile of this window/profile's pages. A Commutator browser
+    /// profile keeps one named after it in `persistent`, so its sign-ins
+    /// outlive the app as on macOS and Linux. Without one, pages are InPrivate
+    /// in a profile of their own: every InPrivate controller with the same
+    /// name shares one cookie jar, across windows and processes.
     profile: String,
+    /// The user-data folder that keeps the profile, for a browser profile.
+    persistent: Option<std::path::PathBuf>,
 }
 
 impl Default for EnvironmentState {
@@ -82,18 +85,63 @@ impl Default for EnvironmentState {
                 std::process::id(),
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ),
+            persistent: None,
         }
     }
 }
 
 /// A window/profile's WebView2 environment, created on first use: one
-/// browser process for all of its tabs. Pages are InPrivate, so nothing
-/// outlives the session (as macOS's non-persistent store); the user-data
-/// folder only holds the runtime's own caches.
+/// browser process for all of its tabs. A browser profile's pages keep their
+/// data in a WebView2 profile under the app's data folder; the default
+/// (unresolved identity, fixtures) is InPrivate, so nothing outlives it.
 #[derive(Clone, Default)]
 pub(super) struct BrowserData(Rc<RefCell<EnvironmentState>>);
 
 impl BrowserData {
+    /// The pages of one Commutator browser profile, sharing one environment
+    /// in this process while any window uses it.
+    pub fn for_profile(profile: super::profile::BrowserProfile) -> Self {
+        thread_local! {
+            static PROFILES: RefCell<std::collections::HashMap<std::path::PathBuf, std::rc::Weak<RefCell<EnvironmentState>>>> =
+                RefCell::default();
+        }
+        PROFILES.with(|profiles| {
+            let mut profiles = profiles.borrow_mut();
+            profiles.retain(|_, state| state.strong_count() > 0);
+            if let Some(state) = profiles.get(&profile.root).and_then(std::rc::Weak::upgrade) {
+                return Self(state);
+            }
+            let state = Rc::new(RefCell::new(EnvironmentState {
+                profile: persistent_profile_name(&profile.root),
+                // One folder for all profiles (one browser process per environment
+                // options); WebView2 keeps each profile apart inside it.
+                persistent: Some(
+                    profile.root.parent().unwrap_or(&profile.root).join("webview2"),
+                ),
+                ..Default::default()
+            }));
+            profiles.insert(profile.root, Rc::downgrade(&state));
+            Self(state)
+        })
+    }
+
+    /// Where the environment lives: the browser profile's folder, or a
+    /// temporary one (shared, or this process's own after ERROR_BUSY).
+    fn folder(&self) -> std::path::PathBuf {
+        let state = self.0.borrow();
+        match &state.persistent {
+            Some(folder) if !state.own_folder => folder.clone(),
+            _ => user_data_folder(state.own_folder),
+        }
+    }
+
+    /// Pages forget everything unless they're in the browser profile's folder.
+    /// Another Commutator holding that folder sends this one InPrivate.
+    fn in_private(&self) -> bool {
+        let state = self.0.borrow();
+        state.persistent.is_none() || state.own_folder
+    }
+
     fn with_environment(
         &self,
         done: impl FnOnce(Result<ICoreWebView2Environment, String>) + 'static,
@@ -145,6 +193,15 @@ impl BrowserData {
         }
         true
     }
+}
+
+/// A WebView2 profile name for a Commutator browser profile: stable, and
+/// within the runtime's 64 characters of letters, digits and `-`.
+fn persistent_profile_name(root: &std::path::Path) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(root.as_os_str().as_encoded_bytes());
+    let hex: String = hash[..16].iter().map(|b| format!("{b:02x}")).collect();
+    format!("commutator-{hex}")
 }
 
 /// A folder still held by another process (a second Commutator, or one shutting
@@ -207,7 +264,7 @@ fn create_environment(shared: std::rc::Weak<RefCell<EnvironmentState>>) {
         return;
     };
     let own = state.borrow().own_folder;
-    drop(state);
+    let folder = BrowserData(state).folder();
     let finish = |shared: &std::rc::Weak<RefCell<EnvironmentState>>,
                   outcome: Result<ICoreWebView2Environment, String>| {
         let Some(shared) = shared.upgrade() else {
@@ -245,7 +302,7 @@ fn create_environment(shared: std::rc::Weak<RefCell<EnvironmentState>>) {
     let created = unsafe {
         CreateCoreWebView2EnvironmentWithOptions(
             None,
-            &HSTRING::from(user_data_folder(own).to_string_lossy().as_ref()),
+            &HSTRING::from(folder.to_string_lossy().as_ref()),
             None::<&ICoreWebView2EnvironmentOptions>,
             &handler,
         )
@@ -542,6 +599,7 @@ impl Host {
         data: BrowserData,
     ) -> windows::core::Result<()> {
         let profile = HSTRING::from(data.profile());
+        let in_private = data.in_private();
         let attach_environment = environment.clone();
         let weak = Rc::downgrade(host);
         let handler = CreateCoreWebView2CompositionControllerCompletedHandler::create(Box::new(
@@ -561,12 +619,12 @@ impl Host {
                 Ok(())
             },
         ));
-        // InPrivate in this window's own profile, or not at all: a runtime
-        // without controller options would persist cookies in the folder.
+        // Always a named profile: a runtime without controller options would
+        // put every page in the folder's default profile, persisted.
         unsafe {
             let environment = environment.cast::<ICoreWebView2Environment10>()?;
             let options = environment.CreateCoreWebView2ControllerOptions()?;
-            options.SetIsInPrivateModeEnabled(true)?;
+            options.SetIsInPrivateModeEnabled(in_private)?;
             options.SetProfileName(&profile)?;
             environment
                 .CreateCoreWebView2CompositionControllerWithOptions(host.hwnd, &options, &handler)
