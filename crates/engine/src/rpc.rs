@@ -1707,7 +1707,10 @@ impl EngineRpc {
                                     .map(|share| share.owner_view())
                                     .unwrap_or(serde_json::Value::Null);
                                 if last.as_ref() != Some(&view) {
-                                    return Some((view.clone(), (rx, false, Some(view))));
+                                    // Wrapped: the RPC client drops a bare `null`
+                                    // item, and a stopped link would never say so.
+                                    let item = serde_json::json!({ "share": view });
+                                    return Some((item, (rx, false, Some(view))));
                                 }
                             }
                         }

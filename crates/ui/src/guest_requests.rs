@@ -77,7 +77,7 @@ impl Composer {
                 return;
             };
             while let Some(value) = rx.recv().await {
-                let view = serde_json::from_value::<Option<GuestShareView>>(value).ok().flatten();
+                let view = serde_json::from_value::<Option<GuestShareView>>(value["share"].clone()).ok().flatten();
                 let alive = this.update(cx, |this, cx| {
                     if this.guest_share.chat_id.as_deref() == Some(chat_id.as_str()) {
                         this.guest_share.view = view;
