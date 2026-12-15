@@ -407,7 +407,10 @@ impl GuestService {
 pub fn guest_view(share: &Share, entries: &[commutator_doc::SessionMessageEntry]) -> Value {
     let messages: Vec<Value> = commutator_mcp::render_entries(entries, commutator_mcp::RenderOptions::default())
         .into_iter()
-        .map(|m| json!({ "id": m.id, "role": m.role, "text": m.text, "tools": m.tools, "status": m.status }))
+        .map(|m| {
+            let html = message_html(&m.text);
+            json!({ "id": m.id, "role": m.role, "text": m.text, "html": html, "tools": m.tools, "status": m.status })
+        })
         .collect();
     json!({
         "title": share.title,
@@ -416,6 +419,157 @@ pub fn guest_view(share: &Share, entries: &[commutator_doc::SessionMessageEntry]
         "messages": messages,
         "requests": share.requests,
     })
+}
+
+/// A message's markdown as HTML for the guest page, through the parser the
+/// desktop transcript uses. Every text is escaped and no raw HTML passes;
+/// links only for http(s) and mailto, images as their alt text.
+pub fn message_html(markdown: &str) -> String {
+    let mut out = String::new();
+    for top in &commutator_markdown::parse_message(markdown).blocks {
+        block_html(&top.block, &mut out);
+    }
+    out
+}
+
+fn escape_into(text: &str, out: &mut String) {
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+}
+
+fn block_html(block: &commutator_markdown::Block, out: &mut String) {
+    use commutator_markdown::Block;
+    use commutator_markdown::parser::TableAlign;
+    match block {
+        Block::Paragraph { runs } => {
+            out.push_str("<p>");
+            runs_html(runs, out);
+            out.push_str("</p>");
+        }
+        Block::Heading { level, runs } => {
+            let level = (*level).clamp(1, 6);
+            out.push_str(&format!("<h{level}>"));
+            runs_html(runs, out);
+            out.push_str(&format!("</h{level}>"));
+        }
+        Block::CodeBlock { language, code } => {
+            out.push_str("<pre data-lang=\"");
+            escape_into(language.as_deref().unwrap_or(""), out);
+            out.push_str("\"><code>");
+            escape_into(code.strip_suffix('\n').unwrap_or(code), out);
+            out.push_str("</code></pre>");
+        }
+        Block::BlockQuote { alert, children } => {
+            match alert {
+                Some(kind) => {
+                    let kind = format!("{kind:?}").to_lowercase();
+                    out.push_str(&format!("<blockquote class=\"alert {kind}\"><p class=\"alert-title\">{kind}</p>"));
+                }
+                None => out.push_str("<blockquote>"),
+            }
+            children.iter().for_each(|b| block_html(b, out));
+            out.push_str("</blockquote>");
+        }
+        Block::List { ordered_start, items } => {
+            match ordered_start {
+                Some(start) if *start != 1 => out.push_str(&format!("<ol start=\"{start}\">")),
+                Some(_) => out.push_str("<ol>"),
+                None => out.push_str("<ul>"),
+            }
+            for item in items {
+                out.push_str("<li>");
+                item.iter().for_each(|b| block_html(b, out));
+                out.push_str("</li>");
+            }
+            out.push_str(if ordered_start.is_some() { "</ol>" } else { "</ul>" });
+        }
+        Block::Table { header, rows, align } => {
+            let cell = |tag: &str, i: usize, runs: &[commutator_markdown::InlineRun], out: &mut String| {
+                let style = match align.get(i) {
+                    Some(TableAlign::Center) => " style=\"text-align:center\"",
+                    Some(TableAlign::Right) => " style=\"text-align:right\"",
+                    _ => "",
+                };
+                out.push_str(&format!("<{tag}{style}>"));
+                runs_html(runs, out);
+                out.push_str(&format!("</{tag}>"));
+            };
+            out.push_str("<div class=\"table\"><table><thead><tr>");
+            header.iter().enumerate().for_each(|(i, runs)| cell("th", i, runs, out));
+            out.push_str("</tr></thead><tbody>");
+            for row in rows {
+                out.push_str("<tr>");
+                row.iter().enumerate().for_each(|(i, runs)| cell("td", i, runs, out));
+                out.push_str("</tr>");
+            }
+            out.push_str("</tbody></table></div>");
+        }
+        // ponytail: TeX shown as source; a renderer when guests ask for one.
+        Block::Math { tex } => {
+            out.push_str("<pre class=\"math\"><code>");
+            escape_into(tex, out);
+            out.push_str("</code></pre>");
+        }
+        Block::Rule => out.push_str("<hr>"),
+    }
+}
+
+fn runs_html(runs: &[commutator_markdown::InlineRun], out: &mut String) {
+    for run in runs {
+        let style = &run.style;
+        if let Some(task) = &style.task {
+            out.push_str(if task.checked {
+                "<input type=\"checkbox\" checked disabled> "
+            } else {
+                "<input type=\"checkbox\" disabled> "
+            });
+            continue;
+        }
+        let text = match &style.image {
+            Some(image) => image.alt.as_str(),
+            None => run.text.as_str(),
+        };
+        let link = style.link.as_deref().filter(|url| {
+            let lower = url.trim_start().to_ascii_lowercase();
+            ["http://", "https://", "mailto:"].iter().any(|scheme| lower.starts_with(scheme))
+        });
+        let mut close = Vec::new();
+        if let Some(url) = link {
+            out.push_str("<a href=\"");
+            escape_into(url, out);
+            out.push_str("\" target=\"_blank\" rel=\"noopener noreferrer\">");
+            close.push("</a>");
+        }
+        for (on, open, end) in [
+            (style.bold, "<strong>", "</strong>"),
+            (style.italic, "<em>", "</em>"),
+            (style.strikethrough, "<del>", "</del>"),
+            (style.code || style.math, "<code>", "</code>"),
+        ] {
+            if on {
+                out.push_str(open);
+                close.push(end);
+            }
+        }
+        // A message's own line breaks arrive as "\n" runs (GFM breaks).
+        let mut lines = text.split('\n');
+        if let Some(first) = lines.next() {
+            escape_into(first, out);
+        }
+        for line in lines {
+            out.push_str("<br>");
+            escape_into(line, out);
+        }
+        close.iter().rev().for_each(|end| out.push_str(end));
+    }
 }
 
 #[cfg(test)]
@@ -459,5 +613,20 @@ mod tests {
         let (session2, _) = links.join(&secret2, "Ann", 2_001).unwrap();
         assert!(links.stop("chat-1", 2_002).unwrap());
         assert!(links.by_session(&session2, 2_003).is_err());
+    }
+
+    #[test]
+    fn message_html_escapes_and_keeps_only_safe_links() {
+        let html = message_html(
+            "Hi <script>alert(1)</script> [x](javascript:alert(1)) [ok](https://a.test/?q=\"1\")\n\n\
+             ```ts\nconst a = 1 < 2;\n```\n\n- [x] done\n- two\n\n| a | b |\n|:-:|--:|\n| 1 | 2 |\n\n> [!WARNING]\n> careful",
+        );
+        assert!(!html.contains("<script>") && html.contains("&lt;script&gt;"), "{html}");
+        assert!(!html.contains("javascript:"), "{html}");
+        assert!(html.contains("<a href=\"https://a.test/?q=&quot;1&quot;\""), "{html}");
+        assert!(html.contains("<pre data-lang=\"ts\"><code>const a = 1 &lt; 2;</code></pre>"), "{html}");
+        assert!(html.contains("<input type=\"checkbox\" checked disabled>") && html.contains("<ul>"), "{html}");
+        assert!(html.contains("<th style=\"text-align:center\">a</th>") && html.contains("<td style=\"text-align:right\">2</td>"), "{html}");
+        assert!(html.contains("<blockquote class=\"alert warning\">"), "{html}");
     }
 }

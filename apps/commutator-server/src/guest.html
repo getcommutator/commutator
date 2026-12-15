@@ -2,41 +2,147 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <meta name="robots" content="noindex">
 <title>Shared chat · Commutator</title>
 <link rel="icon" href="/icon.png">
 <style>
-  :root { color-scheme: light dark; --muted: #8a8a8a; --line: rgba(127,127,127,.25); --accent: #3a7bd5; }
+  /* Commutator Dark / Light, as the desktop transcript and composer draw them. */
+  :root {
+    color-scheme: dark;
+    --bg: #0b0b0b; --card: #131314; --raised: #1e1e20; --line: #27272a;
+    --text: #e8e8ea; --muted: #a9a9ae; --faint: #85858a; --accent: #ececec; --on-accent: #0b0b0b;
+    --kw: #8b7cf6; --fn: #60a5fa; --str: #34d399; --num: #facc15; --com: #92929a; --type: #c084fc; --prop: #f472b6;
+    --note: #60a5fa; --tip: #34d399; --important: #c084fc; --warning: #facc15; --caution: #f87171;
+    --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --bg: #ffffff; --card: #f7f7f8; --raised: #ededf0; --line: #e3e3e7;
+      --text: #303035; --muted: #62626a; --faint: #797981; --accent: #18181b; --on-accent: #ffffff;
+      --kw: #5b43e8; --fn: #2563eb; --str: #15803d; --num: #a16207; --com: #6b7280; --type: #7e22ce; --prop: #be185d;
+      --note: #2563eb; --tip: #15803d; --important: #7e22ce; --warning: #a16207; --caution: #b91c1c;
+    }
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
-  header { padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; }
-  header img { width: 24px; height: 24px; }
-  header h1 { font-size: 15px; margin: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  header small { color: var(--muted); }
-  main { flex: 1; overflow-y: auto; padding: 16px; }
-  .wrap { max-width: 760px; margin: 0 auto; }
-  .msg { margin: 0 0 18px; }
-  .who { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
-  .text { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .user .text { background: rgba(127,127,127,.12); border-radius: 10px; padding: 8px 12px; display: inline-block; max-width: 100%; }
-  .tools { font: 12px/1.4 ui-monospace, Menlo, monospace; color: var(--muted); margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .pending .text { border: 1px dashed var(--line); background: none; }
-  .note { color: var(--muted); text-align: center; padding: 24px 0; }
-  footer { border-top: 1px solid var(--line); padding: 12px 16px; }
-  form { display: flex; gap: 8px; max-width: 760px; margin: 0 auto; }
-  textarea, input { flex: 1; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; resize: none; }
-  button { font: inherit; padding: 8px 14px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; }
-  button:disabled { opacity: .5; cursor: default; }
   [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 var(--sans); -webkit-font-smoothing: antialiased; display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+
+  header { flex: none; height: 44px; padding: 0 16px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); }
+  header img { width: 18px; height: 18px; border-radius: 4px; }
+  header h1 { flex: 1; margin: 0; font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header small { color: var(--faint); font-size: 12.5px; white-space: nowrap; }
+
+  main { flex: 1; overflow-y: auto; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 0 20px; }
+  #log { padding: 28px 0 12px; }
+  #log:empty { display: none; }
+  #note { color: var(--faint); text-align: center; padding: 40px 0; margin: 0; }
+
+  /* Messages: the person's in a bubble on the right, the agent's as prose. */
+  .msg { margin: 0 0 22px; }
+  .msg.user { display: flex; flex-direction: column; align-items: flex-end; }
+  .bubble { max-width: min(80%, 560px); background: var(--raised); border-radius: 18px; padding: 9px 16px; overflow-wrap: anywhere; }
+  .pending .bubble { background: transparent; border: 1px dashed var(--faint); }
+  .meta { font-size: 12px; color: var(--faint); margin-top: 6px; padding: 0 4px; }
+  .working { color: var(--faint); font-size: 14px; margin: 0; }
+  .working::after { content: "…"; animation: dots 1.2s steps(4) infinite; display: inline-block; width: 1.2em; overflow: hidden; vertical-align: bottom; }
+  @keyframes dots { from { width: 0; } to { width: 1.2em; } }
+
+  .tools { margin: 0 0 12px; color: var(--muted); font-size: 14px; }
+  .tools summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; padding: 2px 0; user-select: none; }
+  .tools summary::-webkit-details-marker { display: none; }
+  .tools summary::before { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); margin: 0 4px 0 2px; transition: transform .15s; }
+  .tools[open] summary::before { transform: rotate(45deg); margin-top: -3px; }
+  .tools summary:hover { color: var(--text); }
+  .tools ol { list-style: none; margin: 6px 0 0 4px; padding: 0 0 0 14px; border-left: 1px solid var(--line); font: 12.5px/1.7 var(--mono); color: var(--faint); }
+  .tools li { overflow-wrap: anywhere; }
+
+  /* Prose. */
+  .prose > :first-child { margin-top: 0; }
+  .prose > :last-child { margin-bottom: 0; }
+  .prose p, .prose ul, .prose ol, .prose blockquote, .prose .table, .prose .code { margin: 0 0 14px; }
+  .prose h1, .prose h2, .prose h3, .prose h4, .prose h5, .prose h6 { margin: 22px 0 10px; line-height: 1.3; font-weight: 600; }
+  .prose h1 { font-size: 22px; } .prose h2 { font-size: 19px; } .prose h3 { font-size: 16.5px; } .prose h4, .prose h5, .prose h6 { font-size: 15px; }
+  .prose ul, .prose ol { padding-left: 22px; }
+  .prose li { margin: 3px 0; }
+  .prose li > p { margin: 0; }
+  .prose li:has(> p > input[type=checkbox]:first-child) { list-style: none; margin-left: -20px; }
+  .prose input[type=checkbox] { margin: 0 6px 0 0; vertical-align: -1px; accent-color: var(--accent); }
+  .prose a { color: var(--text); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--faint); }
+  .prose a:hover { text-decoration-color: var(--text); }
+  .prose code { font: 0.87em var(--mono); background: var(--raised); border-radius: 5px; padding: 1px 5px; }
+  .prose hr { border: 0; border-top: 1px solid var(--line); margin: 20px 0; }
+  .prose blockquote { border-left: 2px solid var(--line); padding: 2px 0 2px 14px; color: var(--muted); }
+  .prose blockquote > :last-child { margin-bottom: 0; }
+  .prose .alert { border-left-color: var(--alert); color: var(--text); }
+  .prose .alert-title { color: var(--alert); font-weight: 600; text-transform: capitalize; margin: 0 0 4px; }
+  .alert.note { --alert: var(--note); } .alert.tip { --alert: var(--tip); } .alert.important { --alert: var(--important); }
+  .alert.warning { --alert: var(--warning); } .alert.caution { --alert: var(--caution); }
+  .prose .table { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+  .prose table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  .prose th, .prose td { padding: 7px 12px; text-align: left; border-bottom: 1px solid var(--line); }
+  .prose th { font-weight: 600; background: var(--card); }
+  .prose tr:last-child td { border-bottom: 0; }
+
+  /* Code: a card with the language and Copy above, like the desktop's. */
+  .code { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .code-head { display: flex; align-items: center; justify-content: space-between; height: 32px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--line); color: var(--faint); font: 12px var(--mono); }
+  .code-head button { background: none; border: 0; color: var(--faint); font: 12px var(--sans); padding: 3px 8px; border-radius: 6px; }
+  .code-head button:hover { background: var(--raised); color: var(--text); }
+  .prose pre { margin: 0; padding: 12px 14px; overflow-x: auto; font: 13px/1.6 var(--mono); }
+  .prose pre code { background: none; padding: 0; border-radius: 0; font: inherit; }
+  .prose pre.math { background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin: 0 0 14px; }
+  .k { color: var(--kw); } .f { color: var(--fn); } .s { color: var(--str); } .n { color: var(--num); } .c { color: var(--com); font-style: italic; } .t { color: var(--type); } .p { color: var(--prop); }
+
+  /* Composer. */
+  footer { flex: none; padding: 8px 0 14px; }
+  .composer { display: flex; align-items: flex-end; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: 7px 7px 7px 18px; transition: border-color .15s; }
+  .composer:focus-within { border-color: var(--faint); }
+  .composer textarea { flex: 1; min-height: 24px; max-height: 40vh; margin: 5px 0; padding: 0; border: 0; outline: 0; resize: none; background: none; color: var(--text); font: 15px/24px var(--sans); }
+  .composer textarea::placeholder { color: var(--faint); }
+  .send { flex: none; width: 34px; height: 34px; border-radius: 50%; border: 0; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; }
+  .send:disabled { opacity: .35; cursor: default; }
+  .hint { margin: 8px 18px 0; font-size: 12px; color: var(--faint); }
+
+  /* Join. */
+  .join { max-width: 360px; margin: 12vh auto 0; text-align: center; }
+  .join img { width: 44px; height: 44px; border-radius: 10px; }
+  .join h2 { margin: 16px 0 6px; font-size: 19px; font-weight: 600; }
+  .join p { margin: 0 0 20px; color: var(--muted); font-size: 14px; }
+  .join input { width: 100%; font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; outline: 0; }
+  .join input:focus { border-color: var(--faint); }
+  .join button { width: 100%; margin-top: 10px; border: 0; border-radius: 12px; padding: 10px; background: var(--accent); color: var(--on-accent); font-weight: 500; }
+  .join button:disabled { opacity: .5; }
 </style>
 </head>
 <body>
 <header><img src="/icon.png" alt=""><h1 id="title">Shared chat</h1><small id="status"></small></header>
-<main><div class="wrap"><div id="log"></div><p class="note" id="note">Connecting…</p></div></main>
-<footer>
-  <form id="join" hidden><input id="name" maxlength="40" placeholder="Your name" autocomplete="name" required><button>Join</button></form>
-  <form id="send" hidden><textarea id="text" rows="2" maxlength="8000" placeholder="Message the host. They see it before the agent does."></textarea><button>Send</button></form>
+<main>
+  <div class="wrap">
+    <form class="join" id="join" hidden>
+      <img src="/icon.png" alt="">
+      <h2>Join the shared chat</h2>
+      <p>The host sees your messages before the agent does. This link works in one browser for 24 hours.</p>
+      <input id="name" maxlength="40" placeholder="Your name" autocomplete="name" required>
+      <button>Join</button>
+    </form>
+    <div id="log"></div>
+    <p id="note">Connecting…</p>
+  </div>
+</main>
+<footer id="footer" hidden>
+  <div class="wrap">
+    <form class="composer" id="send">
+      <textarea id="text" rows="1" maxlength="8000" placeholder="Message the host…"></textarea>
+      <button class="send" title="Send (Enter)" aria-label="Send" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+    </form>
+    <p class="hint" id="hint"></p>
+  </div>
 </footer>
 <script src="/guest.js"></script>
 </body>

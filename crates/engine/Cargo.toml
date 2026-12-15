@@ -27,6 +27,8 @@ commutator-term-link.workspace = true
 async-trait.workspace = true
 # Agents' Commutator MCP tools, served by the engine itself (`commutator_mcp::http`).
 commutator-mcp.workspace = true
+# The guest page's transcript HTML (guest_links::message_html).
+commutator-markdown.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true

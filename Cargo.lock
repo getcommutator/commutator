@@ -1752,6 +1752,7 @@ dependencies = [
  "commutator-doc",
  "commutator-harness",
  "commutator-launch",
+ "commutator-markdown",
  "commutator-mcp",
  "commutator-notify",
  "commutator-preview",
