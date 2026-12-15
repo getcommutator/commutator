@@ -4446,13 +4446,14 @@ impl ComposerInput {
 
     fn paint_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
         let visible = f32::from(bounds.size.height);
-        let top_overflow = input_overflow_edges(
-            self.content_height,
-            self.settled_viewport_height.unwrap_or(visible),
-            visible,
-            self.scroll_top,
-        )
-        .0;
+        let top_overflow = !self.display_is_placeholder
+            && input_overflow_edges(
+                self.content_height,
+                self.settled_viewport_height.unwrap_or(visible),
+                visible,
+                self.scroll_top,
+            )
+            .0;
         let top_padding = if top_overflow {
             self.overflow_top_padding
         } else {
@@ -5455,6 +5456,11 @@ impl Render for ComposerInput {
                 .inset_top(ascent - self.overflow_top_padding)
                 .fade_overflow_y_with(move |cx| {
                     let input = input.read(cx);
+                    // A placeholder wrapped past a one-line pill isn't
+                    // scrolled content: a fade would veil its only row.
+                    if input.display_is_placeholder {
+                        return (false, false);
+                    }
                     let visible_height = input
                         .last_bounds
                         .map_or(0.0, |bounds| f32::from(bounds.size.height));
