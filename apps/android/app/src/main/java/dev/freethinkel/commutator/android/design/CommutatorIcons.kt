@@ -86,6 +86,7 @@ object ZIcons {
     val Bot = R.drawable.zi_bot
     val SideChats = R.drawable.zi_chats
     val Companions = R.drawable.zi_layers
+    val Person = R.drawable.zi_user_round
     val Keyboard = R.drawable.zi_keyboard
     val KeyboardHide = R.drawable.zi_keyboard_hide
     val Paste = R.drawable.zi_clipboard
