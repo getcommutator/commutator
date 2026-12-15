@@ -89,6 +89,8 @@ pub struct Profile {
     pub file: PathBuf,
     /// Safari's jar, which macOS hides from an app without Full Disk Access.
     pub needs_full_disk_access: bool,
+    /// The browser has this profile open: its newest cookies may not be on disk yet.
+    pub running: bool,
 }
 
 pub enum ImportError {
@@ -142,9 +144,34 @@ fn profiles(source: &Source, root: &Path) -> Vec<Profile> {
         // stat works without Full Disk Access; opening is what TCC refuses.
         p.needs_full_disk_access = source.engine == Engine::Safari
             && std::fs::File::open(&p.file).is_err_and(|e| e.raw_os_error() == Some(libc::EPERM));
+        // Safari writes its jar whole, so an open Safari doesn't matter.
+        p.running = match source.engine {
+            Engine::Chromium { .. } => lock_held(&root.join("SingletonLock"), '-'),
+            Engine::Firefox => p.file.parent().is_some_and(|dir| lock_held(&dir.join("lock"), ':')),
+            Engine::Safari => false,
+        };
         p
     })
     .collect()
+}
+
+/// Whether a browser's lock symlink names a live process: Chromium's
+/// `SingletonLock` points at `host-pid`, Firefox's `lock` at `address:+pid`.
+// ponytail: the host part isn't compared; a home shared between Macs is rare.
+fn lock_held(lock: &Path, separator: char) -> bool {
+    let Ok(target) = std::fs::read_link(lock) else {
+        return false;
+    };
+    let pid = target
+        .to_str()
+        .and_then(|t| t.rsplit_once(separator))
+        .and_then(|(_, pid)| pid.trim_start_matches('+').parse::<libc::pid_t>().ok());
+    // EPERM: alive, someone else's. Only ESRCH proves the lock stale.
+    pid.is_some_and(|pid| {
+        pid > 0
+            && (unsafe { libc::kill(pid, 0) } == 0
+                || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH))
+    })
 }
 
 /// Profile folders named in `Local State`, or just `Default`.
@@ -174,7 +201,7 @@ fn chromium_profiles(root: &Path) -> Vec<Profile> {
             let file = [root.join(&dir).join("Network/Cookies"), root.join(&dir).join("Cookies")]
                 .into_iter()
                 .find(|f| f.is_file())?;
-            Some(Profile { name, file, needs_full_disk_access: false })
+            Some(Profile { name, file, needs_full_disk_access: false, running: false })
         })
         .collect()
 }
@@ -196,6 +223,7 @@ fn firefox_profiles(ini: &str, root: &Path) -> Vec<Profile> {
                     name: name.unwrap_or(path),
                     file: dir.join("cookies.sqlite"),
                     needs_full_disk_access: false,
+                    running: false,
                 });
             }
         }
@@ -244,6 +272,7 @@ fn safari_profiles(library: &Path) -> Vec<Profile> {
         name: default.unwrap_or_else(|| "Default".into()),
         file: library.join("Cookies/Cookies.binarycookies"),
         needs_full_disk_access: false,
+        running: false,
     }];
     let stores = library.join("WebKit/WebsiteDataStore");
     let mut uuids: Vec<String> = std::fs::read_dir(&stores)
@@ -260,6 +289,7 @@ fn safari_profiles(library: &Path) -> Vec<Profile> {
             name: name.unwrap_or_else(|| uuid.clone()),
             file: stores.join(&uuid).join("Cookies/Cookies.binarycookies"),
             needs_full_disk_access: false,
+            running: false,
         });
     }
     found
@@ -607,6 +637,13 @@ mod tests {
         assert!(parse_binary_cookies(b"nope").is_none());
 
         assert_eq!(unexpired(safari, 2_000_000_001.0).len(), 0);
+
+        let lock = dir.path().join("SingletonLock");
+        std::os::unix::fs::symlink(format!("host-{}", std::process::id()), &lock).unwrap();
+        assert!(lock_held(&lock, '-'));
+        let stale = dir.path().join("lock");
+        std::os::unix::fs::symlink("127.0.0.1:+999999999", &stale).unwrap();
+        assert!(!lock_held(&stale, ':'));
 
         let ini = "[Install123]\nDefault=Profiles/x\n[Profile0]\nName=default-release\nIsRelative=1\nPath=Profiles/abc.default\n[Profile1]\nName=Escape\nIsRelative=1\nPath=../../etc\n";
         let found = firefox_profiles(ini, Path::new("/ff"));

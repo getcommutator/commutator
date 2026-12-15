@@ -158,9 +158,13 @@ impl BrowserSettingsPage {
                     meta.push(div().child("macOS may ask to use the browser's Keychain item: choose Allow.").into_any_element());
                 }
                 let note = status.or_else(|| {
-                    profile.needs_full_disk_access.then(|| {
-                        "Reading Safari's cookies needs Full Disk Access for Commutator.".into()
-                    })
+                    if profile.needs_full_disk_access {
+                        Some("Reading Safari's cookies needs Full Disk Access for Commutator.".into())
+                    } else {
+                        profile.running.then(|| {
+                            format!("{} is open: quit it first to include its newest sign-ins.", source.name).into()
+                        })
+                    }
                 });
                 let settings_button = needs_fda.then(|| {
                     widgets::text_action(theme, widgets::ActionTone::Quiet, "Open System Settings")
@@ -212,7 +216,7 @@ impl BrowserSettingsPage {
             );
         }
         let lead = if keeps {
-            "A one-time copy of another browser's cookies, so sites signed in there are signed in here. Quit that browser first to include its newest sign-ins."
+            "A one-time copy of another browser's cookies, so sites signed in there are signed in here. Later sign-ins stay separate."
         } else {
             "These browser tabs keep no data yet: sign in, or open a local workspace, then import."
         };
