@@ -238,6 +238,8 @@
   }
 
   const USER_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>';
+  // A drawn cross: a text × sits off-centre in its circle by the font's metrics.
+  const CLOSE_ICON = '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 2.5l5 5M7.5 2.5l-5 5"/></svg>';
   const TRASH_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
 
   // The guest's messages the host hasn't sent: one line each, like the
@@ -339,7 +341,8 @@
       f.tile.append(el("span", "name", file.name));
     }
     f.tile.title = file.name;
-    const x = el("button", "x", "×");
+    const x = el("button", "x");
+    x.innerHTML = CLOSE_ICON;
     x.type = "button";
     x.setAttribute("aria-label", "Remove " + file.name);
     x.onclick = () => { f.removed = true; files = files.filter((g) => g !== f); f.tile.remove(); $("staged").hidden = !files.length; refresh(); };
