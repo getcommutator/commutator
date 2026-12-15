@@ -232,10 +232,83 @@
     }
     if (m.images && m.images.length) row.append(shots(m.images));
     if (m.text) row.append(m.html != null ? prose(m.html) : el("div", "prose", m.text));
-    if (m.status === "streaming") row.append(el("p", "working", "Working"));
-    else if (m.status === "aborted") row.append(el("div", "meta", "Stopped"));
+    if (m.status === "aborted") row.append(el("div", "meta", "Stopped"));
     return row;
   }
+
+  // The desktop's working trailer (transcript.rs render_working_trailer):
+  // the 3×3 gradient spinner, a flavour word that turns every 7 seconds and
+  // the turn's timer, both rolling as they change (roll_text.rs).
+  const WORDS = ["Commutatoring", "Thinking", "Pondering", "Scheming", "Brewing", "Weaving", "Tinkering",
+    "Musing", "Composing", "Sifting", "Untangling", "Distilling", "Sketching", "Plotting", "Riffing",
+    "Combobulating", "Percolating", "Marinating", "Noodling", "Puzzling", "Conjuring"];
+  const TINTS = ["#B6D3EF", "#EDB185", "#F888A0"];
+  const ROLL_MS = 550;
+  const elapsed = (s) => s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m " + (s % 60) + "s"
+    : s < 86400 ? Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"
+    : Math.floor(s / 86400) + "d " + Math.floor((s % 86400) / 3600) + "h";
+  // A label whose changed middle rolls: old glyphs rise out as new ones rise
+  // in, staggered left to right; the ends it shares with the old value stay.
+  function roller(cls) {
+    const e = el("span", cls);
+    let cur = null, settle = 0;
+    return {
+      el: e,
+      reset() { cur = null; },
+      set(text) {
+        if (text === cur) return;
+        const old = cur;
+        cur = text;
+        if (old == null || matchMedia("(prefers-reduced-motion: reduce)").matches) { e.textContent = text; return; }
+        let p = 0;
+        while (p < old.length && p < text.length && old[p] === text[p]) p++;
+        let s = 0;
+        while (s < old.length - p && s < text.length - p && old[old.length - 1 - s] === text[text.length - 1 - s]) s++;
+        const incoming = text.slice(p, text.length - s), outgoing = old.slice(p, old.length - s);
+        const n = Math.max(incoming.length, outgoing.length, 1);
+        const glyphs = (str, dir) => [...str].map((ch, i) => {
+          const g = el("span", "g " + dir, ch);
+          g.style.animationDelay = Math.round((i / n) * 0.3 * ROLL_MS) + "ms";
+          return g;
+        });
+        const mid = el("span", "roll"), into = el("span"), out = el("span", "out");
+        into.append(...glyphs(incoming, "rise-in"));
+        out.append(...glyphs(outgoing, "rise-out"));
+        mid.append(into, out);
+        e.replaceChildren(text.slice(0, p), mid, text.slice(text.length - s));
+        clearTimeout(settle);
+        settle = setTimeout(() => { if (cur === text) e.textContent = text; }, ROLL_MS * 1.3 + 50);
+      },
+    };
+  }
+  const working = (() => {
+    const w = el("div", "working");
+    const spin = el("span", "gspin");
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) {
+      const cell = el("i");
+      cell.style.background = TINTS[r];
+      // The wave rises from the bottom row (gspin_cell_phase).
+      cell.style.animationDelay = -Math.round(((2 - r + Math.abs(c - 1)) / 4) * 750) + "ms";
+      spin.append(cell);
+    }
+    const word = roller("word"), timer = roller("timer");
+    w.append(spin, word.el, timer.el);
+    let since = null, seed = 0, tick = 0;
+    const update = () => {
+      const secs = Math.max(0, Math.floor((Date.now() - since) / 1000));
+      word.set(WORDS[(seed + Math.floor(secs / 7)) % WORDS.length] + "…");
+      timer.set(elapsed(secs));
+    };
+    return {
+      el: w,
+      start(at, flavour) {
+        if (at !== since || flavour !== seed) { since = at; seed = flavour; word.reset(); timer.reset(); }
+        update();
+        if (!tick) tick = setInterval(update, 1000);
+      },
+      stop() { clearInterval(tick); tick = 0; since = null; },
+    };
+  })();
 
   const USER_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>';
   // A drawn cross: a text × sits off-centre in its circle by the font's metrics.
@@ -314,6 +387,17 @@
     };
     for (const m of view.messages) keep("m:" + m.id, m, () => message(m));
     rows = next;
+    // The desktop's working line under the live reply: one element, right
+    // after the log and never re-inserted, so its spinner and rolls run on.
+    const live = view.messages.findIndex((m) => m.status === "streaming");
+    if (live >= 0) {
+      const asked = view.messages.slice(0, live).reverse().find((m) => m.role === "user");
+      working.start((asked || view.messages[live]).at, view.flavour || 0);
+      if (!working.el.isConnected) $("log").after(working.el);
+    } else {
+      working.stop();
+      working.el.remove();
+    }
     queue(view.requests, view.queue || []);
     note(view.messages.length ? "" : "No messages yet.");
     $("log").replaceChildren(...children);

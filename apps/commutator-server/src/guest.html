@@ -51,9 +51,24 @@
   .msg.user { display: flex; flex-direction: column; align-items: flex-end; }
   .bubble { max-width: min(80%, 560px); background: var(--raised); border-radius: 18px; padding: 9px 16px; overflow-wrap: anywhere; }
   .meta { font-size: 12px; color: var(--faint); margin-top: 6px; padding: 0 4px; }
-  .working { color: var(--faint); font-size: 14px; margin: 0; }
-  .working::after { content: "…"; animation: dots 1.2s steps(4) infinite; display: inline-block; width: 1.2em; overflow: hidden; vertical-align: bottom; }
-  @keyframes dots { from { width: 0; } to { width: 1.2em; } }
+  /* The desktop's working trailer: 3×3 gradient spinner, word, timer. */
+  .working { display: flex; align-items: center; gap: 8px; margin-top: -34px; padding: 16px 0 12px; font-size: 11px; line-height: 1.4; }
+  .gspin { display: grid; grid-template-columns: repeat(3, 2.5px); gap: 1.25px; flex: none; }
+  .gspin i { width: 2.5px; height: 2.5px; border-radius: 50%; animation: gspin 750ms linear infinite; }
+  @keyframes gspin { 0% { opacity: 1; } 45% { opacity: .1; } 92% { opacity: .1; } 100% { opacity: 1; } }
+  .working .word { font-size: 12px; color: var(--muted); }
+  .working .timer { color: var(--faint); position: relative; top: 1px; }
+  .roll { position: relative; display: inline-block; white-space: pre; }
+  .roll .out { position: absolute; left: 0; top: 0; }
+  .roll .g { display: inline-block; white-space: pre; animation: 550ms cubic-bezier(.22, 1, .36, 1) both; }
+  .rise-in { animation-name: rise-in; }
+  .rise-out { animation-name: rise-out; }
+  @keyframes rise-in { from { transform: translateY(.35em) scale(.6) rotate(2deg); opacity: 0; filter: blur(.1em); } to { transform: none; opacity: 1; filter: none; } }
+  @keyframes rise-out { from { transform: none; opacity: 1; filter: none; } to { transform: translateY(-.35em) scale(.6) rotate(-2deg); opacity: 0; filter: blur(.1em); } }
+  @media (prefers-reduced-motion: reduce) {
+    .gspin i { animation: gspin-calm 2.4s ease-in-out infinite; animation-delay: 0s !important; }
+  }
+  @keyframes gspin-calm { 0%, 100% { opacity: .6; } 50% { opacity: .8; } }
 
   .tools { margin: 0 0 12px; color: var(--muted); font-size: 14px; }
   .shots { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }

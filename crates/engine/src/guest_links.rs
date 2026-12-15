@@ -651,7 +651,7 @@ pub fn guest_view(share: &Share, entries: &[commutator_doc::SessionMessageEntry]
             let tools: Vec<&String> = m.tools.iter().filter(|t| !t.starts_with("image: ")).collect();
             json!({
                 "id": m.id, "role": m.role, "text": text, "html": html, "guest": guest,
-                "tools": tools, "images": images, "status": m.status,
+                "tools": tools, "images": images, "status": m.status, "at": m.created_at,
             })
         })
         .collect();
@@ -662,8 +662,21 @@ pub fn guest_view(share: &Share, entries: &[commutator_doc::SessionMessageEntry]
         "autoSend": share.auto_send,
         "messages": messages,
         "requests": share.requests.iter().map(GuestRequest::guest_view).collect::<Vec<_>>(),
+        "flavour": flavour_seed(&share.chat_id),
     });
     (view, paths)
+}
+
+/// Which of the desktop's working words a chat starts on: its
+/// `flavour_seed` (FNV-1a of the chat id) mod the 21 words, so the guest
+/// page rolls through the same words at the same times without the id.
+fn flavour_seed(chat_id: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in chat_id.bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x1_0000_01b3);
+    }
+    hash % 21
 }
 
 /// One of the chat's waiting messages as its guest sees it: the text without
