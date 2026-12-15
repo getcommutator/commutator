@@ -10,7 +10,7 @@
   /* Commutator Dark / Light, as the desktop transcript and composer draw them. */
   :root {
     color-scheme: dark;
-    --bg: #0b0b0b; --card: #131314; --raised: #1e1e20; --line: #27272a;
+    --bg: #0b0b0b; --card: #131314; --composer: #131314; --raised: #1e1e20; --line: #27272a;
     --text: #e8e8ea; --muted: #a9a9ae; --faint: #85858a; --accent: #ececec; --on-accent: #0b0b0b;
     --kw: #8b7cf6; --fn: #60a5fa; --str: #34d399; --num: #facc15; --com: #92929a; --type: #c084fc; --prop: #f472b6;
     --note: #60a5fa; --tip: #34d399; --important: #c084fc; --warning: #facc15; --caution: #f87171;
@@ -20,7 +20,7 @@
   @media (prefers-color-scheme: light) {
     :root {
       color-scheme: light;
-      --bg: #ffffff; --card: #f7f7f8; --raised: #ededf0; --line: #e3e3e7;
+      --bg: #ffffff; --card: #f7f7f8; --composer: #ffffff; --raised: #ededf0; --line: #e3e3e7;
       --text: #303035; --muted: #62626a; --faint: #797981; --accent: #18181b; --on-accent: #ffffff;
       --kw: #5b43e8; --fn: #2563eb; --str: #15803d; --num: #a16207; --com: #6b7280; --type: #7e22ce; --prop: #be185d;
       --note: #2563eb; --tip: #15803d; --important: #7e22ce; --warning: #a16207; --caution: #b91c1c;
@@ -47,13 +47,17 @@
   .msg { margin: 0 0 22px; }
   .msg.user { display: flex; flex-direction: column; align-items: flex-end; }
   .bubble { max-width: min(80%, 560px); background: var(--raised); border-radius: 18px; padding: 9px 16px; overflow-wrap: anywhere; }
-  .pending .bubble { background: transparent; border: 1px dashed var(--faint); }
   .meta { font-size: 12px; color: var(--faint); margin-top: 6px; padding: 0 4px; }
   .working { color: var(--faint); font-size: 14px; margin: 0; }
   .working::after { content: "…"; animation: dots 1.2s steps(4) infinite; display: inline-block; width: 1.2em; overflow: hidden; vertical-align: bottom; }
   @keyframes dots { from { width: 0; } to { width: 1.2em; } }
 
   .tools { margin: 0 0 12px; color: var(--muted); font-size: 14px; }
+  .shots { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+  .msg.user .shots { justify-content: flex-end; margin: 0 0 6px; }
+  .shots a { display: block; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); background: var(--raised); }
+  .shots img { display: block; max-width: min(100%, 420px); max-height: 320px; }
+  .shots .loading { padding: 10px 14px; color: var(--faint); font-size: 13px; }
   .tools summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; padding: 2px 0; user-select: none; }
   .tools summary::-webkit-details-marker { display: none; }
   .tools summary::before { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); margin: 0 4px 0 2px; transition: transform .15s; }
@@ -99,14 +103,39 @@
   .prose pre.math { background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin: 0 0 14px; }
   .k { color: var(--kw); } .f { color: var(--fn); } .s { color: var(--str); } .n { color: var(--num); } .c { color: var(--com); font-style: italic; } .t { color: var(--type); } .p { color: var(--prop); }
 
-  /* Composer. */
+  /* Composer: the desktop's card, its input above a bar with + and Send.
+     Trays (the guest's waiting messages) sit above it, a step narrower,
+     tucked under its top edge. */
   footer { flex: none; padding: 8px 0 14px; }
-  .composer { display: flex; align-items: flex-end; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: 7px 7px 7px 18px; transition: border-color .15s; }
+  .stack { position: relative; }
+  .tray { margin: 0 14px -18px; padding: 4px 4px 22px; background: var(--card); border: 1px solid var(--line); border-bottom: 0; border-radius: 16px 16px 0 0; }
+  .tray-head { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; font-size: 13px; color: var(--faint); }
+  .tray-head svg { color: var(--muted); }
+  .tray-head b { font-weight: 500; color: var(--text); }
+  .tray-row { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 4px 0 32px; border-radius: 8px; font-size: 13.5px; }
+  .tray-row:hover { background: var(--raised); }
+  .tray-row .line { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tray-row .files { color: var(--faint); }
+  .icon-btn { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 7px; background: none; color: var(--faint); }
+  .icon-btn:hover { background: var(--raised); color: var(--text); }
+  .composer { position: relative; background: var(--composer); border: 1px solid var(--line); border-radius: 24px; padding: 12px 10px 8px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.08); transition: border-color .15s; }
   .composer:focus-within { border-color: var(--faint); }
-  .composer textarea { flex: 1; min-height: 24px; max-height: 40vh; margin: 5px 0; padding: 0; border: 0; outline: 0; resize: none; background: none; color: var(--text); font: 15px/24px var(--sans); }
+  .composer.drop { border-color: var(--accent); border-style: dashed; }
+  .composer textarea { display: block; width: 100%; min-height: 24px; max-height: 40vh; margin: 0; padding: 0 6px 0 0; border: 0; outline: 0; resize: none; background: none; color: var(--text); font: 15px/24px var(--sans); }
   .composer textarea::placeholder { color: var(--faint); }
+  .bar { display: flex; align-items: center; gap: 6px; margin-top: 8px; margin-left: -8px; }
+  .bar .spacer { flex: 1; }
+  .attach { width: 32px; height: 32px; border-radius: 50%; }
   .send { flex: none; width: 34px; height: 34px; border-radius: 50%; border: 0; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; }
   .send:disabled { opacity: .35; cursor: default; }
+  .staged { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+  .tile { position: relative; height: 56px; border-radius: 12px; border: 1px solid var(--line); background: var(--raised); overflow: hidden; display: flex; align-items: center; }
+  .tile img { height: 100%; width: 56px; object-fit: cover; display: block; }
+  .tile .name { padding: 0 30px 0 12px; max-width: 200px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile .x { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; border-radius: 50%; border: 0; background: rgba(0,0,0,.55); color: #fff; display: grid; place-items: center; font-size: 13px; line-height: 1; }
+  .tile.uploading::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, rgba(127,127,127,.25) var(--p, 0%), transparent var(--p, 0%)); }
+  .tile.failed { border-color: var(--caution); }
+  .chip { display: inline-flex; align-items: center; gap: 5px; margin: 0 6px 0 0; padding: 0 8px 0 6px; height: 22px; border-radius: 11px; background: var(--card); color: var(--muted); font-size: 13px; vertical-align: 1px; }
   .hint { margin: 8px 18px 0; font-size: 12px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   /* Join. */
@@ -137,10 +166,22 @@
 </main>
 <footer id="footer" hidden>
   <div class="wrap">
-    <form class="composer" id="send">
-      <textarea id="text" rows="1" maxlength="8000" placeholder="Message the host…"></textarea>
-      <button class="send" title="Send (Enter)" aria-label="Send" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
-    </form>
+    <div class="stack">
+      <div class="tray" id="queue" hidden>
+        <div class="tray-head"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span><b>Waiting for the host</b> · <span id="queue-count"></span></span></div>
+        <div id="queue-rows"></div>
+      </div>
+      <form class="composer" id="send">
+        <div class="staged" id="staged" hidden></div>
+        <textarea id="text" rows="1" maxlength="8000" placeholder="Message the host…"></textarea>
+        <div class="bar">
+          <button type="button" class="icon-btn attach" id="attach" title="Attach images or files" aria-label="Attach"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+          <input type="file" id="picker" multiple hidden>
+          <span class="spacer"></span>
+          <button class="send" id="send-button" title="Send (Enter)" aria-label="Send" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+        </div>
+      </form>
+    </div>
     <p class="hint" id="hint"></p>
   </div>
 </footer>

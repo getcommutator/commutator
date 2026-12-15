@@ -13,6 +13,7 @@
 //! Kept in `guest-links.json` beside the Labs settings; the secret and the
 //! guest's session only as SHA-256.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -30,6 +31,8 @@ pub const TTL_MS: i64 = 24 * 60 * 60 * 1000;
 const MAX_TEXT: usize = 8 * 1024;
 const MAX_PENDING: usize = 10;
 const MAX_NAME_CHARS: usize = 40;
+/// Files a guest may have uploaded and not sent yet, and attach to one message.
+const MAX_FILES: usize = 10;
 /// Transcript entries a guest sees.
 const WINDOW: usize = 60;
 /// A streaming reply changes many times a second; the guest gets one view per this.
@@ -61,6 +64,23 @@ pub struct GuestRequest {
     pub id: String,
     pub text: String,
     pub at: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<GuestAttachment>,
+}
+
+/// A file a guest uploaded: where it landed on this device, and its name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GuestAttachment {
+    pub name: String,
+    pub path: String,
+}
+
+impl GuestRequest {
+    /// As the guest sees it: never a path on this device.
+    fn guest_view(&self) -> Value {
+        let names: Vec<&str> = self.attachments.iter().map(|a| a.name.as_str()).collect();
+        json!({ "id": self.id, "text": self.text, "at": self.at, "attachments": names })
+    }
 }
 
 impl Share {
@@ -77,7 +97,13 @@ impl Share {
 
     /// A guest's message as the chat gets it, so the agent knows who asked.
     pub fn guest_text(&self, text: &str) -> String {
-        format!("{} (guest): {text}", self.guest_name.as_deref().unwrap_or("Guest"))
+        commutator_proto::guest_mentions::guest_message(self.guest_name.as_deref().unwrap_or("Guest"), text)
+    }
+
+    /// `QueueMessage`'s params for one of the guest's messages, files and all.
+    pub fn queue_params(&self, request: &GuestRequest) -> Value {
+        let paths: Vec<&str> = request.attachments.iter().map(|a| a.path.as_str()).collect();
+        json!({ "chatId": self.chat_id, "text": self.guest_text(&request.text), "attachments": paths })
     }
 }
 
@@ -87,6 +113,12 @@ pub struct GuestLinks {
     changes: watch::Sender<u64>,
     /// `(server url, device id)` of the room this engine hosts: where links point.
     server: Mutex<Option<(String, String)>>,
+    /// Per shared chat, the pictures its guest was last shown: key → path.
+    /// `GuestImage` reads only these, so a guest names no path of its own.
+    images: Mutex<HashMap<String, HashMap<String, String>>>,
+    /// Per guest session (its SHA), the files it uploaded and hasn't sent
+    /// yet, by the id the page gave each.
+    staged: Mutex<HashMap<String, Vec<(String, GuestAttachment)>>>,
 }
 
 fn sha(value: &str) -> String {
@@ -117,6 +149,8 @@ impl GuestLinks {
             shares: Mutex::new(shares),
             changes: watch::Sender::new(0),
             server: Mutex::new(None),
+            images: Mutex::default(),
+            staged: Mutex::default(),
         }
     }
 
@@ -191,6 +225,11 @@ impl GuestLinks {
         })
     }
 
+    /// The chats with a link now.
+    pub fn chat_ids(&self, now: i64) -> Vec<String> {
+        self.read(|shares| shares.iter().filter(|s| s.expires_at > now).map(|s| s.chat_id.clone()).collect())
+    }
+
     pub fn for_chat(&self, chat_id: &str, now: i64) -> Option<Share> {
         self.read(|shares| shares.iter().find(|s| s.chat_id == chat_id && s.expires_at > now).cloned())
     }
@@ -228,9 +267,9 @@ impl GuestLinks {
         .ok_or_else(|| failed("This link has ended."))
     }
 
-    pub fn submit(&self, session: &str, text: &str, now: i64) -> Result<GuestRequest, RpcError> {
+    pub fn submit(&self, session: &str, text: &str, uploads: &[String], now: i64) -> Result<GuestRequest, RpcError> {
         let text = text.trim();
-        if text.is_empty() {
+        if text.is_empty() && uploads.is_empty() {
             return Err(failed("The message is empty."));
         }
         if text.len() > MAX_TEXT {
@@ -245,9 +284,24 @@ impl GuestLinks {
             if share.requests.len() >= MAX_PENDING {
                 return Err(failed("Wait for the host to answer your earlier messages."));
             }
-            let request = GuestRequest { id: token(), text: text.to_owned(), at: now };
+            let attachments = self.take_staged(&session_sha, uploads)?;
+            let request = GuestRequest { id: token(), text: text.to_owned(), at: now, attachments };
             share.requests.push(request.clone());
             Ok(request)
+        })
+    }
+
+    /// The guest takes back one of its messages the host hasn't sent.
+    pub fn cancel(&self, session: &str, id: &str, now: i64) -> Result<bool, RpcError> {
+        let session_sha = sha(session);
+        self.update(now, |shares| {
+            let share = shares
+                .iter_mut()
+                .find(|s| s.session_sha.as_deref() == Some(session_sha.as_str()))
+                .ok_or_else(|| failed("This link has ended."))?;
+            let before = share.requests.len();
+            share.requests.retain(|r| r.id != id);
+            Ok(share.requests.len() != before)
         })
     }
 
@@ -277,6 +331,43 @@ impl GuestLinks {
 }
 
 impl GuestLinks {
+    /// A file the guest's page uploaded (`upload`, its own id) landed at `path`.
+    fn stage(&self, session: &str, upload: &str, attachment: GuestAttachment) -> Result<(), RpcError> {
+        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
+        let files = staged.entry(sha(session)).or_default();
+        if files.len() >= MAX_FILES {
+            return Err(failed("Send or remove the files you attached first (10 at most)."));
+        }
+        files.retain(|(id, _)| id != upload);
+        files.push((upload.to_owned(), attachment));
+        Ok(())
+    }
+
+    /// The staged files `uploads` names, in that order, off the stage.
+    fn take_staged(&self, session_sha: &str, uploads: &[String]) -> Result<Vec<GuestAttachment>, RpcError> {
+        if uploads.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
+        let files = staged.get_mut(session_sha).ok_or_else(|| failed("Attach the files again."))?;
+        let taken = uploads
+            .iter()
+            .map(|upload| files.iter().find(|(id, _)| id == upload).map(|(_, a)| a.clone()))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| failed("Attach the files again."))?;
+        files.retain(|(id, _)| !uploads.contains(id));
+        Ok(taken)
+    }
+
+    /// What `chat_id`'s guest may load now ([`guest_view`] gives the keys).
+    fn set_images(&self, chat_id: &str, images: HashMap<String, String>) {
+        self.images.lock().unwrap_or_else(PoisonError::into_inner).insert(chat_id.to_owned(), images);
+    }
+
+    fn image_path(&self, chat_id: &str, key: &str) -> Option<String> {
+        self.images.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id)?.get(key).cloned()
+    }
+
     /// Put a taken request back (its send failed).
     pub fn restore(&self, chat_id: &str, request: GuestRequest) -> Result<(), RpcError> {
         self.update(now_ms(), |shares| {
@@ -314,9 +405,39 @@ struct Params {
     session: String,
     #[serde(default)]
     text: String,
+    /// `GuestCancel`: the waiting message to take back.
+    #[serde(default)]
+    id: String,
+    /// `GuestSend`: the uploads to attach, by the page's ids.
+    #[serde(default)]
+    attachments: Vec<String>,
+    /// `GuestUpload` / `GuestCommit`: the page's id for a file, a chunk of
+    /// it (base64) and its place, and the file's name.
+    #[serde(default)]
+    upload: String,
+    #[serde(default)]
+    seq: u64,
+    #[serde(default)]
+    data: String,
+    /// `GuestImage`: a key from the view, and where to read from.
+    #[serde(default)]
+    image: String,
+    #[serde(default)]
+    offset: u64,
 }
 
 const PAUSED: &str = "Guest links are paused on the host's computer.";
+
+/// The engine's upload id for a guest's file: the session's and the page's
+/// own id, so two guests' files never share one.
+fn guest_upload_id(session: &str, upload: &str) -> Result<String, RpcError> {
+    let ok = (1..=40).contains(&upload.len())
+        && upload.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !ok {
+        return Err(RpcError::BadParams("bad upload id".into()));
+    }
+    Ok(format!("g{}-{upload}", &sha(session)[..16]))
+}
 
 #[async_trait::async_trait]
 impl RpcService for GuestService {
@@ -332,17 +453,11 @@ impl RpcService for GuestService {
                 RpcReply::value(&json!({ "session": session, "shareId": share.id }))
             }
             "GuestSend" => {
-                let request = links.submit(&p.session, &p.text, now_ms())?;
+                let request = links.submit(&p.session, &p.text, &p.attachments, now_ms())?;
                 let share = links.by_session(&p.session, now_ms())?;
                 let mut sent = false;
                 if share.auto_send && links.take(&share.chat_id, &request.id, now_ms())?.is_some() {
-                    let queued = self
-                        .rpc
-                        .handle(
-                            methods::QUEUE_MESSAGE,
-                            json!({ "chatId": share.chat_id, "text": share.guest_text(&request.text) }),
-                        )
-                        .await;
+                    let queued = self.rpc.handle(methods::QUEUE_MESSAGE, share.queue_params(&request)).await;
                     match queued {
                         Ok(_) => sent = true,
                         // It waits for the owner instead.
@@ -355,6 +470,43 @@ impl RpcService for GuestService {
                 RpcReply::value(&json!({ "id": request.id, "sent": sent }))
             }
             "GuestWatch" => self.watch(p.session).await,
+            "GuestCancel" => RpcReply::value(&json!({ "cancelled": links.cancel(&p.session, &p.id, now_ms())? })),
+            // A file the guest attaches, in chunks through the engine's own uploads.
+            "GuestUpload" => {
+                links.by_session(&p.session, now_ms())?;
+                let upload_id = guest_upload_id(&p.session, &p.upload)?;
+                self.rpc
+                    .handle(methods::UPLOAD_CHUNK, json!({ "uploadId": upload_id, "seq": p.seq, "data": p.data }))
+                    .await
+            }
+            "GuestCommit" => {
+                links.by_session(&p.session, now_ms())?;
+                let upload_id = guest_upload_id(&p.session, &p.upload)?;
+                let name = p.name.trim();
+                if name.is_empty() || name.chars().count() > 200 {
+                    return Err(failed("The file needs a name of up to 200 characters."));
+                }
+                let reply = self
+                    .rpc
+                    .handle(methods::UPLOAD_COMMIT, json!({ "uploadId": upload_id, "fileName": name }))
+                    .await?;
+                let RpcReply::Value(reply) = reply else {
+                    return Err(failed("The file didn't arrive."));
+                };
+                let path = reply["path"].as_str().ok_or_else(|| failed("The file didn't arrive."))?;
+                links.stage(&p.session, &p.upload, GuestAttachment { name: name.to_owned(), path: path.to_owned() })?;
+                RpcReply::value(&json!({ "upload": p.upload, "name": name }))
+            }
+            // One chunk of a picture the guest's view shows, read as this device.
+            "GuestImage" => {
+                let share = links.by_session(&p.session, now_ms())?;
+                let path = links
+                    .image_path(&share.chat_id, &p.image)
+                    .ok_or_else(|| failed("That picture isn't in the chat."))?;
+                self.rpc
+                    .handle(methods::READ_ATTACHMENT_CHUNK, json!({ "path": path, "offset": p.offset }))
+                    .await
+            }
             _ => Err(failed("Not available to guests.")),
         }
     }
@@ -438,7 +590,8 @@ impl GuestService {
                 return None;
             }
             let share = state.labs.guest_links().by_session(&state.session, now_ms()).ok()?;
-            let view = guest_view(&share, &state.entries);
+            let (view, images) = guest_view(&share, &state.entries);
+            state.labs.guest_links().set_images(&share.chat_id, images);
             Some((view, state))
         });
         Ok(RpcReply::Stream(stream.boxed()))
@@ -446,23 +599,56 @@ impl GuestService {
 }
 
 /// The share as its guest sees it: the chat as text (tools as one-liners, no
-/// reasoning), and their own messages still waiting for the host.
-pub fn guest_view(share: &Share, entries: &[commutator_doc::SessionMessageEntry]) -> Value {
+/// reasoning), its pictures, and their own messages still waiting for the
+/// host. Also the pictures' paths by the key the view names them with.
+pub fn guest_view(share: &Share, entries: &[commutator_doc::SessionMessageEntry]) -> (Value, HashMap<String, String>) {
+    use commutator_doc::MessagePart;
+    // A continuation's pictures belong to the message it continues, as its text does.
+    let mut shown: HashMap<&str, Vec<Value>> = HashMap::new();
+    let mut paths = HashMap::new();
+    for entry in entries {
+        let owner = entry
+            .continuation_of
+            .as_deref()
+            .filter(|parent| entries.iter().any(|e| e.id == *parent))
+            .unwrap_or(&entry.id);
+        for part in &entry.parts {
+            if let MessagePart::Image { id, path, name, .. } = part {
+                let key = format!("{}/{id}", entry.id);
+                shown.entry(owner).or_default().push(json!({ "key": key, "name": name }));
+                paths.insert(key, path.clone());
+            }
+        }
+    }
     let messages: Vec<Value> = commutator_mcp::render_entries(entries, commutator_mcp::RenderOptions::default())
         .into_iter()
         .map(|m| {
-            let html = message_html(&m.text);
-            json!({ "id": m.id, "role": m.role, "text": m.text, "html": html, "tools": m.tools, "status": m.status })
+            // A guest's own message: their name as a label, not the chip's link.
+            let (guest, text) = match commutator_proto::guest_mentions::guest_mentions(&m.text).first() {
+                Some(chip) if m.role == commutator_doc::MessageRole::User && chip.range.start == 0 => {
+                    (Some(chip.name.clone()), m.text[chip.range.end..].trim_start().to_owned())
+                }
+                _ => (None, m.text.clone()),
+            };
+            let html = message_html(&text);
+            let images = shown.remove(m.id.as_str()).unwrap_or_default();
+            // The picture itself is shown, not its one-liner.
+            let tools: Vec<&String> = m.tools.iter().filter(|t| !t.starts_with("image: ")).collect();
+            json!({
+                "id": m.id, "role": m.role, "text": text, "html": html, "guest": guest,
+                "tools": tools, "images": images, "status": m.status,
+            })
         })
         .collect();
-    json!({
+    let view = json!({
         "title": share.title,
         "guestName": share.guest_name,
         "expiresAt": share.expires_at,
         "autoSend": share.auto_send,
         "messages": messages,
-        "requests": share.requests,
-    })
+        "requests": share.requests.iter().map(GuestRequest::guest_view).collect::<Vec<_>>(),
+    });
+    (view, paths)
 }
 
 /// A message's markdown as HTML for the guest page, through the parser the
@@ -635,11 +821,11 @@ mod tests {
         // One browser: the link is spent.
         assert!(links.join(&secret, "Bob", 1_002).is_err());
 
-        let request = links.submit(&session, " please run the tests ", 1_003).unwrap();
+        let request = links.submit(&session, " please run the tests ", &[], 1_003).unwrap();
         assert_eq!(request.text, "please run the tests");
-        assert!(links.submit("not-a-session", "hi", 1_003).is_err());
-        assert!(links.submit(&session, "", 1_003).is_err());
-        assert!(links.submit(&session, &"x".repeat(MAX_TEXT + 1), 1_003).is_err());
+        assert!(links.submit("not-a-session", "hi", &[], 1_003).is_err());
+        assert!(links.submit(&session, "", &[], 1_003).is_err());
+        assert!(links.submit(&session, &"x".repeat(MAX_TEXT + 1), &[], 1_003).is_err());
 
         // Survives a restart, secrets not stored in the clear.
         let saved = std::fs::read_to_string(dir.path().join("guest-links.json")).unwrap();
@@ -651,11 +837,14 @@ mod tests {
         assert_eq!(links.take("chat-1", &request.id, 1_005).unwrap(), None);
 
         // Auto-send hands back what waited and is kept; the agent sees who asked.
-        let waiting = links.submit(&session, "and the Linux job", 1_006).unwrap();
+        let waiting = links.submit(&session, "and the Linux job", &[], 1_006).unwrap();
         let (share_now, drained) = links.set_auto_send("chat-1", true, 1_007).unwrap();
         assert_eq!(drained, vec![waiting]);
         assert!(share_now.auto_send && share_now.requests.is_empty());
-        assert_eq!(share_now.guest_text("hi"), "Ann (guest): hi");
+        assert_eq!(
+            commutator_proto::guest_mentions::guest_mention_prompt(&share_now.guest_text("hi")),
+            "Ann (guest): hi"
+        );
         assert!(GuestLinks::open(dir.path()).for_chat("chat-1", 1_008).unwrap().auto_send);
         assert!(links.set_auto_send("no-such-chat", true, 1_008).is_err());
         // A file from before auto-send still loads.
@@ -672,6 +861,34 @@ mod tests {
         let (session2, _) = links.join(&secret2, "Ann", 2_001).unwrap();
         assert!(links.stop("chat-1", 2_002).unwrap());
         assert!(links.by_session(&session2, 2_003).is_err());
+    }
+
+    #[test]
+    fn a_guest_attaches_only_its_own_uploads_and_never_sees_a_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let links = GuestLinks::open(dir.path());
+        let (_, secret) = links.create("chat-1", "Fix the build", 1_000).unwrap();
+        let (session, _) = links.join(&secret, "Ann", 1_001).unwrap();
+        let file = |name: &str| GuestAttachment { name: name.into(), path: format!("/host/uploads/{name}") };
+        links.stage(&session, "up1", file("shot.png")).unwrap();
+        // Text can be empty when files go along; an id it never uploaded can't.
+        assert!(links.submit(&session, "", &["nope".into()], 1_002).is_err());
+        let request = links.submit(&session, "", &["up1".into()], 1_002).unwrap();
+        assert_eq!(request.attachments, vec![file("shot.png")]);
+        assert!(links.submit(&session, "again", &["up1".into()], 1_003).is_err(), "sent once");
+
+        let share = links.by_session(&session, 1_004).unwrap();
+        let queued = share.queue_params(&request);
+        assert_eq!(queued["attachments"], json!(["/host/uploads/shot.png"]));
+        assert!(queued["text"].as_str().unwrap().starts_with("[Ann](commutator-guest:guest)"));
+        let (view, _) = guest_view(&share, &[]);
+        assert_eq!(view["requests"][0]["attachments"], json!(["shot.png"]));
+        assert!(!view.to_string().contains("/host/"), "{view}");
+
+        assert!(links.cancel(&session, &request.id, 1_005).unwrap());
+        assert!(links.by_session(&session, 1_005).unwrap().requests.is_empty());
+        assert!(guest_upload_id(&session, "../x").is_err());
+        assert!(guest_upload_id(&session, "up1").unwrap().len() <= 64);
     }
 
     #[test]

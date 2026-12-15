@@ -154,6 +154,47 @@
     return el;
   }
 
+  // A chat's pictures, read from the host in chunks (GuestImage) and kept
+  // as blob URLs by key, so a redraw doesn't fetch them again.
+  const pictures = new Map();
+  function picture(image) {
+    if (!pictures.has(image)) {
+      const session = localStorage.getItem(key);
+      pictures.set(image, (async () => {
+        const parts = [];
+        let offset = 0, type = "";
+        for (;;) {
+          const chunk = await call("GuestImage", { session, image, offset });
+          parts.push(Uint8Array.from(atob(chunk.data), (c) => c.charCodeAt(0)));
+          type = chunk.mimeType;
+          if (chunk.done) break;
+          offset = chunk.nextOffset;
+        }
+        return URL.createObjectURL(new Blob(parts, { type }));
+      })().catch((error) => { pictures.delete(image); throw error; }));
+    }
+    return pictures.get(image);
+  }
+
+  function shots(images) {
+    const box = el("div", "shots");
+    for (const image of images) {
+      const slot = el("div", "loading", image.name);
+      box.append(slot);
+      picture(image.key).then((url) => {
+        const link = el("a");
+        link.href = url;
+        link.target = "_blank";
+        const img = el("img");
+        img.src = url;
+        img.alt = image.name;
+        link.append(img);
+        slot.replaceWith(link);
+      }, () => { slot.textContent = image.name + " (couldn't load)"; });
+    }
+    return box;
+  }
+
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -164,9 +205,18 @@
   function message(m) {
     if (m.role === "user") {
       const row = el("div", "msg user");
+      if (m.images && m.images.length) row.append(shots(m.images));
       const b = el("div", "bubble");
-      b.append(m.html != null ? prose(m.html) : el("div", "", m.text));
-      row.append(b);
+      const body = m.html != null ? prose(m.html) : el("div", "", m.text);
+      // A guest's message: their name as a chip, as the host's app shows it.
+      if (m.guest) {
+        const chip = el("span", "chip");
+        chip.innerHTML = USER_ICON;
+        chip.append(m.guest);
+        (body.firstElementChild || body).prepend(chip);
+      }
+      if (m.text || m.guest) b.append(body);
+      if (b.childNodes.length) row.append(b);
       return row;
     }
     const row = el("div", "msg agent");
@@ -178,19 +228,37 @@
       d.append(list);
       row.append(d);
     }
+    if (m.images && m.images.length) row.append(shots(m.images));
     if (m.text) row.append(m.html != null ? prose(m.html) : el("div", "prose", m.text));
     if (m.status === "streaming") row.append(el("p", "working", "Working"));
     else if (m.status === "aborted") row.append(el("div", "meta", "Stopped"));
     return row;
   }
 
-  function request(r, name) {
-    const row = el("div", "msg user pending");
-    const b = el("div", "bubble");
-    b.append(el("div", "", r.text));
-    b.firstChild.style.whiteSpace = "pre-wrap";
-    row.append(b, el("div", "meta", name + " · waiting for the host"));
-    return row;
+  const USER_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>';
+  const TRASH_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
+
+  // The guest's messages the host hasn't sent: one line each, like the
+  // desktop's queue, in a tray above the composer.
+  function queue(requests) {
+    $("queue").hidden = !requests.length;
+    $("queue-count").textContent = requests.length === 1 ? "1 message" : requests.length + " messages";
+    $("queue-rows").replaceChildren(...requests.map((r) => {
+      const row = el("div", "tray-row");
+      const line = el("span", "line", r.text.split(/\s+/).join(" "));
+      if (r.attachments && r.attachments.length) {
+        line.append(el("span", "files", (r.text ? " · " : "") + r.attachments.join(", ")));
+      }
+      row.title = r.text;
+      const remove = el("button", "icon-btn");
+      remove.type = "button";
+      remove.title = "Take back";
+      remove.setAttribute("aria-label", "Take back");
+      remove.innerHTML = TRASH_ICON;
+      remove.onclick = () => call("GuestCancel", { session: localStorage.getItem(key), id: r.id }).catch((e) => { $("hint").textContent = e.message; });
+      row.append(line, remove);
+      return row;
+    }));
   }
 
   // Rows are kept by id while their content is the same, so an open tool
@@ -213,9 +281,9 @@
       children.push(row);
     };
     for (const m of view.messages) keep("m:" + m.id, m, () => message(m));
-    for (const r of view.requests) keep("r:" + r.id, r, () => request(r, view.guestName));
     rows = next;
-    note(view.messages.length || view.requests.length ? "" : "No messages yet.");
+    queue(view.requests);
+    note(view.messages.length ? "" : "No messages yet.");
     $("log").replaceChildren(...children);
     $("footer").hidden = false;
     if (atBottom) main.scrollTop = main.scrollHeight;
@@ -229,27 +297,89 @@
     }, failed);
   });
 
-  const text = $("text"), sendButton = $("send").querySelector("button");
-  const grow = () => {
+  // Attached files: each uploads to the host as it's added (GuestUpload in
+  // chunks, then GuestCommit) and goes with the next Send.
+  const MAX_FILE = 20 * 1024 * 1024, CHUNK = 33000;
+  const text = $("text"), sendButton = $("send-button");
+  let files = [];
+  const ready = () => files.every((f) => f.state === "done");
+  const refresh = () => {
     text.style.height = "auto";
     text.style.height = text.scrollHeight + "px";
-    sendButton.disabled = !text.value.trim();
+    sendButton.disabled = !(text.value.trim() || files.length) || !ready();
   };
-  text.addEventListener("input", grow);
-  $("send").addEventListener("submit", (event) => {
+  const toBase64 = (bytes) => {
+    let out = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(out);
+  };
+  async function upload(f) {
+    const session = localStorage.getItem(key);
+    const bytes = new Uint8Array(await f.file.arrayBuffer());
+    for (let seq = 0, at = 0; at < bytes.length || seq === 0; seq++, at += CHUNK) {
+      if (f.removed) return;
+      await call("GuestUpload", { session, upload: f.id, seq, data: toBase64(bytes.subarray(at, at + CHUNK)) });
+      f.tile.style.setProperty("--p", Math.min(100, Math.round(((at + CHUNK) / bytes.length) * 100)) + "%");
+    }
+    await call("GuestCommit", { session, upload: f.id, name: f.file.name || "file" });
+  }
+  function stage(file) {
+    if (file.size > MAX_FILE) { $("hint").textContent = file.name + " is over 20 MB."; return; }
+    if (files.length >= 10) { $("hint").textContent = "10 files at most."; return; }
+    const f = { id: Math.random().toString(36).slice(2, 12) + Date.now().toString(36), file, state: "uploading" };
+    f.tile = el("div", "tile uploading");
+    if (file.type.startsWith("image/")) {
+      const img = el("img");
+      img.src = URL.createObjectURL(file);
+      img.alt = file.name;
+      f.tile.append(img);
+    } else {
+      f.tile.append(el("span", "name", file.name));
+    }
+    f.tile.title = file.name;
+    const x = el("button", "x", "×");
+    x.type = "button";
+    x.setAttribute("aria-label", "Remove " + file.name);
+    x.onclick = () => { f.removed = true; files = files.filter((g) => g !== f); f.tile.remove(); $("staged").hidden = !files.length; refresh(); };
+    f.tile.append(x);
+    files.push(f);
+    $("staged").append(f.tile);
+    $("staged").hidden = false;
+    refresh();
+    upload(f).then(() => { f.state = "done"; f.tile.classList.remove("uploading"); refresh(); },
+      (error) => { f.state = "failed"; f.tile.classList.replace("uploading", "failed"); $("hint").textContent = file.name + ": " + error.message; refresh(); });
+  }
+  const clearFiles = () => { files = []; $("staged").replaceChildren(); $("staged").hidden = true; };
+
+  text.addEventListener("input", refresh);
+  $("attach").onclick = () => $("picker").click();
+  $("picker").onchange = () => { [...$("picker").files].forEach(stage); $("picker").value = ""; };
+  text.addEventListener("paste", (event) => {
+    const pasted = [...(event.clipboardData?.files || [])];
+    if (pasted.length) { event.preventDefault(); pasted.forEach(stage); }
+  });
+  const composer = $("send");
+  composer.addEventListener("dragover", (event) => { event.preventDefault(); composer.classList.add("drop"); });
+  composer.addEventListener("dragleave", () => composer.classList.remove("drop"));
+  composer.addEventListener("drop", (event) => {
+    event.preventDefault();
+    composer.classList.remove("drop");
+    [...event.dataTransfer.files].forEach(stage);
+  });
+  composer.addEventListener("submit", (event) => {
     event.preventDefault();
     const value = text.value.trim();
     const session = localStorage.getItem(key);
-    if (!value || !session) return;
+    if ((!value && !files.length) || !ready() || !session) return;
     sendButton.disabled = true;
-    call("GuestSend", { session, text: value })
-      .then(() => { text.value = ""; }, (error) => { $("hint").textContent = error.message; })
-      .finally(grow);
+    call("GuestSend", { session, text: value, attachments: files.map((f) => f.id) })
+      .then(() => { text.value = ""; clearFiles(); }, (error) => { $("hint").textContent = error.message; })
+      .finally(refresh);
   });
   text.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
-      $("send").requestSubmit();
+      composer.requestSubmit();
     }
   });
 

@@ -273,6 +273,8 @@ private fun AssetIcon(name: String, tint: Color) {
         "command" -> return ZIcon(ZIcons.Command, null, Modifier.fillMaxSize(), tint = tint)
         // Quote chips (a desktop Mention / Reply).
         "text.quote", "arrowshape.turn.up.left" -> return ZIcon(ZIcons.Chat, null, Modifier.fillMaxSize(), tint = tint)
+        // A guest link's sender.
+        "person" -> return ZIcon(ZIcons.Companions, null, Modifier.fillMaxSize(), tint = tint)
     }
     val image = remember(name) { IconAssets.load(context, name) } ?: return
     Image(

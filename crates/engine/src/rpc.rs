@@ -1721,13 +1721,10 @@ impl EngineRpc {
                     return RpcReply::value(&serde_json::json!({ "sent": false }));
                 };
                 if p.send {
-                    let text = links
-                        .for_chat(&p.chat_id, now_ms())
-                        .map(|share| share.guest_text(&request.text))
-                        .unwrap_or_else(|| request.text.clone());
-                    let queued = self
-                        .handle(methods::QUEUE_MESSAGE, serde_json::json!({ "chatId": p.chat_id, "text": text }))
-                        .await;
+                    let Some(share) = links.for_chat(&p.chat_id, now_ms()) else {
+                        return RpcReply::value(&serde_json::json!({ "sent": false }));
+                    };
+                    let queued = self.handle(methods::QUEUE_MESSAGE, share.queue_params(&request)).await;
                     if let Err(error) = queued {
                         // Put it back so the owner can try again.
                         let _ = links.restore(&p.chat_id, request);
@@ -1741,12 +1738,7 @@ impl EngineRpc {
                 let (share, waiting) = links.set_auto_send(&chat_id, on, now_ms())?;
                 let mut sent = 0;
                 for request in waiting {
-                    let queued = self
-                        .handle(
-                            methods::QUEUE_MESSAGE,
-                            serde_json::json!({ "chatId": chat_id, "text": share.guest_text(&request.text) }),
-                        )
-                        .await;
+                    let queued = self.handle(methods::QUEUE_MESSAGE, share.queue_params(&request)).await;
                     match queued {
                         Ok(_) => sent += 1,
                         Err(error) => {
@@ -5287,6 +5279,14 @@ impl RpcService for EngineRpc {
             methods::GET_LABS_SETTINGS => RpcReply::value(
                 &self.sessions.labs().map(|labs| labs.get()).unwrap_or_default(),
             ),
+            methods::LIST_GUEST_SHARES => {
+                let chat_ids = self
+                    .sessions
+                    .labs()
+                    .map(|labs| labs.guest_links().chat_ids(crate::guest_links::now_ms()))
+                    .unwrap_or_default();
+                RpcReply::value(&serde_json::json!({ "chatIds": chat_ids }))
+            }
             methods::SET_LABS_SETTINGS => {
                 let settings: commutator_proto::LabsSettings = parse_params(params)?;
                 let labs = self

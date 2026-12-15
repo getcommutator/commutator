@@ -2111,6 +2111,8 @@ pub struct Shell {
     /// Whether this device's Guest links Lab is on (offers Share with guest),
     /// and when that was last asked: on a chat menu's opening.
     guest_links_lab: (bool, Option<std::time::Instant>),
+    /// This device's chats with a guest link, as last read with the Lab.
+    guest_shared: std::collections::HashSet<String>,
     /// The chat title being edited in place on its row.
     chat_rename: Option<ChatRename>,
     /// Chat id awaiting delete confirmation.
@@ -2640,6 +2642,7 @@ impl Shell {
             chat_copy_bounds: None,
             chat_copy_left: false,
             guest_links_lab: (false, None),
+            guest_shared: Default::default(),
             chat_rename: None,
             delete_confirm: None,
             worktree_cleanup: None,
@@ -5661,9 +5664,21 @@ impl Shell {
                 .ok()
                 .and_then(|value| serde_json::from_value::<commutator_proto::LabsSettings>(value).ok())
                 .is_some_and(|labs| labs.guest_links);
+            let shared: std::collections::HashSet<String> = if on {
+                engine
+                    .client()
+                    .call(methods::LIST_GUEST_SHARES, serde_json::json!({}))
+                    .await
+                    .ok()
+                    .and_then(|reply| serde_json::from_value(reply["chatIds"].clone()).ok())
+                    .unwrap_or_default()
+            } else {
+                Default::default()
+            };
             this.update(cx, |this, cx| {
-                if this.guest_links_lab.0 != on {
+                if this.guest_links_lab.0 != on || this.guest_shared != shared {
                     this.guest_links_lab.0 = on;
+                    this.guest_shared = shared;
                     cx.notify();
                 }
             })
@@ -5685,6 +5700,7 @@ impl Shell {
                 .await;
             this.update(cx, |this, cx| match result {
                 Ok(reply) => {
+                    this.guest_shared.insert(chat_id);
                     if let Some(url) = reply["url"].as_str() {
                         cx.write_to_clipboard(ClipboardItem::new_string(url.to_owned()));
                     }
@@ -5711,12 +5727,15 @@ impl Shell {
                 .client()
                 .call(methods::STOP_GUEST_SHARE, serde_json::json!({ "chatId": chat_id }))
                 .await;
-            this.update(cx, |this, cx| match result {
-                Ok(reply) if reply["stopped"].as_bool() == Some(true) => {
-                    this.show_notice(crate::toast::ToastKind::Success, "Guest link ended", cx)
+            this.update(cx, |this, cx| {
+                this.guest_shared.remove(&chat_id);
+                match result {
+                    Ok(reply) if reply["stopped"].as_bool() == Some(true) => {
+                        this.show_notice(crate::toast::ToastKind::Success, "Guest link ended", cx)
+                    }
+                    Ok(_) => this.show_notice(crate::toast::ToastKind::Info, "This chat has no guest link", cx),
+                    Err(error) => this.show_notice(crate::toast::ToastKind::Error, error.to_string(), cx),
                 }
-                Ok(_) => this.show_notice(crate::toast::ToastKind::Info, "This chat has no guest link", cx),
-                Err(error) => this.show_notice(crate::toast::ToastKind::Error, error.to_string(), cx),
             })
             .ok();
         })
@@ -10981,7 +11000,7 @@ impl Shell {
                             }))
                             .child(icon(icons::LUCIDE_USERS).size(px(16.0)).text_color(theme.text_muted))
                             .child(SharedString::from("Share with guest"));
-                        // ponytail: shown with the Lab on, shared or not; the reply says which.
+                        let shared = self.guest_shared.contains(&chat_id);
                         let stop_id = chat_id.clone();
                         let stop = popover::menu_row(&theme, false, format!("chat-menu-guest-stop-{chat_id}"))
                             .id("chat-menu-guest-stop")
@@ -10992,10 +11011,9 @@ impl Shell {
                                 icon(icons::LUCIDE_USER_ROUND_X).size(px(16.0)).text_color(theme.text_muted),
                             )
                             .child(SharedString::from("Stop sharing with guest"));
-                        [
-                            self.chat_menu_hover_row(CHAT_MENU_ROW_GUEST, row, cx),
-                            self.chat_menu_hover_row(CHAT_MENU_ROW_GUEST_STOP, stop, cx),
-                        ]
+                        // Stop only for a chat shared now.
+                        let stop = shared.then(|| self.chat_menu_hover_row(CHAT_MENU_ROW_GUEST_STOP, stop, cx));
+                        std::iter::once(self.chat_menu_hover_row(CHAT_MENU_ROW_GUEST, row, cx)).chain(stop)
                     });
                     menu.child(self.chat_menu_hover_row(CHAT_MENU_ROW_PIN, pin, cx))
                         .child(self.chat_menu_hover_row(CHAT_MENU_ROW_SLEEP, sleep, cx))
