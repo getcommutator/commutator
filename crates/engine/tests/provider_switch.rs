@@ -198,13 +198,27 @@ impl Rig {
 
     /// One full turn on `harness`; returns the request the provider received.
     async fn turn(&self, harness: HarnessId, prompt: &str, message_id: &str) -> RunRequest {
+        self.turn_in(harness, prompt, message_id, "/tmp").await
+    }
+
+    /// [`turn`](Self::turn) in the working folder `cwd`.
+    async fn turn_in(
+        &self,
+        harness: HarnessId,
+        prompt: &str,
+        message_id: &str,
+        cwd: &str,
+    ) -> RunRequest {
         let before = self.seen.lock().unwrap().len();
         self.core
             .sessions
             .dispatch(
                 "main",
                 harness,
-                run_request(harness, prompt),
+                RunRequest {
+                    cwd: cwd.into(),
+                    ..run_request(harness, prompt)
+                },
                 Some(message_id.into()),
             )
             .await
@@ -655,10 +669,46 @@ async fn replayed_history_is_capped_to_the_newest_messages() {
         "newest message survives"
     );
     assert!(
-        !received.prompt.contains("msg-0 "),
-        "oldest message is dropped"
+        received.prompt.contains("msg-0 "),
+        "the original request survives"
     );
-    assert!(received.prompt.contains("earlier messages omitted"));
+    assert!(
+        !received.prompt.contains("msg-1 "),
+        "the oldest messages after it are dropped"
+    );
+    assert!(received.prompt.contains("left out for length"));
+    assert!(received.prompt.contains("read_chat tool, chat \"main\""));
+}
+
+#[tokio::test]
+async fn a_chat_moved_to_another_folder_carries_its_history_into_the_fresh_session() {
+    let rig = rig(None);
+    let worktree = tempfile::tempdir().unwrap();
+    let worktree = worktree.path().to_str().unwrap();
+    rig.sent_turn(CLAUDE, "Remember PINEAPPLE", "u1").await;
+
+    // Same provider, another worktree: the old session can't resume there.
+    let moved = rig.turn_in(CLAUDE, "what fruit?", "u2", worktree).await;
+    assert_eq!(moved.resume, None);
+    assert!(moved.prompt.contains("PINEAPPLE"), "{}", moved.prompt);
+    assert!(moved.prompt.contains("moved from the working folder /tmp"));
+    assert!(moved.prompt.ends_with("what fruit?"));
+    let seams: Vec<_> = rig
+        .entries()
+        .iter()
+        .flat_map(|entry| entry.parts.clone())
+        .filter_map(|part| match part {
+            MessagePart::Move { from, to, .. } => Some((from, to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(seams, [("/tmp".to_owned(), worktree.to_owned())]);
+    assert!(rig.seams().is_empty(), "no provider switch");
+
+    // The next turn there resumes the new session, owed nothing.
+    let next = rig.turn_in(CLAUDE, "and now?", "u3", worktree).await;
+    assert_eq!(next.resume.as_deref(), Some("claude-session"));
+    assert_eq!(next.prompt, "and now?");
 }
 
 #[tokio::test]

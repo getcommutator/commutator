@@ -1127,7 +1127,10 @@ pub enum RowKind {
         changes: Arc<crate::turn_changes::TurnChanges>,
     },
     /// The provider-switch seam: a labeled divider over `[logo] From → [logo] To`.
+    /// A chat's move to another folder draws the same way, captioned "Moved",
+    /// with the two folders in place of the providers.
     SwitchMarker {
+        caption: &'static str,
         from: SharedString,
         to: SharedString,
         from_harness: Option<HarnessId>,
@@ -1814,10 +1817,39 @@ pub fn rows_for_entry(
                             ),
                             turn_start: false,
                             kind: RowKind::SwitchMarker {
+                                caption: "Switched provider",
                                 from: single_line(from).into(),
                                 to: single_line(to).into(),
                                 from_harness,
                                 to_harness,
+                            },
+                            entry_id: entry_id.clone(),
+                            timestamp: None,
+                            copy_text: None,
+                            compact_fold: None,
+                        });
+                    }
+                    MessagePart::Move {
+                        id: part_id,
+                        from,
+                        to,
+                    } => {
+                        // The folder's own name: a worktree's is its branch.
+                        let folder = |path: &str| {
+                            std::path::Path::new(path)
+                                .file_name()
+                                .map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
+                        };
+                        rows.push(Row {
+                            id: format!("{}#{}", entry.id, part_id).into(),
+                            version: fnv1a(format!("{from}\u{1}{to}").as_bytes()),
+                            turn_start: false,
+                            kind: RowKind::SwitchMarker {
+                                caption: "Moved",
+                                from: single_line(&folder(from)).into(),
+                                to: single_line(&folder(to)).into(),
+                                from_harness: None,
+                                to_harness: None,
                             },
                             entry_id: entry_id.clone(),
                             timestamp: None,
@@ -8674,11 +8706,12 @@ impl Transcript {
             }
             RowKind::ForkMarker { source_title, .. } => fork_marker(source_title.clone(), &theme),
             RowKind::SwitchMarker {
+                caption,
                 from,
                 to,
                 from_harness,
                 to_harness,
-            } => switch_marker(from.clone(), to.clone(), *from_harness, *to_harness, &theme),
+            } => switch_marker(caption, from.clone(), to.clone(), *from_harness, *to_harness, &theme),
             RowKind::TurnChanges { changes } => {
                 self.render_turn_changes(&row.id, changes, workspace_root.as_deref(), &theme, cx)
             }
@@ -10382,6 +10415,7 @@ fn fork_marker(source_title: SharedString, theme: &Theme) -> AnyElement {
 /// A side without a known harness (a seam from a build that didn't record
 /// one) shows its name alone.
 fn switch_marker(
+    caption: &'static str,
     from: SharedString,
     to: SharedString,
     from_harness: Option<HarnessId>,
@@ -10437,7 +10471,7 @@ fn switch_marker(
                         .flex_none()
                         .text_size(crate::typography::ui_rems(12.0))
                         .text_color(theme.text_muted.opacity(0.7))
-                        .child("Switched provider"),
+                        .child(caption),
                 )
                 .child(rule()),
         )
@@ -13786,6 +13820,7 @@ mod tests {
                 to,
                 from_harness,
                 to_harness,
+                ..
             } => {
                 assert_eq!(from.as_ref(), "Claude Code");
                 assert_eq!(to.as_ref(), "Codex");
@@ -13808,6 +13843,19 @@ mod tests {
             rows_for_entry(&switch_entry(from, Some("codex")), false, false, &mut parse)[0].version
         };
         assert_ne!(version(Some("claude-code")), version(Some("cursor")));
+        // A move to another folder draws the same seam, naming the folders.
+        let mut moved = switch_entry(None, None);
+        moved.parts = vec![MessagePart::Move {
+            id: "move:1".into(),
+            from: "/Users/me/app".into(),
+            to: "/Users/me/.commutator/worktrees/app/fix-login".into(),
+        }];
+        match &rows_for_entry(&moved, false, false, &mut parse)[0].kind {
+            RowKind::SwitchMarker { caption, from, to, .. } => {
+                assert_eq!((*caption, from.as_ref(), to.as_ref()), ("Moved", "app", "fix-login"));
+            }
+            _ => panic!("expected a move marker row"),
+        }
     }
 
     #[test]
