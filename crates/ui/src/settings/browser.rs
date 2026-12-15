@@ -792,7 +792,11 @@ impl Render for BrowserSettingsPage {
                                 .child(widgets::page_header(&theme, "Browser", None))
                                 .child(widgets::page_subtitle(
                                     &theme,
-                                    "Chrome extensions and history of the browser tabs.",
+                                    if cfg!(any(target_os = "macos", windows)) {
+                                        "Links, sign-ins from your other browsers, Chrome extensions and history of the browser tabs."
+                                    } else {
+                                        "Chrome extensions and history of the browser tabs."
+                                    },
                                 ))
                                 .child(general)
                                 .children(import)
