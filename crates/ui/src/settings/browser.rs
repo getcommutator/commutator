@@ -13,6 +13,8 @@ use gpui::{
 };
 
 use crate::browser::extensions as bext;
+#[cfg(any(target_os = "macos", windows))]
+use crate::browser::cookie_import as cimport;
 use crate::composer::{ComposerInput, ComposerInputEvent};
 use crate::popover;
 use crate::settings::{self, BrowserExtension, SavePolicy, widgets};
@@ -51,6 +53,42 @@ pub struct BrowserSettingsPage {
     search_select: widgets::SelectState,
     zoom_select: widgets::SelectState,
     history: Entity<super::browser_history::BrowserHistory>,
+    /// The browser tabs' profile in this window, where an import goes. Set by the shell.
+    pub(crate) browser: crate::browser::BrowserContext,
+    #[cfg(any(target_os = "macos", windows))]
+    import: ImportSignIns,
+}
+
+/// Import sign-ins: the other browsers found, and how each profile's import went.
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Default)]
+struct ImportSignIns {
+    /// Scanned on a visit, and again after each import (a Full Disk Access grant shows more).
+    sources: Option<Vec<(cimport::Source, Vec<cimport::Profile>)>>,
+    /// Each browser's app icon, read with the scan.
+    icons: HashMap<&'static str, Option<Arc<gpui::Image>>>,
+    /// The profile picked in a browser's menu, by browser.
+    picked: HashMap<&'static str, usize>,
+    menus: HashMap<&'static str, widgets::SelectState>,
+    /// By the profile's cookie file: how its last import went.
+    outcome: HashMap<PathBuf, Outcome>,
+    busy: Option<PathBuf>,
+    task: Option<Task<()>>,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Clone)]
+enum Outcome {
+    Imported(SharedString),
+    Failed(SharedString),
+    /// Safari: macOS hid its cookies (no Full Disk Access).
+    FullDiskAccess(SharedString),
+}
+
+/// The profile menu of one browser's row, for [`widgets::select`].
+#[cfg(any(target_os = "macos", windows))]
+fn profile_menu(name: &'static str) -> impl Fn(&mut BrowserSettingsPage) -> &mut widgets::SelectState {
+    move |page| page.import.menus.entry(name).or_default()
 }
 
 /// The zooms Settings offers browser pages, in percent (Chrome's, from 50% to 200%).
@@ -70,7 +108,231 @@ impl BrowserSettingsPage {
             search_select: widgets::SelectState::default(),
             zoom_select: widgets::SelectState::default(),
             history: cx.new(super::browser_history::BrowserHistory::new),
+            browser: Default::default(),
+            #[cfg(any(target_os = "macos", windows))]
+            import: Default::default(),
         }
+    }
+
+    /// Reads the profile's cookies off the main thread (Keychain prompt and
+    /// all), then puts them in the browser tabs' store.
+    #[cfg(any(target_os = "macos", windows))]
+    fn import(&mut self, source: cimport::Source, profile: cimport::Profile, cx: &mut Context<Self>) {
+        if self.import.busy.is_some() {
+            return;
+        }
+        let file = profile.file.clone();
+        self.import.busy = Some(file.clone());
+        self.import.outcome.remove(&file);
+        let read = cx.background_spawn(async move { cimport::read(&source, &profile) });
+        let browser = self.browser.clone();
+        self.import.task = Some(cx.spawn(async move |this, cx| {
+            let outcome = match read.await {
+                Err(why @ cimport::ImportError::FullDiskAccess) => Outcome::FullDiskAccess(why.to_string().into()),
+                Err(why) => Outcome::Failed(why.to_string().into()),
+                Ok(imported) => {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0.0, |d| d.as_secs_f64());
+                    let cookies = cimport::unexpired(imported.cookies, now);
+                    let (tx, rx) = futures::channel::oneshot::channel();
+                    // Foreground task: this runs on the main thread, as WebKit wants.
+                    browser.import_cookies(cookies, move |n| {
+                        tx.send(n).ok();
+                    });
+                    let taken = rx.await.unwrap_or(0);
+                    let mut note = match taken {
+                        0 => "Nothing to import: no current sign-ins here.".to_owned(),
+                        1 => "Imported 1 cookie.".to_owned(),
+                        n => format!("Imported {n} cookies."),
+                    };
+                    if imported.skipped > 0 {
+                        note += &format!(" {} partitioned or unreadable ones left out.", imported.skipped);
+                    }
+                    if let Some(notice) = browser.persistence_notice() {
+                        note = format!("{note} {notice}");
+                    }
+                    Outcome::Imported(note.into())
+                }
+            };
+            this.update(cx, |page, cx| {
+                page.import.outcome.insert(file, outcome);
+                page.import.busy = None;
+                page.import.sources = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Import sign-ins: a row per installed browser with its icon, a menu of
+    /// its profiles when it has several, and how the last import went.
+    #[cfg(any(target_os = "macos", windows))]
+    fn import_section(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if self.import.sources.is_none() {
+            let sources = cimport::installed();
+            for (source, _) in &sources {
+                self.import.icons.entry(source.name).or_insert_with(|| {
+                    cimport::icon_png(source).map(|png| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)))
+                });
+            }
+            // A removed browser leaves its profiles behind; its sign-ins are
+            // likely stale and its row would have no icon. Only Windows has
+            // no icon to tell by, so it lists them all.
+            #[cfg(target_os = "macos")]
+            let sources: Vec<_> = sources
+                .into_iter()
+                .filter(|(source, _)| matches!(self.import.icons.get(source.name), Some(Some(_))))
+                .collect();
+            self.import.sources = Some(sources);
+        }
+        let sources = self.import.sources.clone().unwrap_or_default();
+        let keeps = self.browser.keeps_data();
+        let any_busy = self.import.busy.is_some();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (ix, (source, profiles)) in sources.into_iter().enumerate() {
+            let name = source.name;
+            let picked = self.import.picked.get(name).copied().unwrap_or(0).min(profiles.len() - 1);
+            let profile = profiles[picked].clone();
+            let busy = self.import.busy.as_ref() == Some(&profile.file);
+            let outcome = self.import.outcome.get(&profile.file).cloned();
+
+            let tile = div().flex_none().size(px(32.0)).rounded(px(8.0)).flex().items_center().justify_center();
+            let tile = match self.import.icons.get(name).cloned().flatten() {
+                Some(image) => tile.child(gpui::img(image).size(px(32.0))),
+                None => tile
+                    .bg(theme.wash(0.08))
+                    .text_color(theme.text_muted)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(SharedString::from(name.chars().next().map(String::from).unwrap_or_default())),
+            };
+
+            // One line under the name: what's happening or happened, else what's there.
+            let (line, color): (SharedString, _) = if busy {
+                let text = if source.asks_keychain() {
+                    "Waiting for Keychain access: choose Allow when macOS asks."
+                } else {
+                    "Importing\u{2026}"
+                };
+                (text.into(), theme.text_muted)
+            } else {
+                match &outcome {
+                    Some(Outcome::Imported(note)) => (note.clone(), theme.success),
+                    Some(Outcome::Failed(why) | Outcome::FullDiskAccess(why)) => (why.clone(), theme.danger),
+                    None if profile.needs_full_disk_access => {
+                        ("Needs Full Disk Access to read Safari's cookies.".into(), theme.text_muted)
+                    }
+                    None if profile.running => {
+                        (format!("{name} is open: quit it first to include its newest sign-ins.").into(), theme.text_muted)
+                    }
+                    None if profiles.len() > 1 => (format!("{} profiles", profiles.len()).into(), theme.text_muted),
+                    None => (profile.name.clone().into(), theme.text_muted),
+                }
+            };
+            let needs_fda = profile.needs_full_disk_access || matches!(outcome, Some(Outcome::FullDiskAccess(_)));
+
+            let menu = (profiles.len() > 1).then(|| {
+                widgets::select(format!("browser-import-profile-{ix}"), format!("{name} profile"), theme, profile_menu(name))
+                    .options(profiles.iter().map(|p| widgets::SelectOption::new(p.name.clone())), picked)
+                    .width(170.0)
+                    .on_select(move |page, ix, _, cx| {
+                        page.import.picked.insert(name, ix);
+                        cx.notify();
+                    })
+                    .render(self.import.menus.entry(name).or_default(), cx)
+            });
+            let settings_button = needs_fda.then(|| {
+                widgets::text_action(theme, widgets::ActionTone::Quiet, "Open System Settings")
+                    .id(("browser-import-fda", ix))
+                    .tab_index(0)
+                    .role(gpui::Role::Button)
+                    .focus_visible(|s| s.border_2().border_color(theme.accent))
+                    .on_click(|_, _, cx| cx.open_url(cimport::FULL_DISK_ACCESS_SETTINGS))
+            });
+            let done = matches!(outcome, Some(Outcome::Imported(_)));
+            let label = match (busy, done) {
+                (true, _) => "Importing\u{2026}",
+                (false, true) => "Import again",
+                (false, false) => "Import",
+            };
+            let tone = if done { widgets::ActionTone::Quiet } else { widgets::ActionTone::Filled };
+            let import = keeps.then(|| {
+                let profile = profile.clone();
+                widgets::text_action(theme, tone, label)
+                    .id(("browser-import", ix))
+                    .tab_index(0)
+                    .role(gpui::Role::Button)
+                    .aria_label(SharedString::from(format!("Import sign-ins from {name}, {}", profile.name)))
+                    .focus_visible(|s| s.border_2().border_color(theme.accent))
+                    .when(any_busy && !busy, |el| el.opacity(0.4))
+                    .on_click(cx.listener(move |this, _, _, cx| this.import(source, profile.clone(), cx)))
+            });
+
+            rows.push(
+                widgets::card_row(theme, ix == 0)
+                    .child(tile)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(160.0))
+                            .child(widgets::row_title(theme, name))
+                            .child(
+                                div()
+                                    .mt(px(Theme::TEXT_STACK_GAP))
+                                    .text_size(crate::typography::ui_rems(12.0))
+                                    .text_color(color)
+                                    .child(line),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .children(settings_button)
+                            .children(menu)
+                            .children(import),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if rows.is_empty() {
+            rows.push(
+                widgets::card_row(theme, true)
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(widgets::row_title(theme, "No other browsers found"))
+                            .child(widgets::meta_line(
+                                theme,
+                                vec![div().child("Chrome, Arc, Brave, Edge, Helium, Safari, Firefox and Zen are looked for.").into_any_element()],
+                            )),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let lead = if keeps {
+            "Copy the cookies of another browser's profile here, so the sites you're signed in to there are signed in here too. It's a one-time copy: later sign-ins stay separate."
+        } else {
+            "These browser tabs keep no data yet: sign in, or open a local workspace, then import."
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(widgets::section_label(theme, "Import sign-ins").mt(px(28.0)))
+            .child(
+                div()
+                    .mt(px(4.0))
+                    .px(px(8.0))
+                    .text_size(crate::typography::ui_rems(12.0))
+                    .text_color(theme.text_muted)
+                    .child(lead),
+            )
+            .child(widgets::section_card(theme).mt(px(10.0)).children(rows))
+            .into_any_element()
     }
 
     /// The Links and search and Zoom sections, above the extensions.
@@ -604,6 +866,10 @@ impl Render for BrowserSettingsPage {
             });
 
         let general = self.general(&theme, cx);
+        #[cfg(any(target_os = "macos", windows))]
+        let import = Some(self.import_section(&theme, cx));
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let import: Option<AnyElement> = None;
         let scrollbar = popover::rail(self, "browser-settings-page-scrollbar", &theme, cx);
         div()
             .id("browser-settings-page-host")
@@ -625,9 +891,14 @@ impl Render for BrowserSettingsPage {
                                 .child(widgets::page_header(&theme, "Browser", None))
                                 .child(widgets::page_subtitle(
                                     &theme,
-                                    "Chrome extensions and history of the browser tabs.",
+                                    if cfg!(any(target_os = "macos", windows)) {
+                                        "Links, sign-ins from your other browsers, Chrome extensions and history of the browser tabs."
+                                    } else {
+                                        "Chrome extensions and history of the browser tabs."
+                                    },
                                 ))
                                 .child(general)
+                                .children(import)
                                 .child(section)
                                 .child(self.history.clone()),
                         ),

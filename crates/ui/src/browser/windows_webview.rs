@@ -12,6 +12,7 @@ use std::{
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, CreateCoreWebView2CompositionControllerCompletedHandler,
+    CreateCoreWebView2ControllerCompletedHandler, GetCookiesCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CursorChangedEventHandler,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
     HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
@@ -61,11 +62,14 @@ struct EnvironmentState {
     environment: Environment,
     /// Set once the shared folder answered ERROR_BUSY (see [`is_busy`]).
     own_folder: bool,
-    /// InPrivate profile of this window/profile's pages. Every InPrivate
-    /// controller with the same profile name shares one cookie jar — across
-    /// windows, profile switches and processes sharing the folder — so each
-    /// `BrowserData` gets its own, as macOS gets a fresh non-persistent store.
+    /// WebView2 profile of this window/profile's pages. A Commutator browser
+    /// profile keeps one named after it in `persistent`, so its sign-ins
+    /// outlive the app as on macOS and Linux. Without one, pages are InPrivate
+    /// in a profile of their own: every InPrivate controller with the same
+    /// name shares one cookie jar, across windows and processes.
     profile: String,
+    /// The user-data folder that keeps the profile, for a browser profile.
+    persistent: Option<std::path::PathBuf>,
 }
 
 impl Default for EnvironmentState {
@@ -82,18 +86,63 @@ impl Default for EnvironmentState {
                 std::process::id(),
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ),
+            persistent: None,
         }
     }
 }
 
 /// A window/profile's WebView2 environment, created on first use: one
-/// browser process for all of its tabs. Pages are InPrivate, so nothing
-/// outlives the session (as macOS's non-persistent store); the user-data
-/// folder only holds the runtime's own caches.
+/// browser process for all of its tabs. A browser profile's pages keep their
+/// data in a WebView2 profile under the app's data folder; the default
+/// (unresolved identity, fixtures) is InPrivate, so nothing outlives it.
 #[derive(Clone, Default)]
 pub(super) struct BrowserData(Rc<RefCell<EnvironmentState>>);
 
 impl BrowserData {
+    /// The pages of one Commutator browser profile, sharing one environment
+    /// in this process while any window uses it.
+    pub fn for_profile(profile: super::profile::BrowserProfile) -> Self {
+        thread_local! {
+            static PROFILES: RefCell<std::collections::HashMap<std::path::PathBuf, std::rc::Weak<RefCell<EnvironmentState>>>> =
+                RefCell::default();
+        }
+        PROFILES.with(|profiles| {
+            let mut profiles = profiles.borrow_mut();
+            profiles.retain(|_, state| state.strong_count() > 0);
+            if let Some(state) = profiles.get(&profile.root).and_then(std::rc::Weak::upgrade) {
+                return Self(state);
+            }
+            let state = Rc::new(RefCell::new(EnvironmentState {
+                profile: persistent_profile_name(&profile.root),
+                // One folder for all profiles (one browser process per environment
+                // options); WebView2 keeps each profile apart inside it.
+                persistent: Some(
+                    profile.root.parent().unwrap_or(&profile.root).join("webview2"),
+                ),
+                ..Default::default()
+            }));
+            profiles.insert(profile.root, Rc::downgrade(&state));
+            Self(state)
+        })
+    }
+
+    /// Where the environment lives: the browser profile's folder, or a
+    /// temporary one (shared, or this process's own after ERROR_BUSY).
+    fn folder(&self) -> std::path::PathBuf {
+        let state = self.0.borrow();
+        match &state.persistent {
+            Some(folder) if !state.own_folder => folder.clone(),
+            _ => user_data_folder(state.own_folder),
+        }
+    }
+
+    /// Pages forget everything unless they're in the browser profile's folder.
+    /// Another Commutator holding that folder sends this one InPrivate.
+    fn in_private(&self) -> bool {
+        let state = self.0.borrow();
+        state.persistent.is_none() || state.own_folder
+    }
+
     fn with_environment(
         &self,
         done: impl FnOnce(Result<ICoreWebView2Environment, String>) + 'static,
@@ -132,6 +181,59 @@ impl BrowserData {
         self.0.borrow().profile.clone()
     }
 
+    /// Whether pages keep their data (a browser profile), so an import lasts.
+    pub(super) fn has_profile(&self) -> bool {
+        self.0.borrow().persistent.is_some()
+    }
+
+    /// Puts imported cookies in the profile's cookie store through a hidden
+    /// controller of the same profile; `done` gets how many WebView2 took.
+    /// Values go nowhere else.
+    pub(super) fn set_cookies(
+        &self,
+        cookies: Vec<super::cookie_import::Cookie>,
+        done: impl FnOnce(usize) + 'static,
+    ) {
+        let done: Done = Rc::new(RefCell::new(Some(Box::new(done))));
+        let profile = HSTRING::from(self.profile());
+        let in_private = self.in_private();
+        self.with_environment(move |environment| {
+            let Ok(environment) = environment else {
+                return finish(&done, 0);
+            };
+            let handler_done = done.clone();
+            let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+                move |result, controller| {
+                    let added = result
+                        .and_then(|()| controller.ok_or_else(windows::core::Error::empty))
+                        .and_then(|controller| add_cookies(controller, &cookies, handler_done.clone()));
+                    if let Err(error) = added {
+                        tracing::warn!(%error, "cookie import failed");
+                        finish(&handler_done, 0);
+                    }
+                    Ok(())
+                },
+            ));
+            // HWND_MESSAGE: a controller with no window, never shown.
+            let created = unsafe {
+                environment.cast::<ICoreWebView2Environment10>().and_then(|environment| {
+                    let options = environment.CreateCoreWebView2ControllerOptions()?;
+                    options.SetIsInPrivateModeEnabled(in_private)?;
+                    options.SetProfileName(&profile)?;
+                    environment.CreateCoreWebView2ControllerWithOptions(
+                        windows::Win32::UI::WindowsAndMessaging::HWND_MESSAGE,
+                        &options,
+                        &handler,
+                    )
+                })
+            };
+            if let Err(error) = created {
+                tracing::warn!(%error, "cookie import failed");
+                finish(&done, 0);
+            }
+        });
+    }
+
     /// Move this process to its own folder after the shared one was busy.
     /// Returns false when that already happened (no further retries).
     fn fall_back(&self) -> bool {
@@ -145,6 +247,73 @@ impl BrowserData {
         }
         true
     }
+}
+
+type Done = Rc<RefCell<Option<Box<dyn FnOnce(usize)>>>>;
+
+fn finish(done: &Done, taken: usize) {
+    if let Some(done) = done.borrow_mut().take() {
+        done(taken);
+    }
+}
+
+/// Adds each cookie through the controller's cookie manager (one WebView2
+/// rejects is skipped), then closes the controller once WebView2 has them.
+fn add_cookies(
+    controller: ICoreWebView2Controller,
+    cookies: &[super::cookie_import::Cookie],
+    done: Done,
+) -> windows::core::Result<()> {
+    use super::cookie_import::SameSite;
+    unsafe {
+        let manager = controller.CoreWebView2()?.cast::<ICoreWebView2_2>()?.CookieManager()?;
+        let mut taken = 0;
+        for c in cookies {
+            let Ok(cookie) = manager.CreateCookie(
+                &HSTRING::from(c.name.as_str()),
+                &HSTRING::from(c.value.as_str()),
+                &HSTRING::from(c.domain.as_str()),
+                &HSTRING::from(c.path.as_str()),
+            ) else {
+                continue;
+            };
+            if let Some(expires) = c.expires {
+                cookie.SetExpires(expires)?;
+            }
+            cookie.SetIsSecure(c.secure)?;
+            cookie.SetIsHttpOnly(c.http_only)?;
+            // WebView2's default is Lax; None needs Secure.
+            let same_site = match c.same_site {
+                SameSite::Lax => Some(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX),
+                SameSite::Strict => Some(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT),
+                SameSite::Unspecified if c.secure => Some(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE),
+                SameSite::Unspecified => None,
+            };
+            if let Some(same_site) = same_site {
+                cookie.SetSameSite(same_site)?;
+            }
+            if manager.AddOrUpdateCookie(&cookie).is_ok() {
+                taken += 1;
+            }
+        }
+        // Answered after the adds queued before it: by then they're in the profile.
+        let close = controller.clone();
+        let handler = GetCookiesCompletedHandler::create(Box::new(move |_, _| {
+            let _ = close.Close();
+            finish(&done, taken);
+            Ok(())
+        }));
+        manager.GetCookies(&HSTRING::from("https://commutator.invalid/"), &handler)
+    }
+}
+
+/// A WebView2 profile name for a Commutator browser profile: stable, and
+/// within the runtime's 64 characters of letters, digits and `-`.
+fn persistent_profile_name(root: &std::path::Path) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(root.as_os_str().as_encoded_bytes());
+    let hex: String = hash[..16].iter().map(|b| format!("{b:02x}")).collect();
+    format!("commutator-{hex}")
 }
 
 /// A folder still held by another process (a second Commutator, or one shutting
@@ -207,7 +376,7 @@ fn create_environment(shared: std::rc::Weak<RefCell<EnvironmentState>>) {
         return;
     };
     let own = state.borrow().own_folder;
-    drop(state);
+    let folder = BrowserData(state).folder();
     let finish = |shared: &std::rc::Weak<RefCell<EnvironmentState>>,
                   outcome: Result<ICoreWebView2Environment, String>| {
         let Some(shared) = shared.upgrade() else {
@@ -245,7 +414,7 @@ fn create_environment(shared: std::rc::Weak<RefCell<EnvironmentState>>) {
     let created = unsafe {
         CreateCoreWebView2EnvironmentWithOptions(
             None,
-            &HSTRING::from(user_data_folder(own).to_string_lossy().as_ref()),
+            &HSTRING::from(folder.to_string_lossy().as_ref()),
             None::<&ICoreWebView2EnvironmentOptions>,
             &handler,
         )
@@ -542,6 +711,7 @@ impl Host {
         data: BrowserData,
     ) -> windows::core::Result<()> {
         let profile = HSTRING::from(data.profile());
+        let in_private = data.in_private();
         let attach_environment = environment.clone();
         let weak = Rc::downgrade(host);
         let handler = CreateCoreWebView2CompositionControllerCompletedHandler::create(Box::new(
@@ -561,12 +731,12 @@ impl Host {
                 Ok(())
             },
         ));
-        // InPrivate in this window's own profile, or not at all: a runtime
-        // without controller options would persist cookies in the folder.
+        // Always a named profile: a runtime without controller options would
+        // put every page in the folder's default profile, persisted.
         unsafe {
             let environment = environment.cast::<ICoreWebView2Environment10>()?;
             let options = environment.CreateCoreWebView2ControllerOptions()?;
-            options.SetIsInPrivateModeEnabled(true)?;
+            options.SetIsInPrivateModeEnabled(in_private)?;
             options.SetProfileName(&profile)?;
             environment
                 .CreateCoreWebView2CompositionControllerWithOptions(host.hwnd, &options, &handler)

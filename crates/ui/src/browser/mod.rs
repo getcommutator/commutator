@@ -13,6 +13,8 @@ pub(crate) mod extensions;
 mod annotate;
 pub(crate) mod agent;
 pub(crate) mod history;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) mod cookie_import;
 #[cfg(windows)]
 use windows_webview as native;
 pub mod model;
@@ -129,17 +131,41 @@ pub struct BrowserContext {
 
 impl BrowserContext {
     pub(crate) fn for_profile(profile: profile::BrowserProfile) -> Self {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
             Self {
                 data: native::BrowserData::for_profile(profile),
             }
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             let _ = profile;
             Self::default()
         }
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+impl BrowserContext {
+    /// Whether the browser tabs keep their data here (a profile), so an import lasts.
+    pub(crate) fn keeps_data(&self) -> bool {
+        self.data.has_profile()
+    }
+
+    /// Puts imported cookies in this profile's store; `done` gets how many were taken.
+    pub(crate) fn import_cookies(
+        &self,
+        cookies: Vec<cookie_import::Cookie>,
+        done: impl FnOnce(usize) + 'static,
+    ) {
+        self.data.set_cookies(cookies, done);
+    }
+
+    pub(crate) fn persistence_notice(&self) -> Option<&'static str> {
+        #[cfg(target_os = "macos")]
+        return self.data.persistence_notice();
+        #[cfg(windows)]
+        return None;
     }
 }
 
