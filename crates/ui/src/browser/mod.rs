@@ -7,14 +7,14 @@ mod macos;
 use linux as native;
 #[cfg(target_os = "macos")]
 use macos as native;
-#[cfg(windows)]
-mod windows_webview;
-pub(crate) mod extensions;
-mod annotate;
 pub(crate) mod agent;
-pub(crate) mod history;
+mod annotate;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) mod cookie_import;
+pub(crate) mod extensions;
+pub(crate) mod history;
+#[cfg(windows)]
+mod windows_webview;
 #[cfg(windows)]
 use windows_webview as native;
 pub mod model;
@@ -28,7 +28,19 @@ use gpui::{
 use model::{PageState, Presentation};
 gpui::actions!(
     browser,
-    [Reload, FocusAddress, NewTab, CloseTab, Back, Forward, ToggleDevTools, HardReload, ZoomIn, ZoomOut, ZoomReset]
+    [
+        Reload,
+        FocusAddress,
+        NewTab,
+        CloseTab,
+        Back,
+        Forward,
+        ToggleDevTools,
+        HardReload,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset
+    ]
 );
 
 /// A web page to open where Settings › Browser sends links: a Commutator
@@ -47,7 +59,10 @@ pub fn open_link(url: &str, window: &mut Window, cx: &mut App) {
         && crate::pull_request_detail::pull_request_link(url).is_some()
     {
         window.dispatch_action(
-            Box::new(crate::pull_request_detail::OpenPullRequest(url.to_owned(), None)),
+            Box::new(crate::pull_request_detail::OpenPullRequest(
+                url.to_owned(),
+                None,
+            )),
             cx,
         );
         return;
@@ -91,10 +106,18 @@ pub(crate) fn bind_keys(cx: &mut App, keymap: &crate::settings::KeymapConfig) {
     bind!("mod-0", ZoomReset);
     // ⌘R reloads as in every browser. Scoped to the page, it outranks the
     // window-wide right-pane toggle that owns the chord elsewhere.
-    cx.bind_keys([gpui::KeyBinding::new(&platform_combo("mod-r"), Reload, Some("Browser"))]);
+    cx.bind_keys([gpui::KeyBinding::new(
+        &platform_combo("mod-r"),
+        Reload,
+        Some("Browser"),
+    )]);
     // ⌘⌥I anywhere in the window, as in Safari: the shell hands it to the browser tab its panel shows
     if available("mod-alt-i", None) {
-        cx.bind_keys([gpui::KeyBinding::new(&platform_combo("mod-alt-i"), ToggleDevTools, None)]);
+        cx.bind_keys([gpui::KeyBinding::new(
+            &platform_combo("mod-alt-i"),
+            ToggleDevTools,
+            None,
+        )]);
     }
     let reload = keymap.get(ShortcutId::BrowserReload);
     if available(reload, Some(ShortcutId::BrowserReload))
@@ -477,12 +500,11 @@ impl BrowserSurface {
                     #[cfg(windows)]
                     let made =
                         native::NativePage::new(window, &self.context.data, self.native_tx.clone());
-                    made
-                        .map(|mut native| {
-                            native.present(self.presentation);
-                            self.native = Some(native);
-                        })
-                        .and_then(|_| self.native.as_ref().unwrap().load(&url))
+                    made.map(|mut native| {
+                        native.present(self.presentation);
+                        self.native = Some(native);
+                    })
+                    .and_then(|_| self.native.as_ref().unwrap().load(&url))
                 }
                 #[cfg(target_os = "linux")]
                 {
@@ -510,7 +532,10 @@ impl BrowserSurface {
     /// The address field's Enter: a search for what doesn't read as an
     /// address, and the keyboard to the page.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = model::typed_address(self.address.read(cx).text(), crate::settings::current(cx).browser_search_engine);
+        let url = model::typed_address(
+            self.address.read(cx).text(),
+            crate::settings::current(cx).browser_search_engine,
+        );
         self.navigate(&url, window, cx);
         if self.validation.is_none() {
             window.focus(&self.focus, cx);
@@ -688,7 +713,8 @@ impl BrowserSurface {
                 if page != self.page {
                     if !page.loading
                         && page.error.is_none()
-                        && let Some(url) = page.url.as_deref().filter(|u| model::allowed_navigation(u))
+                        && let Some(url) =
+                            page.url.as_deref().filter(|u| model::allowed_navigation(u))
                     {
                         history::History::visited(url, &page.title, cx);
                     }
@@ -717,7 +743,11 @@ impl BrowserSurface {
             }
             #[cfg(target_os = "macos")]
             native::NativeEvent::InstallExtension(id) => {
-                crate::toast::show(cx, crate::toast::ToastKind::Info, "Installing the extension…");
+                crate::toast::show(
+                    cx,
+                    crate::toast::ToastKind::Info,
+                    "Installing the extension…",
+                );
                 let task = cx.background_spawn(async move { extensions::install_from_store(&id) });
                 cx.spawn(async move |_, cx| {
                     let result = task.await;
@@ -728,7 +758,9 @@ impl BrowserSurface {
                             crate::toast::show(
                                 cx,
                                 crate::toast::ToastKind::Success,
-                                format!("Added {name}. It runs in browser tabs from their next load."),
+                                format!(
+                                    "Added {name}. It runs in browser tabs from their next load."
+                                ),
                             );
                         }
                         Err(why) => crate::toast::show(cx, crate::toast::ToastKind::Error, why),
@@ -846,15 +878,23 @@ impl BrowserContext {
                     Some(device),
                 )
                 .unwrap();
-                eprintln!("Storage cleanup: invoke; main_thread={}", objc2::MainThreadMarker::new().is_some());
+                eprintln!(
+                    "Storage cleanup: invoke; main_thread={}",
+                    objc2::MainThreadMarker::new().is_some()
+                );
                 // A cleanup-only process has not constructed a WebKit store yet.
                 // Initialize its main run loop before removal dispatches back from the
                 // WebsiteDataStoreIO queue. An ephemeral store never opens user data.
-                let mtm = objc2::MainThreadMarker::new().expect("profile cleanup requires the main thread");
-                let initialization = unsafe { objc2_web_kit::WKWebsiteDataStore::nonPersistentDataStore(mtm) };
+                let mtm = objc2::MainThreadMarker::new()
+                    .expect("profile cleanup requires the main thread");
+                let initialization =
+                    unsafe { objc2_web_kit::WKWebsiteDataStore::nonPersistentDataStore(mtm) };
                 drop(initialization);
                 wry::WebView::remove_data_store(&profile.data_store_identifier(), move |result| {
-                    eprintln!("Storage cleanup: callback; main_thread={}; result={result:?}", objc2::MainThreadMarker::new().is_some());
+                    eprintln!(
+                        "Storage cleanup: callback; main_thread={}; result={result:?}",
+                        objc2::MainThreadMarker::new().is_some()
+                    );
                     completion(result.map_err(|error| error.to_string()));
                 });
                 eprintln!("Storage cleanup: invocation returned");
@@ -908,8 +948,16 @@ impl BrowserSurface {
         self.native.as_ref().unwrap().fixture_chrome_focused()
     }
     #[cfg(target_os = "macos")]
-    pub fn fixture_key(&self, characters: &str, key_code: u16, flags: objc2_app_kit::NSEventModifierFlags) {
-        self.native.as_ref().unwrap().fixture_key(characters, key_code, flags);
+    pub fn fixture_key(
+        &self,
+        characters: &str,
+        key_code: u16,
+        flags: objc2_app_kit::NSEventModifierFlags,
+    ) {
+        self.native
+            .as_ref()
+            .unwrap()
+            .fixture_key(characters, key_code, flags);
     }
     #[cfg(target_os = "macos")]
     pub fn fixture_click(&self, x: f64, y: f64) {
@@ -954,7 +1002,10 @@ impl BrowserSurface {
     }
     #[cfg(target_os = "macos")]
     pub fn fixture_cookies(&self, completion: impl FnOnce(Vec<String>) + 'static) {
-        self.native.as_ref().expect("storage page must be attached").fixture_cookies(completion);
+        self.native
+            .as_ref()
+            .expect("storage page must be attached")
+            .fixture_cookies(completion);
     }
 
     pub fn fixture_eval(&self, script: &str) {
@@ -981,7 +1032,9 @@ mod tests {
             use gpui::{InteractiveElement, ParentElement};
             gpui::div()
                 .track_focus(&self.1)
-                .on_action(cx.listener(|host, action: &OpenLink, _, _| host.0 = Some(action.0.clone())))
+                .on_action(
+                    cx.listener(|host, action: &OpenLink, _, _| host.0 = Some(action.0.clone())),
+                )
                 .child("")
         }
     }
@@ -999,7 +1052,10 @@ mod tests {
         });
         cx.update(|window, cx| open_link(jira, window, cx));
         cx.run_until_parked();
-        assert_eq!(host.read_with(cx, |h, _| h.0.clone()).as_deref(), Some(jira));
+        assert_eq!(
+            host.read_with(cx, |h, _| h.0.clone()).as_deref(),
+            Some(jira)
+        );
         assert_eq!(cx.opened_url(), None);
         // Not a web page: the system's.
         cx.update(|window, cx| open_link("mailto:a@b.c", window, cx));
@@ -1036,6 +1092,19 @@ mod tests {
                     .address
                     .update(cx, |input, cx| input.set_text("javascript:alert(1)", cx));
                 browser.focus_address(window, cx);
+            })
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "left left right");
+        window
+            .update(cx, |browser, _, cx| {
+                // Focus selects all; ← collapses to the start, → steps one.
+                assert_eq!(browser.address.read(cx).cursor_offset(), 1);
+            })
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "up");
+        window
+            .update(cx, |browser, _, cx| {
+                assert_eq!(browser.address.read(cx).cursor_offset(), 0);
             })
             .unwrap();
         cx.simulate_keystrokes(window.into(), "enter");

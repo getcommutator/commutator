@@ -25,7 +25,9 @@ fn button(
 }
 
 /// Chrome's zoom levels, which the menu's − and + step through.
-const ZOOMS: [f64; 15] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2., 2.5, 3.];
+const ZOOMS: [f64; 15] = [
+    0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2., 2.5, 3.,
+];
 
 /// The zoom level after `now`, up or down; the last one at either end.
 fn zoom_step(now: f64, up: bool) -> f64 {
@@ -63,7 +65,11 @@ impl BrowserSurface {
             crate::popover::menu_row(theme, false, id)
                 .id(id)
                 .when(!enabled, |el| el.opacity(0.4).cursor_default())
-                .child(icons::icon(glyph).size(px(14.0)).text_color(theme.text_muted))
+                .child(
+                    icons::icon(glyph)
+                        .size(px(14.0))
+                        .text_color(theme.text_muted),
+                )
                 .child(div().flex_1().child(label))
         };
         let zoom = self.zoom;
@@ -78,7 +84,11 @@ impl BrowserSurface {
                 .items_center()
                 .justify_center()
                 .rounded(px(5.0))
-                .text_color(if enabled { theme.text } else { theme.text_faint })
+                .text_color(if enabled {
+                    theme.text
+                } else {
+                    theme.text_faint
+                })
                 .child(label)
                 .when(enabled, |el| {
                     el.cursor_pointer()
@@ -102,7 +112,13 @@ impl BrowserSurface {
                 cx.notify();
             }))
             .child(
-                row("browser-hard-reload", icons::RESTART, "Hard reload", has_page).when(has_page, |el| {
+                row(
+                    "browser-hard-reload",
+                    icons::RESTART,
+                    "Hard reload",
+                    has_page,
+                )
+                .when(has_page, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| {
                         this.menu = None;
                         this.hard_reload(cx);
@@ -113,14 +129,22 @@ impl BrowserSurface {
                 row(
                     "browser-devtools",
                     icons::CODE,
-                    if devtools { "Close DevTools" } else { "Open DevTools" },
+                    if devtools {
+                        "Close DevTools"
+                    } else {
+                        "Open DevTools"
+                    },
                     self.native.is_some(),
                 )
                 .child(
                     div()
                         .text_size(crate::typography::ui_rems(11.0))
                         .text_color(theme.text_faint)
-                        .child(if cfg!(target_os = "macos") { "⌥⌘I" } else { "Ctrl Alt I" }),
+                        .child(if cfg!(target_os = "macos") {
+                            "⌥⌘I"
+                        } else {
+                            "Ctrl Alt I"
+                        }),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.menu = None;
@@ -134,37 +158,72 @@ impl BrowserSurface {
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(icons::icon(icons::MAGNIFIER_ZOOM_IN).size(px(14.0)).text_color(theme.text_muted))
+                    .child(
+                        icons::icon(icons::MAGNIFIER_ZOOM_IN)
+                            .size(px(14.0))
+                            .text_color(theme.text_muted),
+                    )
                     .child(div().flex_1().child("Zoom"))
                     .child(step("browser-zoom-out", "−".into(), zoom_step(zoom, false)))
                     // The level itself resets it.
-                    .child(step("browser-zoom-reset", format!("{:.0}%", zoom * 100.0), 1.0).min_w(px(44.0)))
+                    .child(
+                        step("browser-zoom-reset", format!("{:.0}%", zoom * 100.0), 1.0)
+                            .min_w(px(44.0)),
+                    )
                     .child(step("browser-zoom-in", "+".into(), zoom_step(zoom, true))),
             );
         // The site's own data only: the profile's other sites stay signed in.
         #[cfg(target_os = "macos")]
         let card = match host {
             Some(host) => {
-                let clear = |id: &'static str, glyph, label, kinds: &'static [&'static str], done: &'static str| {
+                let clear = |id: &'static str,
+                             glyph,
+                             label,
+                             kinds: &'static [&'static str],
+                             done: &'static str| {
                     let host = host.clone();
                     row(id, glyph, label, true).on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         if let Some(native) = &this.native {
-                            native.handle().borrow().clear_site_data(kinds, host.clone());
+                            native
+                                .handle()
+                                .borrow()
+                                .clear_site_data(kinds, host.clone());
                         }
-                        crate::toast::show(cx, crate::toast::ToastKind::Success, format!("{done} {host}"));
+                        crate::toast::show(
+                            cx,
+                            crate::toast::ToastKind::Success,
+                            format!("{done} {host}"),
+                        );
                         cx.notify();
                     }))
                 };
                 card.child(crate::popover::menu_separator())
-                    .child(clear("browser-clear-cookies", icons::TRASH_BIN_MINIMALISTIC, "Clear cookies", &COOKIES, "Cleared the cookies of"))
-                    .child(clear("browser-clear-cache", icons::BROOM, "Clear cache", &CACHE, "Cleared the cache of"))
+                    .child(clear(
+                        "browser-clear-cookies",
+                        icons::TRASH_BIN_MINIMALISTIC,
+                        "Clear cookies",
+                        &COOKIES,
+                        "Cleared the cookies of",
+                    ))
+                    .child(clear(
+                        "browser-clear-cache",
+                        icons::BROOM,
+                        "Clear cache",
+                        &CACHE,
+                        "Cleared the cache of",
+                    ))
             }
             None => card,
         };
         #[cfg(not(target_os = "macos"))]
         let _ = host;
-        Some(crate::popover::menu_at("browser-menu", at, card.into_any_element(), None))
+        Some(crate::popover::menu_at(
+            "browser-menu",
+            at,
+            card.into_any_element(),
+            None,
+        ))
     }
 
     pub(super) fn key_down(
@@ -235,6 +294,16 @@ impl BrowserSurface {
                     self.validation = None;
                     window.focus(&self.focus, cx);
                 }
+                // The field's "PaletteSearch" context leaves bare arrows
+                // unbound so palettes get them; here the caret should move.
+                "left" if !mods.shift => {
+                    window.dispatch_action(Box::new(crate::composer::Left), cx)
+                }
+                "right" if !mods.shift => {
+                    window.dispatch_action(Box::new(crate::composer::Right), cx)
+                }
+                "up" if !mods.shift => window.dispatch_action(Box::new(crate::composer::Home), cx),
+                "down" if !mods.shift => window.dispatch_action(Box::new(crate::composer::End), cx),
                 _ => return,
             }
         } else {
@@ -793,7 +862,11 @@ impl Render for BrowserSurface {
         let annotating = self.annotating();
         let annotate = button(
             "browser-annotate",
-            if annotating { "Stop annotating" } else { "Annotate an element for the chat" },
+            if annotating {
+                "Stop annotating"
+            } else {
+                "Annotate an element for the chat"
+            },
             icons::CURSOR_SQUARE,
             can_annotate,
             &theme,
@@ -818,7 +891,9 @@ impl Render for BrowserSurface {
             .when(!external, |el| el.child(back).child(forward).child(reload))
             .child(address)
             .children(extension_buttons(&theme))
-            .when(!external && cfg!(target_os = "macos"), |el| el.child(annotate))
+            .when(!external && cfg!(target_os = "macos"), |el| {
+                el.child(annotate)
+            })
             .child(open)
             .when(!external, |el| el.child(more));
 
@@ -841,23 +916,23 @@ impl Render for BrowserSurface {
                 let right_occlusion = self.right_occlusion;
                 let viewport = self.viewport;
                 let page = gpui::canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, cx| {
-                            let native = std::rc::Rc::downgrade(&native);
-                            let mut mask = window.content_mask().bounds;
-                            let right =
-                                (window.viewport_size().width - right_occlusion).max(mask.left());
-                            mask.size.width = mask.size.width.min(right - mask.left());
-                            let dragging = cx.has_active_drag();
-                            window.on_present(move || {
-                                if let Some(native) = native.upgrade() {
-                                    native
-                                        .borrow_mut()
-                                        .sync(bounds, mask, dragging, resize_inset);
-                                }
-                            });
-                        },
-                    );
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        let native = std::rc::Rc::downgrade(&native);
+                        let mut mask = window.content_mask().bounds;
+                        let right =
+                            (window.viewport_size().width - right_occlusion).max(mask.left());
+                        mask.size.width = mask.size.width.min(right - mask.left());
+                        let dragging = cx.has_active_drag();
+                        window.on_present(move || {
+                            if let Some(native) = native.upgrade() {
+                                native
+                                    .borrow_mut()
+                                    .sync(bounds, mask, dragging, resize_inset);
+                            }
+                        });
+                    },
+                );
                 // An agent's viewport: that size at the panel's top, centred,
                 // and never past the panel's own.
                 body.child(match viewport {
@@ -1037,8 +1112,12 @@ fn extension_buttons(theme: &Theme) -> Vec<gpui::Stateful<gpui::Div>> {
             })
             .on_click(move |e, window, _| {
                 use raw_window_handle::HasWindowHandle;
-                let Ok(handle) = window.window_handle() else { return };
-                let raw_window_handle::RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
+                let Ok(handle) = window.window_handle() else {
+                    return;
+                };
+                let raw_window_handle::RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+                    return;
+                };
                 let view: &objc2_app_kit::NSView = unsafe { handle.ns_view.cast().as_ref() };
                 let at = e.position();
                 super::extensions::perform_action(&path, view, f64::from(at.x), f64::from(at.y));
