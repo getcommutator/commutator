@@ -1065,6 +1065,9 @@ pub enum RowKind {
         badges: Arc<Vec<crate::badges::MessageBadge>>,
         /// Optimistic echo not yet confirmed by a doc frame.
         pending: bool,
+        /// A guest's name, lifted off the message's leading guest chip and
+        /// drawn as a badge on the bubble's corner.
+        guest: Option<SharedString>,
         /// `text` parsed as Markdown, line breaks kept. `None` when chips sit
         /// over the text: those still paint over a plain layout.
         // ponytail: chip messages stay plain; render chips as inline runs in
@@ -1392,6 +1395,15 @@ pub fn rows_for_entry(
         // Markdown never lands in the bubble.
         let (body, badges) = crate::badges::split(&parsed.text);
         let body = agent_message_display(&body);
+        let guest = commutator_proto::guest_mentions::guest_mentions(&body)
+            .into_iter()
+            .next()
+            .filter(|chip| chip.range.start == 0);
+        let body = match &guest {
+            Some(chip) => body[chip.range.end..].trim_start().to_string(),
+            None => body,
+        };
+        let guest = guest.map(|chip| SharedString::from(chip.name));
         // Chips stand in for their attachments: those leave the strip, and a
         // chip carries its upload's path for its progress and, for an image,
         // a click opening it.
@@ -1436,6 +1448,7 @@ pub fn rows_for_entry(
                 attachments: Arc::new(attachments),
                 badges: Arc::new(badges),
                 pending,
+                guest,
                 tree,
             },
             entry_id,
@@ -8421,8 +8434,10 @@ impl Transcript {
                 attachments,
                 badges,
                 pending,
+                guest,
                 tree,
             } => {
+                let guest = guest.clone();
                 let tree = tree.clone();
                 let attachments = attachments.clone();
                 let badges = badges.clone();
@@ -8462,6 +8477,41 @@ impl Transcript {
                     );
                 }
                 if !text.is_empty() {
+                    // A guest's badge is centred on the bubble's top-left
+                    // corner: a zero-size box there centres it on that point.
+                    let badge = guest.map(|name| {
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded_full()
+                                    .bg(theme.surface)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .text_size(crate::typography::ui_rems(11.0))
+                                    .text_color(theme.text_muted)
+                                    .whitespace_nowrap()
+                                    .child(
+                                        crate::icons::icon(crate::icons::LUCIDE_USER_ROUND)
+                                            .size(px(11.0))
+                                            .text_color(theme.text_muted),
+                                    )
+                                    .child(name),
+                            )
+                    });
+                    let guest_shown = badge.is_some();
                     // `min_w_0` is load-bearing: gpui text answers min/max-content
                     // probes with its UNWRAPPED width, so without it the bubble's
                     // automatic min-size is the full single-line width — the flex
@@ -8469,30 +8519,37 @@ impl Transcript {
                     // left edge, and long prompts render as one clipped line
                     // instead of wrapping inside the 80% column cap.
                     column = column.child(
-                        div().w_full().flex().justify_end().child(
-                            div()
-                                .min_w_0()
-                                .max_w(px(self.content_width * 0.8))
-                                .bg(crate::theme::user_bubble_bg())
-                                .rounded(px(Theme::BUBBLE_RADIUS))
-                                .px(px(16.0))
-                                .py(px(10.0))
-                                .text_size(crate::typography::ui_rems(14.0))
-                                .line_height(crate::typography::ui_rems(USER_LINE_HEIGHT))
-                                .text_color(theme.text)
-                                .when(pending, |el| el.opacity(0.65))
-                                .child(self.render_user_body(
-                                    &row.id,
-                                    ix,
-                                    text,
-                                    mentions,
-                                    tree,
-                                    workspace_root.clone(),
-                                    &theme,
-                                    window,
-                                    cx,
-                                )),
-                        ),
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_end()
+                            .when(guest_shown, |el| el.pt(px(12.0)))
+                            .child(
+                                div()
+                                    .relative()
+                                    .min_w_0()
+                                    .max_w(px(self.content_width * 0.8))
+                                    .bg(crate::theme::user_bubble_bg())
+                                    .rounded(px(Theme::BUBBLE_RADIUS))
+                                    .px(px(16.0))
+                                    .py(px(10.0))
+                                    .text_size(crate::typography::ui_rems(14.0))
+                                    .line_height(crate::typography::ui_rems(USER_LINE_HEIGHT))
+                                    .text_color(theme.text)
+                                    .when(pending, |el| el.opacity(0.65))
+                                    .child(self.render_user_body(
+                                        &row.id,
+                                        ix,
+                                        text,
+                                        mentions,
+                                        tree,
+                                        workspace_root.clone(),
+                                        &theme,
+                                        window,
+                                        cx,
+                                    ))
+                                    .children(badge),
+                            ),
                     );
                 }
                 column.into_any_element()
@@ -17381,6 +17438,21 @@ mod tests {
     /// A sent message with image, file-attachment and workspace-file chips
     /// reads as chips in the bubble; only attachments without a chip stay in
     /// the strip above.
+    #[test]
+    fn a_guest_chip_leaves_the_text_for_the_bubble_corner() {
+        let raw = commutator_proto::guest_mentions::guest_message("Ann", "hi there");
+        let mut entry = assistant("u5", MessageStatus::Complete, vec![]);
+        entry.role = MessageRole::User;
+        entry.status = None;
+        entry.parts = vec![text_part("t0", &raw)];
+        let rows = rows_for_entry(&entry, false, false, &mut parse);
+        let RowKind::User { text, guest, .. } = &rows[0].kind else {
+            panic!("expected a user row");
+        };
+        assert_eq!(text.as_ref(), "hi there");
+        assert_eq!(guest.as_deref(), Some("Ann"));
+    }
+
     #[test]
     fn user_bubbles_project_attachment_chips_in_place_of_the_strip() {
         use crate::composer::ChipKind;

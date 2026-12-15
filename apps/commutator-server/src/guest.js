@@ -208,12 +208,14 @@
       if (m.images && m.images.length) row.append(shots(m.images));
       const b = el("div", "bubble");
       const body = m.html != null ? prose(m.html) : el("div", "", m.text);
-      // A guest's message: their name as a chip, as the host's app shows it.
+      // A guest's message: their name as a badge on the bubble's corner, as
+      // the host's app shows it.
       if (m.guest) {
         const chip = el("span", "chip");
         chip.innerHTML = USER_ICON;
         chip.append(m.guest);
-        (body.firstElementChild || body).prepend(chip);
+        b.classList.add("guest");
+        b.append(chip);
       }
       if (m.text || m.guest) b.append(body);
       if (b.childNodes.length) row.append(b);
