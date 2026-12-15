@@ -528,20 +528,30 @@ impl GuestService {
         let RpcReply::Stream(transcript) = reply else {
             return Err(failed("The chat isn't available."));
         };
+        // The chat's own queue: what waits for the agent, the guest's
+        // accepted messages too. Without one the guest just doesn't see it.
+        let waiting = match self.rpc.handle(methods::WATCH_WAITING_MESSAGES, json!({ "chatId": share.chat_id })).await {
+            Ok(RpcReply::Stream(waiting)) => waiting,
+            _ => futures::stream::pending().boxed(),
+        };
         struct State {
             labs: Arc<Labs>,
             session: String,
             transcript: futures::stream::BoxStream<'static, Value>,
+            waiting: futures::stream::BoxStream<'static, Value>,
             changes: watch::Receiver<u64>,
             entries: Vec<commutator_doc::SessionMessageEntry>,
+            queue: Vec<Value>,
             opened: bool,
         }
         let state = State {
             labs: self.labs.clone(),
             session,
             transcript,
+            waiting,
             changes: links.subscribe(),
             entries: Vec::new(),
+            queue: Vec::new(),
             opened: false,
         };
         let stream = futures::stream::unfold(state, |mut state| async move {
@@ -561,6 +571,10 @@ impl GuestService {
                     }
                     result = state.changes.changed() => {
                         result.ok()?;
+                        changed = true;
+                    }
+                    Some(item) = state.waiting.next() => {
+                        state.queue = item["items"].as_array().map(|items| items.iter().map(queued_view).collect()).unwrap_or_default();
                         changed = true;
                     }
                 }
@@ -590,7 +604,8 @@ impl GuestService {
                 return None;
             }
             let share = state.labs.guest_links().by_session(&state.session, now_ms()).ok()?;
-            let (view, images) = guest_view(&share, &state.entries);
+            let (mut view, images) = guest_view(&share, &state.entries);
+            view["queue"] = json!(state.queue);
             state.labs.guest_links().set_images(&share.chat_id, images);
             Some((view, state))
         });
@@ -649,6 +664,23 @@ pub fn guest_view(share: &Share, entries: &[commutator_doc::SessionMessageEntry]
         "requests": share.requests.iter().map(GuestRequest::guest_view).collect::<Vec<_>>(),
     });
     (view, paths)
+}
+
+/// One of the chat's waiting messages as its guest sees it: the text without
+/// the attachment trailer (host paths) and a guest's chip as their name, and
+/// how many files go with it.
+fn queued_view(item: &Value) -> Value {
+    let prompt = item["prompt"].as_str().unwrap_or_default();
+    let (text, files) = match prompt.find("\n\nAttached images (local files") {
+        Some(at) => (&prompt[..at], prompt[at..].lines().filter(|l| l.trim_start().starts_with("- ")).count()),
+        None => (prompt, 0),
+    };
+    let (guest, text) = match commutator_proto::guest_mentions::guest_mentions(text).first() {
+        Some(chip) if chip.range.start == 0 => (Some(chip.name.clone()), text[chip.range.end..].trim_start()),
+        _ => (None, text),
+    };
+    let text = commutator_proto::attachment_mentions::attachment_mention_prompt(text);
+    json!({ "id": item["id"], "text": text.trim(), "guest": guest, "files": files })
 }
 
 /// A message's markdown as HTML for the guest page, through the parser the
@@ -861,6 +893,16 @@ mod tests {
         let (session2, _) = links.join(&secret2, "Ann", 2_001).unwrap();
         assert!(links.stop("chat-1", 2_002).unwrap());
         assert!(links.by_session(&session2, 2_003).is_err());
+    }
+
+    #[test]
+    fn a_queued_message_shows_its_guest_and_never_a_host_path() {
+        let prompt = format!(
+            "{} look\n\nAttached images (local files — open them to view):\n- /Users/host/secret/a.png\n- /Users/host/b.zip",
+            commutator_proto::guest_mentions::guest_message("Ann", "").trim_end()
+        );
+        let view = queued_view(&json!({ "id": "c1", "prompt": prompt }));
+        assert_eq!(view, json!({ "id": "c1", "text": "look", "guest": "Ann", "files": 2 }));
     }
 
     #[test]

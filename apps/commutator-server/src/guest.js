@@ -240,29 +240,57 @@
   const USER_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>';
   // A drawn cross: a text × sits off-centre in its circle by the font's metrics.
   const CLOSE_ICON = '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 2.5l5 5M7.5 2.5l-5 5"/></svg>';
+  const CLOCK_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
   const TRASH_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
 
   // The guest's messages the host hasn't sent: one line each, like the
   // desktop's queue, in a tray above the composer.
-  function queue(requests) {
-    $("queue").hidden = !requests.length;
-    $("queue-count").textContent = requests.length === 1 ? "1 message" : requests.length + " messages";
-    $("queue-rows").replaceChildren(...requests.map((r) => {
-      const row = el("div", "tray-row");
-      const line = el("span", "line", r.text.split(/\s+/).join(" "));
-      if (r.attachments && r.attachments.length) {
-        line.append(el("span", "files", (r.text ? " · " : "") + r.attachments.join(", ")));
+  const count = (n) => (n === 1 ? "1 message" : n + " messages");
+  function head(icon, title, n) {
+    const h = el("div", "tray-head");
+    h.innerHTML = icon;
+    const label = el("span");
+    label.append(el("b", "", title), " · " + count(n));
+    h.append(label);
+    return h;
+  }
+  function line(text, files) {
+    const l = el("span", "line", text.split(/\s+/).join(" "));
+    if (files) l.append(el("span", "files", (text ? " · " : "") + files));
+    return l;
+  }
+  // The tray: the guest's own messages the host hasn't let through yet (they
+  // can take one back), then the chat's queue, waiting for the agent.
+  function queue(requests, queued) {
+    $("queue").hidden = !requests.length && !queued.length;
+    const rows = [];
+    if (requests.length) {
+      rows.push(head(USER_ICON, "Waiting for the host", requests.length));
+      for (const r of requests) {
+        const row = el("div", "tray-row");
+        row.title = r.text;
+        const remove = el("button", "icon-btn");
+        remove.type = "button";
+        remove.title = "Take back";
+        remove.setAttribute("aria-label", "Take back");
+        remove.innerHTML = TRASH_ICON;
+        remove.onclick = () => call("GuestCancel", { session: localStorage.getItem(key), id: r.id }).catch((e) => { $("hint").textContent = e.message; });
+        row.append(line(r.text, (r.attachments || []).join(", ")), remove);
+        rows.push(row);
       }
-      row.title = r.text;
-      const remove = el("button", "icon-btn");
-      remove.type = "button";
-      remove.title = "Take back";
-      remove.setAttribute("aria-label", "Take back");
-      remove.innerHTML = TRASH_ICON;
-      remove.onclick = () => call("GuestCancel", { session: localStorage.getItem(key), id: r.id }).catch((e) => { $("hint").textContent = e.message; });
-      row.append(line, remove);
-      return row;
-    }));
+    }
+    if (queued.length) {
+      rows.push(head(CLOCK_ICON, "Queued", queued.length));
+      for (const q of queued) {
+        const row = el("div", "tray-row");
+        row.title = q.text;
+        const l = line(q.text, q.files ? (q.files === 1 ? "1 file" : q.files + " files") : "");
+        if (q.guest) l.prepend(el("span", "files", q.guest + ": "));
+        row.append(l);
+        rows.push(row);
+      }
+    }
+    $("queue-rows").replaceChildren(...rows);
   }
 
   // Rows are kept by id while their content is the same, so an open tool
@@ -286,7 +314,7 @@
     };
     for (const m of view.messages) keep("m:" + m.id, m, () => message(m));
     rows = next;
-    queue(view.requests);
+    queue(view.requests, view.queue || []);
     note(view.messages.length ? "" : "No messages yet.");
     $("log").replaceChildren(...children);
     $("footer").hidden = false;
