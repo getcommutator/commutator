@@ -974,6 +974,7 @@ impl Pickers {
             | ComposerInputEvent::PastedText { .. }
             | ComposerInputEvent::OpenAttachment(_)
             | ComposerInputEvent::CursorMoved
+            | ComposerInputEvent::HistoryOpen
             | ComposerInputEvent::ViewportChanged
             | ComposerInputEvent::MentionNavigate(_)
             | ComposerInputEvent::MentionAccept

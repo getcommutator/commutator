@@ -1943,6 +1943,8 @@ pub enum ComposerInputEvent {
     MentionNavigate(isize),
     MentionAccept,
     MentionDismiss,
+    /// Up in an empty input: browse the messages sent before.
+    HistoryOpen,
     /// Images pasted from the clipboard (screenshots / copied image data) —
     /// the wrapper stages them as attachments (use-attachments.ts onPaste).
     PastedImages(Vec<gpui::Image>),
@@ -2006,6 +2008,9 @@ pub struct ComposerInput {
     suggestion: Option<SharedString>,
     /// The last suggestion Escape dropped, so it doesn't come back.
     dismissed_suggestion: Option<SharedString>,
+    /// The sent message the history popup has selected, shown in place of
+    /// the placeholder (and any suggestion) while the input is empty.
+    history_preview: Option<SharedString>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     caret_affinity: CaretAffinity,
@@ -2203,6 +2208,7 @@ impl ComposerInput {
             syntax_spans: Vec::new(),
             syntax_task: None,
             ghost: None,
+            history_preview: None,
             mentions_enabled: false,
             masked: false,
             rich_text: true,
@@ -2645,8 +2651,21 @@ impl ComposerInput {
         }
     }
 
-    /// What an empty input shows: the suggestion with its key, or the placeholder.
+    /// Preview a sent message from the history popup (or stop previewing).
+    pub fn set_history_preview(&mut self, preview: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.history_preview != preview {
+            self.history_preview = preview;
+            self.needs_measure = true;
+            cx.notify();
+        }
+    }
+
+    /// What an empty input shows: a history preview, the suggestion with its
+    /// key, or the placeholder.
     fn shown_placeholder(&self) -> SharedString {
+        if let Some(preview) = &self.history_preview {
+            return preview.clone();
+        }
         match &self.suggestion {
             Some(text) => format!("{text}   ⇥ Tab").into(),
             None => self.placeholder.clone(),
@@ -3097,6 +3116,10 @@ impl ComposerInput {
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
         if self.mention_has_selection {
             cx.emit(ComposerInputEvent::MentionNavigate(-1));
+            return;
+        }
+        if self.content.is_empty() && self.mentions_enabled && !self.read_only {
+            cx.emit(ComposerInputEvent::HistoryOpen);
             return;
         }
         if let Some((ix, affinity, column)) = self.vertical_target(-1.0) {
@@ -5881,6 +5904,39 @@ fn invocation_insertion(
     }
 }
 
+/// The chat's sent prompts for the history popup, oldest first, each once
+/// (at its latest send). Attachment chips become their labels, as a recovered
+/// queue edit's do: the files themselves are not staged again.
+fn sent_history(transcript: &[SessionMessageEntry]) -> Vec<String> {
+    let mut history: Vec<String> = Vec::new();
+    for entry in transcript.iter().filter(|e| e.role == MessageRole::User) {
+        let raw = entry
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                MessagePart::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let parsed = attachments::parse_user_message_images(&raw);
+        let (body, _) = crate::badges::split(&parsed.text);
+        let text = commutator_proto::attachment_mentions::attachment_mention_prompt(&body);
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        history.retain(|sent| sent != text);
+        history.push(text.to_string());
+    }
+    history
+}
+
+/// A sent prompt as the composer shows it: mention links as their chip labels.
+fn history_display(raw: &str) -> String {
+    sent_mention_display(raw).map_or_else(|| raw.to_string(), |(display, _)| display)
+}
+
 fn references_require_update(text: &str, supported: bool) -> bool {
     !supported
         && (!commutator_proto::invocation::invocation_links(text).is_empty()
@@ -6093,6 +6149,11 @@ pub struct Composer {
     slash_scroll: gpui::ScrollHandle,
     /// File-mention popup row scroll (same treatment).
     mention_scroll: gpui::ScrollHandle,
+    /// Sent messages the history popup offers, oldest first; empty while closed.
+    history: Vec<String>,
+    /// The history row selected (and previewed in the input); `Some` while open.
+    history_active: Option<usize>,
+    history_scroll: gpui::ScrollHandle,
     /// Shared scrollbar hover/drag state for both popups' floating rails —
     /// they never show at once (mutually exclusive by token shape).
     popup_bar: crate::popover::MenuScrollbarState,
@@ -6317,6 +6378,16 @@ impl Composer {
             // The slash popup and the mention popup share the input's
             // completion key routing; they are mutually exclusive by token
             // shape (`/`, `$`, or `@` at a token boundary).
+            ComposerInputEvent::HistoryOpen => this.open_history(cx),
+            ComposerInputEvent::MentionNavigate(delta) if this.history_active.is_some() => {
+                this.move_history(*delta, cx)
+            }
+            ComposerInputEvent::MentionAccept if this.history_active.is_some() => {
+                this.accept_history(cx)
+            }
+            ComposerInputEvent::MentionDismiss if this.history_active.is_some() => {
+                this.close_history(cx)
+            }
             ComposerInputEvent::MentionNavigate(delta) => {
                 if this.slash.token.is_some() {
                     this.move_slash(*delta, cx)
@@ -6384,6 +6455,9 @@ impl Composer {
             slash_cache: HashMap::new(),
             slash_scroll: gpui::ScrollHandle::new(),
             mention_scroll: gpui::ScrollHandle::new(),
+            history: Vec::new(),
+            history_active: None,
+            history_scroll: gpui::ScrollHandle::new(),
             popup_bar: crate::popover::MenuScrollbarState::default(),
             current_key,
             sending: false,
@@ -7134,8 +7208,12 @@ impl Composer {
     }
 
     fn sync_mention_controls(&mut self, cx: &mut Context<Self>) {
-        let open = self.mention.token.is_some() || self.slash.token.is_some();
-        let has_selection = if self.slash.token.is_some() {
+        let open = self.mention.token.is_some()
+            || self.slash.token.is_some()
+            || self.history_active.is_some();
+        let has_selection = if self.history_active.is_some() {
+            true
+        } else if self.slash.token.is_some() {
             self.slash.active.is_some()
         } else {
             self.mention.active.is_some()
@@ -7363,6 +7441,11 @@ impl Composer {
 
     fn on_input_edited(&mut self, cx: &mut Context<Self>) {
         self.reconcile_attachment_mentions(cx);
+        if self.history_active.is_some()
+            && (self.wizard.is_some() || !self.input.read(cx).is_empty())
+        {
+            self.close_history(cx);
+        }
         if self.wizard.is_some() {
             if self.mention.token.is_some() || self.mention_task.is_some() {
                 self.reset_mention(None, cx);
@@ -8188,10 +8271,135 @@ impl Composer {
         ))
     }
 
+    /// Up in an empty composer: the chat's sent messages. The newest sits
+    /// next to the input, so Up walks back in time.
+    fn open_history(&mut self, cx: &mut Context<Self>) {
+        if self.wizard.is_some() || self.editing_queued.is_some() {
+            return;
+        }
+        self.history = sent_history(&self.state.read(cx).transcript);
+        self.history_active = self.history.len().checked_sub(1);
+        crate::popover::reset_menu_scroll(&self.history_scroll, &mut self.popup_bar);
+        if let Some(active) = self.history_active {
+            self.history_scroll.scroll_to_item(active);
+        }
+        self.sync_history(cx);
+    }
+
+    fn move_history(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.history_active =
+            crate::popover::menu_step(self.history_active, self.history.len(), delta);
+        if let Some(active) = self.history_active {
+            crate::popover::reveal(
+                &self.history_scroll,
+                active..=active,
+                crate::popover::MENU_FADE,
+            );
+        }
+        self.sync_history(cx);
+    }
+
+    /// Enter puts the selected message in the composer; it does not send.
+    fn accept_history(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self
+            .history_active
+            .and_then(|ix| self.history.get(ix))
+            .cloned()
+        else {
+            return;
+        };
+        self.close_history(cx);
+        self.input.update(cx, |input, cx| input.set_text(text, cx));
+    }
+
+    fn close_history(&mut self, cx: &mut Context<Self>) {
+        if self.history_active.take().is_some() {
+            self.history.clear();
+            self.sync_history(cx);
+        }
+    }
+
+    fn sync_history(&mut self, cx: &mut Context<Self>) {
+        let preview = self
+            .history_active
+            .and_then(|ix| self.history.get(ix))
+            .map(|text| SharedString::from(history_display(text)));
+        self.input
+            .update(cx, |input, cx| input.set_history_preview(preview, cx));
+        self.sync_mention_controls(cx);
+        cx.notify();
+    }
+
+    fn render_history_popup(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        self.history_active?;
+        let theme = &theme.for_popup();
+        let rows: Vec<gpui::AnyElement> = self
+            .history
+            .iter()
+            .enumerate()
+            .map(|(ix, text)| {
+                let display = history_display(text);
+                let label: SharedString = display
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+                    .into();
+                let selected = self.history_active == Some(ix);
+                crate::popover::menu_row(theme, selected, format!("history-{ix}"))
+                    .id(("history-result", ix))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.history_active = Some(ix);
+                        this.accept_history(cx);
+                    }))
+                    .child(crate::popover::completion_row_content(
+                        theme,
+                        crate::icons::icon(crate::icons::CLOCK_CIRCLE)
+                            .size(px(16.0))
+                            .text_color(theme.text_muted)
+                            .into_any_element(),
+                        label,
+                        Vec::new(),
+                        SharedString::default(),
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+        let card = crate::popover::completion_card(theme)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.input.focus_handle(cx), cx);
+                }),
+            )
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_history(cx)))
+            .child(
+                crate::popover::menu_scroll_host("history-scroll-host")
+                    .on_hover(cx.listener(Self::on_popup_list_hover))
+                    .child(crate::popover::completion_list(
+                        "history-list",
+                        &self.history_scroll,
+                        rows,
+                    ))
+                    .children(crate::popover::rail(self, "history-scrollbar", theme, cx)),
+            );
+        Some(crate::popover::full_width_menu_above(
+            "history-popup",
+            card.into_any_element(),
+            None,
+        ))
+    }
+
     /// The popup whose rows a scrollbar drag is moving — the tokens are
     /// mutually exclusive, so at most one exists.
     fn active_popup_scroll(&self) -> Option<gpui::ScrollHandle> {
-        if self.slash.token.is_some() {
+        if self.history_active.is_some() {
+            Some(self.history_scroll.clone())
+        } else if self.slash.token.is_some() {
             Some(self.slash_scroll.clone())
         } else if self.mention.token.is_some() {
             Some(self.mention_scroll.clone())
@@ -8314,6 +8522,7 @@ impl Composer {
             self.preview = None;
             self.reset_mention(None, cx);
             self.reset_slash(None, cx);
+            self.close_history(cx);
             // Route changes snap (round 5/6): a mode difference between the
             // old and new session's composer must not glide across
             // navigation. Killing the in-flight morph here isn't enough —
@@ -10399,6 +10608,9 @@ impl Render for Composer {
         {
             self.reset_slash(None, cx);
         }
+        if self.history_active.is_some() && !self.input.focus_handle(cx).is_focused(window) {
+            self.close_history(cx);
+        }
         let mode = self.button_mode(cx);
         // Shape the current draft before sizing the pill. Waiting for the child
         // layout leaves the parent using the previous edit's height.
@@ -11136,7 +11348,8 @@ impl Render for Composer {
             // Both completion popups span the full pill width above it —
             // the file-mention and slash tokens are mutually exclusive.
             .children(self.render_file_mention_popup(&theme, cx))
-            .children(self.render_slash_popup(&theme, cx));
+            .children(self.render_slash_popup(&theme, cx))
+            .children(self.render_history_popup(&theme, cx));
         // Restore the original chip-only selector treatment: destination at
         // the top-right, no surrounding surface. Cancel the column gap as the
         // row collapses so the pill never jumps at the route boundary.
@@ -15682,6 +15895,32 @@ mod tests {
                 Some("ordinary draft b")
             );
         });
+    }
+
+    #[test]
+    fn sent_history_is_user_prompts_oldest_first_each_once() {
+        let entry = |role, text: &str| SessionMessageEntry {
+            id: "m".into(),
+            role,
+            parts: vec![MessagePart::Text {
+                id: "t".into(),
+                text: text.into(),
+            }],
+            created_at: 0,
+            device_id: "d".into(),
+            status: None,
+            continuation_of: None,
+            duration_ms: None,
+        };
+        let t = vec![
+            entry(MessageRole::User, "fix the build"),
+            entry(MessageRole::Assistant, "done"),
+            entry(MessageRole::User, "  run the tests \n"),
+            entry(MessageRole::User, "   "),
+            entry(MessageRole::User, "fix the build"),
+        ];
+        assert_eq!(sent_history(&t), ["run the tests", "fix the build"]);
+        assert!(sent_history(&[]).is_empty());
     }
 
     #[test]
