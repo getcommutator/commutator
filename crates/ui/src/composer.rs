@@ -1378,6 +1378,17 @@ impl TextProjection {
                 }),
         );
         links.extend(
+            commutator_proto::guest_mentions::guest_mentions(raw)
+                .into_iter()
+                .map(|mention| FileMentionLink {
+                    range: mention.range,
+                    basename: mention.name,
+                    path: String::new(),
+                    kind: ChipKind::Guest,
+                    attachment: None,
+                }),
+        );
+        links.extend(
             commutator_proto::quote_mentions::quote_links(raw)
                 .into_iter()
                 .map(|link| FileMentionLink {
@@ -1581,7 +1592,10 @@ fn mention_display_labels(links: &[FileMentionLink]) -> Vec<String> {
                     // A chat's "path" is its id, an annotation's a selector:
                     // always show its title.
                     if duplicates.is_empty()
-                        || matches!(link.kind, ChipKind::Chat | ChipKind::Annotation | ChipKind::Quote)
+                        || matches!(
+                            link.kind,
+                            ChipKind::Chat | ChipKind::Annotation | ChipKind::Quote | ChipKind::Guest
+                        )
                     {
                         return link.basename.clone();
                     }
@@ -1637,6 +1651,7 @@ fn has_mention_scheme(raw: &str) -> bool {
         || raw.contains(commutator_proto::attachment_mentions::IMAGE_MENTION_SCHEME)
         || raw.contains(commutator_proto::attachment_mentions::ATTACHMENT_MENTION_SCHEME)
         || raw.contains(commutator_proto::chat_mentions::CHAT_MENTION_SCHEME)
+        || raw.contains(commutator_proto::guest_mentions::GUEST_MENTION_SCHEME)
         || raw.contains(commutator_proto::annotation::ANNOTATION_SCHEME)
         || raw.contains(commutator_proto::quote_mentions::QUOTE_SCHEME)
         || raw.contains(commutator_proto::quote_mentions::REPLY_SCHEME)

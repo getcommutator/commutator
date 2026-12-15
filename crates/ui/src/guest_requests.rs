@@ -62,6 +62,13 @@ pub(crate) struct GuestShareView {
 struct GuestRequestView {
     id: String,
     text: String,
+    #[serde(default)]
+    attachments: Vec<GuestAttachmentView>,
+}
+
+#[derive(Clone, Deserialize)]
+struct GuestAttachmentView {
+    name: String,
 }
 
 /// The selected chat's `WatchGuestShare`, restarted when the selection moves.
@@ -165,11 +172,26 @@ impl Composer {
             .child(crate::settings::widgets::toggle_switch(&theme, auto_on, "guest-auto-send"));
 
         let stop_chat = chat_id.clone();
-        let stop = icon_action("guest-stop", icons::CLOSE, "Stop sharing", &theme).on_click(cx.listener(
-            move |this, _, _, cx| {
+        // A red stop, like a background command's: it ends the link for good.
+        let danger = theme.danger;
+        let stop = div()
+            .id("guest-stop")
+            .role(gpui::Role::Button)
+            .aria_label("Stop sharing")
+            .size(px(ACTION_SIZE))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(danger.opacity(0.14)))
+            .tooltip(text_tooltip("Stop sharing"))
+            .tooltip_show_delay(TOOLTIP_DELAY)
+            .on_click(cx.listener(move |this, _, _, cx| {
                 this.guest_call(methods::STOP_GUEST_SHARE, serde_json::json!({ "chatId": stop_chat }), cx)
-            },
-        ));
+            }))
+            .child(icon(icons::STOP).size(px(10.0)).text_color(danger));
 
         let header = div()
             .h(px(ROW_HEIGHT))
@@ -231,7 +253,13 @@ impl Composer {
             )
             .on_click(resolve(false));
             // One line per message, like the queue; the whole text on hover.
-            let line = request.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut line = request.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            // The guest's files ride along with Send; name them after the text.
+            if !request.attachments.is_empty() {
+                let names: Vec<&str> = request.attachments.iter().map(|a| a.name.as_str()).collect();
+                let files = names.join(", ");
+                line = if line.is_empty() { files } else { format!("{line} · {files}") };
+            }
             surface = surface.child(
                 div()
                     .id(SharedString::from(format!("guest-request-{}", request.id)))

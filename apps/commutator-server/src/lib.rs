@@ -415,7 +415,7 @@ pub fn router(app: Arc<App>) -> Router {
 /// The guest page: no inline script, nothing from elsewhere, and no referrer
 /// (the secret is in the fragment, which browsers never send anyway).
 const GUEST_HEADERS: [(header::HeaderName, &str); 3] = [
-    (header::CONTENT_SECURITY_POLICY, "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"),
+    (header::CONTENT_SECURITY_POLICY, "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; frame-ancestors 'none'"),
     (header::REFERRER_POLICY, "no-referrer"),
     (header::CACHE_CONTROL, "no-store"),
 ];

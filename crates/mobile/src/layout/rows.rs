@@ -786,6 +786,13 @@ fn user_chips(body: &str, previews: &[(u32, String)]) -> Vec<UserChip> {
         icon: "bubble.left".to_owned(),
         open: Some(format!("{OPEN_CHAT_SCHEME}://open?id={}", link.chat_id)),
     }));
+    // Who wrote a message that came through a guest link.
+    chips.extend(commutator_proto::guest_mentions::guest_mentions(body).into_iter().map(|mention| UserChip {
+        range: mention.range,
+        label: mention.name,
+        icon: "person".to_owned(),
+        open: None,
+    }));
     // Mention / Reply quotes: the passage or the response's opening.
     chips.extend(commutator_proto::quote_mentions::quote_links(body).into_iter().map(|link| UserChip {
         range: link.range.clone(),

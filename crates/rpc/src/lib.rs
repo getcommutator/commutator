@@ -267,6 +267,8 @@ pub mod methods {
     /// `{chatId, on}` → `{autoSend, sent}`: the guest's messages go to the
     /// agent without Send; turning it on sends what was waiting.
     pub const SET_GUEST_AUTO_SEND: &str = "SetGuestAutoSend";
+    /// `{}` → `{chatIds}`: this device's chats with a guest link now.
+    pub const LIST_GUEST_SHARES: &str = "ListGuestShares";
     /// The device's browse roots: home plus mounted drives/volumes.
     pub const LIST_DRIVES: &str = "ListDrives";
     /// Folders under the host's home by name (new-project picker).

@@ -37,6 +37,8 @@ pub enum ChipKind {
     /// A passage of a chat message or a whole response (Mention, Reply);
     /// its `path` starts `reply:` for a Reply.
     Quote,
+    /// Who wrote a message that came through a guest link.
+    Guest,
 }
 
 /// What a chip's icon is painted from: a monochrome glyph tinted like the
@@ -181,6 +183,7 @@ pub(crate) fn chip_icon(
         ChipKind::Annotation => ChipIcon::Glyph(crate::icons::CURSOR_SQUARE),
         ChipKind::Quote if path.starts_with("reply:") => ChipIcon::Glyph(crate::icons::REPLY),
         ChipKind::Quote => ChipIcon::Glyph(crate::icons::TEXT_QUOTE),
+        ChipKind::Guest => ChipIcon::Glyph(crate::icons::LUCIDE_USER_ROUND),
         ChipKind::File => ChipIcon::FileTheme(asset_path(FileIconIdentity::file(path), appearance)),
         ChipKind::Directory => ChipIcon::FileTheme(asset_path(
             FileIconIdentity::directory(path.trim_end_matches('/'), false),
