@@ -4805,7 +4805,20 @@ impl Changes {
             |changes| &mut changes.turns_scroll,
         );
         let turns = self.menu_turns.clone();
+        // Each turn reads as the message that started it.
+        let (sent_ms, prompts): (Vec<i64>, Vec<String>) = self
+            .state
+            .read(cx)
+            .transcript
+            .iter()
+            .filter(|entry| entry.role == commutator_doc::MessageRole::User)
+            .map(|entry| (entry.created_at, crate::rail::user_text(entry)))
+            .unzip();
         let rows = turns.iter().flatten().enumerate().map(|(ix, turn)| {
+            let label = crate::turn_changes::prompt_ix(turn, &sent_ms)
+                .and_then(|ix| prompts[ix].lines().find(|line| !line.trim().is_empty()))
+                .map(|line| line.trim().to_string())
+                .unwrap_or_else(|| format!("Turn {}", turn.turn));
             let when = chrono::DateTime::from_timestamp_millis(turn.ended_ms)
                 .map(|at| crate::pull_requests::ago(at, now))
                 .unwrap_or_default();
@@ -4830,7 +4843,7 @@ impl Changes {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(SharedString::from(format!("Turn {}", turn.turn))),
+                    .child(SharedString::from(label)),
             )
             .child(
                 div()
@@ -4860,7 +4873,7 @@ impl Changes {
             })
             .children(rows);
         popover::popover_card(theme)
-            .w(px(220.0))
+            .w(px(300.0))
             .child(
                 popover::menu_scroll_host("changes-turns-list-host")
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {

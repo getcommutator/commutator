@@ -37,7 +37,7 @@ pub struct RailTick {
     pub reply: Option<String>,
 }
 
-fn user_text(entry: &SessionMessageEntry) -> String {
+pub(crate) fn user_text(entry: &SessionMessageEntry) -> String {
     let raw = entry
         .parts
         .iter()

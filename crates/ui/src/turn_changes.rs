@@ -404,10 +404,35 @@ pub fn assign_turns<'a>(
     out
 }
 
+/// The message that started a turn: the last one sent before its start
+/// checkpoint (`sent_ms` in transcript order). The slack absorbs clock skew
+/// between the sending device and the engine.
+pub fn prompt_ix(range: &TurnRange, sent_ms: &[i64]) -> Option<usize> {
+    const SKEW_MS: i64 = 2_000;
+    sent_ms
+        .iter()
+        .rposition(|&at| at <= range.started_ms + SKEW_MS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::TimeZone as _;
+
+    #[test]
+    fn a_turn_is_labelled_by_the_last_message_sent_before_it_started() {
+        let range = TurnRange {
+            turn: 2,
+            from: 3,
+            to: 4,
+            started_ms: 10_000,
+            ended_ms: 20_000,
+            unchanged: false,
+        };
+        assert_eq!(prompt_ix(&range, &[1_000, 9_000, 15_000]), Some(1));
+        assert_eq!(prompt_ix(&range, &[11_000]), Some(0), "within skew");
+        assert_eq!(prompt_ix(&range, &[15_000]), None);
+    }
     use commutator_proto::DiffFileSummary;
 
     fn file(path: &str, additions: u32, deletions: u32) -> DiffFileSummary {
