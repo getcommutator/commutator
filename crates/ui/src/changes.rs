@@ -1801,15 +1801,31 @@ pub struct Changes {
     /// Recent commits for that submenu, fetched each time the menu opens.
     menu_commits: Vec<GitHistoryCommit>,
     menu_commits_task: Option<Task<()>>,
-    commits_sub_open: bool,
+    /// The scope menu's open submenu.
+    scope_sub: Option<ScopeSub>,
     commits_scroll: crate::settings::widgets::PageScroll,
     /// Pinned turn for a [`DiffScope::Turn`] pane.
     checkpoint: Option<CheckpointPin>,
+    /// Turn chosen from the scope menu's Turns submenu — like
+    /// [`Self::picked_commit`], the pane stays a regular, switchable Diff tab.
+    picked_turn: Option<CheckpointPin>,
+    /// The selected chat's finished turns for that submenu, newest first;
+    /// `None` while they load.
+    menu_turns: Option<Vec<crate::turn_changes::TurnRange>>,
+    menu_turns_task: Option<Task<()>>,
+    turns_scroll: crate::settings::widgets::PageScroll,
     /// File to bring into view once the diff is parsed.
     focus_path: Option<String>,
     /// The file last ticked or unticked Viewed, which a shift-click extends from.
     last_viewed: Option<usize>,
     _observe: Subscription,
+}
+
+/// The scope menu's submenus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScopeSub {
+    Commits,
+    Turns,
 }
 
 /// A chat turn's start and end checkpoints: what a [`DiffScope::Turn`] pane
@@ -1904,9 +1920,13 @@ impl Changes {
             picked_commit: None,
             menu_commits: Vec::new(),
             menu_commits_task: None,
-            commits_sub_open: false,
+            scope_sub: None,
             commits_scroll: Default::default(),
             checkpoint: None,
+            picked_turn: None,
+            menu_turns: None,
+            menu_turns_task: None,
+            turns_scroll: Default::default(),
             focus_path: None,
             last_viewed: None,
             _observe: observe,
@@ -1970,7 +1990,7 @@ impl Changes {
 
     /// The pinned turn's diff, fetched once: checkpoints never change.
     fn ensure_checkpoint_diff(&mut self, cx: &mut Context<Self>) {
-        let Some(pin) = self.checkpoint.clone() else {
+        let Some(pin) = self.turn_target().cloned() else {
             return;
         };
         let key = format!("{}|{}|{}", pin.chat_id, pin.from, pin.to);
@@ -2063,7 +2083,7 @@ impl Changes {
     /// The surface-tab title (contextual, user request): the pinned commit's
     /// subject (short sha for subject-less commits), else the scope's label.
     pub fn tab_title(&self) -> gpui::SharedString {
-        if let Some(pin) = &self.checkpoint {
+        if let Some(pin) = self.turn_target().filter(|_| self.scope == DiffScope::Turn) {
             return format!("Turn {} changes", pin.turn).into();
         }
         if let Some(commit) = self.commit_target() {
@@ -2231,7 +2251,7 @@ impl Changes {
                 "commit:{}",
                 self.commit_target().map(|c| c.sha.as_str()).unwrap_or("")
             ),
-            DiffScope::Turn => match &self.checkpoint {
+            DiffScope::Turn => match self.turn_target() {
                 Some(pin) => format!("cp:{}:{}:{}", pin.chat_id, pin.from, pin.to),
                 None => "cp".to_string(),
             },
@@ -2442,10 +2462,71 @@ impl Changes {
 
     fn pick_commit(&mut self, commit: GitHistoryCommit, cx: &mut Context<Self>) {
         self.picked_commit = Some(commit);
+        self.picked_turn = None;
         self.scope = DiffScope::Commit;
         self.reset_horizontal_scroll();
         self.sync(cx);
         cx.notify();
+    }
+
+    /// The turn a [`DiffScope::Turn`] pane shows: its pin, else the one
+    /// picked from the scope menu.
+    fn turn_target(&self) -> Option<&CheckpointPin> {
+        self.checkpoint.as_ref().or(self.picked_turn.as_ref())
+    }
+
+    fn pick_turn(&mut self, pin: CheckpointPin, cx: &mut Context<Self>) {
+        self.picked_turn = Some(pin);
+        self.picked_commit = None;
+        self.scope = DiffScope::Turn;
+        self.reset_horizontal_scroll();
+        self.sync(cx);
+        cx.notify();
+    }
+
+    /// Load the selected chat's finished turns for the scope menu's Turns
+    /// submenu (its checkpoints, paired into turns).
+    fn load_menu_turns(&mut self, cx: &mut Context<Self>) {
+        self.menu_turns = None;
+        let (engine, chat_id) = {
+            let state = self.state.read(cx);
+            match (state.engine().cloned(), state.selected_chat_row()) {
+                (Some(engine), Some(chat)) => (engine, chat.id.clone()),
+                _ => {
+                    self.menu_turns = Some(Vec::new());
+                    return;
+                }
+            }
+        };
+        let target = self.desired_target(cx);
+        self.menu_turns_task = Some(cx.spawn(async move |this, cx| {
+            let mut params = serde_json::json!({ "chatId": chat_id });
+            if let Some(target) = target {
+                params["targetDeviceId"] = target.into();
+            }
+            // An older engine or a chat outside git lists none.
+            let checkpoints = engine
+                .client()
+                .call(methods::LIST_CHECKPOINTS, params)
+                .await
+                .ok()
+                .and_then(|value| {
+                    serde_json::from_value::<commutator_proto::checkpoints::ListCheckpointsResponse>(
+                        value,
+                    )
+                    .ok()
+                })
+                .map(|response| response.checkpoints)
+                .unwrap_or_default();
+            let mut turns = crate::turn_changes::turn_ranges(&checkpoints);
+            turns.retain(|turn| !turn.unchanged);
+            turns.reverse();
+            this.update(cx, |changes, cx| {
+                changes.menu_turns = Some(turns);
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Load the latest commits for the scope menu's Commits submenu.
@@ -2487,6 +2568,7 @@ impl Changes {
         if self.scope != scope {
             self.scope = scope;
             self.picked_commit = None;
+            self.picked_turn = None;
             self.reset_horizontal_scroll();
             if scope == DiffScope::History {
                 self.history_pane(cx)
@@ -2590,6 +2672,15 @@ impl Changes {
     /// Reconcile parsed content with the currently-active diff.
     fn sync(&mut self, cx: &mut Context<Self>) {
         self.discard_stale_draft(cx);
+        // A turn picked from the menu belongs to its chat: another chat
+        // selected falls back to its latest turn.
+        if let Some(pin) = &self.picked_turn {
+            let selected = self.state.read(cx).selected_chat_row().map(|chat| chat.id.clone());
+            if selected.as_deref() != Some(pin.chat_id.as_str()) {
+                self.picked_turn = None;
+                self.scope = DiffScope::LatestTurn;
+            }
+        }
         // The watch follows the selected chat's host device (idempotent when
         // the target is unchanged); a boot-deferred attempt retries here too.
         self.ensure_watch(cx);
@@ -4444,9 +4535,11 @@ impl Changes {
                     this.close_scope_menu(cx);
                 } else {
                     this.scope_menu.open(());
-                    this.commits_sub_open = false;
+                    this.scope_sub = None;
                     this.load_menu_commits(cx);
+                    this.load_menu_turns(cx);
                     this.commits_scroll.reset();
+                    this.turns_scroll.reset();
                 }
                 cx.notify();
             }))
@@ -4455,9 +4548,12 @@ impl Changes {
                     .text_size(px(12.0))
                     .line_height(px(14.0))
                     .text_color(theme.text)
-                    .child(match self.picked_commit.as_ref() {
-                        Some(commit) if scope == DiffScope::Commit => {
+                    .child(match (self.picked_commit.as_ref(), self.picked_turn.as_ref()) {
+                        (Some(commit), _) if scope == DiffScope::Commit => {
                             SharedString::from(commit.sha.chars().take(7).collect::<String>())
+                        }
+                        (_, Some(pin)) if scope == DiffScope::Turn => {
+                            SharedString::from(format!("Turn {}", pin.turn))
                         }
                         _ => SharedString::from(scope.label()),
                     }),
@@ -4617,8 +4713,8 @@ impl Changes {
                         .id(("changes-scope-row", ix))
                         // menu_row owns on_hover (its fade); a second one panics.
                         .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, cx| {
-                            if this.commits_sub_open {
-                                this.commits_sub_open = false;
+                            if this.scope_sub.is_some() {
+                                this.scope_sub = None;
                                 cx.notify();
                             }
                         }))
@@ -4628,47 +4724,140 @@ impl Changes {
                         }))
                         .child(div().flex_1().child(SharedString::from(scope.label())))
                     }))
-                    .child(self.render_commits_row(theme, cx)),
+                    .child(self.render_sub_row(ScopeSub::Turns, theme, cx))
+                    .child(self.render_sub_row(ScopeSub::Commits, theme, cx)),
             )
             .into_any_element()
     }
 
-    /// "Commits ›" — hover opens the latest commits beside the menu; a pick
-    /// shows that commit's own diff in this tab (t3code's scope menu).
-    fn render_commits_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.commits_sub_open;
-        let mut row = popover::menu_row(
-            theme,
-            open || self.picked_commit.is_some(),
-            "changes-scope-commits",
-        )
-        .id("changes-scope-commits")
-        .relative()
-        .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, cx| {
-            if !this.commits_sub_open {
-                this.commits_sub_open = true;
+    /// "Turns ›" / "Commits ›" — hover opens the chat's turns or the latest
+    /// commits beside the menu; a pick shows that turn's or commit's own diff
+    /// in this tab (t3code's scope menu).
+    fn render_sub_row(&mut self, sub: ScopeSub, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.scope_sub == Some(sub);
+        let (id, label, picked) = match sub {
+            ScopeSub::Commits => ("changes-scope-commits", "Commits", self.picked_commit.is_some()),
+            ScopeSub::Turns => ("changes-scope-turns", "Turns", self.picked_turn.is_some()),
+        };
+        let mut row = popover::menu_row(theme, open || picked, id)
+            .id(id)
+            .relative()
+            .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, _, cx| {
+                if this.scope_sub != Some(sub) {
+                    this.scope_sub = Some(sub);
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.scope_sub = Some(sub);
                 cx.notify();
-            }
-        }))
-        .on_click(cx.listener(|this, _, _, cx| {
-            cx.stop_propagation();
-            this.commits_sub_open = true;
-            cx.notify();
-        }))
-        .child(div().flex_1().child("Commits"))
-        .child(
-            crate::icons::icon(crate::icons::ALT_ARROW_RIGHT)
-                .size(px(12.0))
-                .text_color(theme.text_muted.opacity(0.7)),
-        );
+            }))
+            .child(div().flex_1().child(label))
+            .child(
+                crate::icons::icon(crate::icons::ALT_ARROW_RIGHT)
+                    .size(px(12.0))
+                    .text_color(theme.text_muted.opacity(0.7)),
+            );
         if open {
+            let menu = match sub {
+                ScopeSub::Commits => self.render_commits_sub(theme, cx),
+                ScopeSub::Turns => self.render_turns_sub(theme, cx),
+            };
             row = row.child(popover::nested_menu(
-                "changes-scope-commits-sub",
-                self.render_commits_sub(theme, cx),
+                SharedString::from(format!("{id}-sub")),
+                menu,
                 false,
             ));
         }
         row.into_any_element()
+    }
+
+    fn render_turns_sub(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let now = chrono::Utc::now();
+        let picked = self.picked_turn.as_ref().map(|pin| (pin.from, pin.to));
+        let chat_id = self
+            .state
+            .read(cx)
+            .selected_chat_row()
+            .map(|chat| chat.id.clone())
+            .unwrap_or_default();
+        let list_scroll = self.turns_scroll.scroll.clone();
+        let rail = crate::settings::widgets::rail(
+            &mut self.turns_scroll,
+            "changes-turns-scrollbar",
+            theme,
+            cx,
+            |changes| &mut changes.turns_scroll,
+        );
+        let turns = self.menu_turns.clone();
+        let rows = turns.iter().flatten().enumerate().map(|(ix, turn)| {
+            let when = chrono::DateTime::from_timestamp_millis(turn.ended_ms)
+                .map(|at| crate::pull_requests::ago(at, now))
+                .unwrap_or_default();
+            let pin = CheckpointPin {
+                chat_id: chat_id.clone(),
+                turn: turn.turn,
+                from: turn.from,
+                to: turn.to,
+            };
+            popover::menu_row(
+                theme,
+                picked == Some((turn.from, turn.to)),
+                format!("changes-turn-row-{ix}"),
+            )
+            .id(("changes-turn-row", ix))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.pick_turn(pin.clone(), cx);
+                this.close_scope_menu(cx);
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(format!("Turn {}", turn.turn))),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(when)),
+            )
+        });
+        let empty = match &turns {
+            None => Some("Loading…"),
+            Some(turns) if turns.is_empty() => Some("No turns with changes"),
+            Some(_) => None,
+        };
+        let list = popover::menu_scroll_list("changes-turns-list", &list_scroll)
+            .max_h(px(360.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .when_some(empty, |el, text| {
+                el.child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .text_color(theme.text_muted)
+                        .child(text),
+                )
+            })
+            .children(rows);
+        popover::popover_card(theme)
+            .w(px(220.0))
+            .child(
+                popover::menu_scroll_host("changes-turns-list-host")
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if this.turns_scroll.set_list_hovered(*hovered) {
+                            cx.notify();
+                        }
+                    }))
+                    .child(popover::faded_menu_list(&list_scroll, list))
+                    .children(rail),
+            )
+            .into_any_element()
     }
 
     fn render_commits_sub(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
