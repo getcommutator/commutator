@@ -7075,7 +7075,7 @@ impl Shell {
         Option<commutator_proto::HarnessId>,
         commutator_proto::ChatIndicator,
     )> {
-        if self.settings.sidebar_view != SidebarView::Projects {
+        if self.settings.sidebar_view != SidebarView::Projects || self.thread_window {
             return Vec::new();
         }
         let state = self.state.read(cx);

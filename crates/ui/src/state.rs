@@ -828,6 +828,9 @@ pub struct AppState {
     /// (`follow`) and never bootstraps or respawns one of its own.
     follower: bool,
     _follow: Option<gpui::Subscription>,
+    /// The chat a thread window shows. Any other chat it is asked to show
+    /// opens in the main window instead (T3 Code's pop-out router).
+    pub(crate) thread_chat: Option<String>,
     transcript_task: Option<Task<()>>,
     change_requests: ChangeRequestClientState,
     change_request_tasks: HashMap<ChangeRequestWatchKey, Task<()>>,
@@ -943,6 +946,7 @@ impl AppState {
             viewport_id: uuid::Uuid::new_v4().to_string(),
             follower: false,
             _follow: None,
+            thread_chat: None,
             viewport_focused: false,
             focus_task: None,
             transcript_task: None,
@@ -2631,6 +2635,7 @@ impl AppState {
             let mut state = AppState::new();
             state.follower = true;
             state.auto_selected = true;
+            state.thread_chat = Some(chat_id.clone());
             {
                 let main = main.read(cx);
                 state.data_dir = main.data_dir.clone();
@@ -3026,6 +3031,16 @@ impl AppState {
     /// watch server-side. Selecting a chat also lands in its space and marks it
     /// seen (a global-list click must switch the tab strip too).
     pub fn select_chat(&mut self, chat_id: Option<String>, cx: &mut Context<Self>) {
+        // A thread window stays on its chat: another goes to the main window,
+        // and the new-chat canvas is the main window's.
+        if let Some(own) = &self.thread_chat
+            && chat_id.as_ref() != Some(own)
+        {
+            if let Some(id) = chat_id {
+                cx.defer(move |cx| crate::open_chat_in_main_window(id, cx));
+            }
+            return;
+        }
         if let Some(id) = &chat_id
             && !self.is_unsaved_side_chat(id)
         {
@@ -4408,6 +4423,13 @@ mod tests {
         child.read_with(cx, |child, _| {
             assert!(child.engine().is_some_and(|own| own.same_connection(&second)));
         });
+        // Another chat, or the new-chat canvas, is the main window's: this one stays put.
+        child.update(cx, |child, cx| {
+            child.select_chat(Some("b".into()), cx);
+            child.select_chat(None, cx);
+        });
+        cx.run_until_parked();
+        child.read_with(cx, |child, _| assert_eq!(child.selected_chat.as_deref(), Some("a")));
     }
 
     #[gpui::test]

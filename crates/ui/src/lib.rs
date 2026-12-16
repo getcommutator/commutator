@@ -507,23 +507,116 @@ fn main_shell(cx: &App) -> Option<gpui::WindowHandle<shell::Shell>> {
         .find(|window| window.read(cx).is_ok_and(|shell| !shell.thread_window))
 }
 
-/// Open `chat_id` in a window of its own: the chat with its panes and
-/// terminal, the sidebar collapsed, over the main window's engine connection.
+/// The open thread windows, one per chat.
+#[derive(Default)]
+struct ThreadWindows(std::collections::HashMap<String, gpui::AnyWindowHandle>);
+
+impl gpui::Global for ThreadWindows {}
+
+/// Whether `chat_id` is open in a window of its own.
+pub(crate) fn thread_window_open(chat_id: &str, cx: &App) -> bool {
+    cx.try_global::<ThreadWindows>()
+        .is_some_and(|windows| windows.0.contains_key(chat_id))
+}
+
+/// Bring `chat_id`'s thread window forward. False when it has none.
+pub(crate) fn reveal_thread_window(chat_id: &str, cx: &mut App) -> bool {
+    let Some(handle) = cx
+        .try_global::<ThreadWindows>()
+        .and_then(|windows| windows.0.get(chat_id).copied())
+    else {
+        return false;
+    };
+    cx.activate(true);
+    handle
+        .update(cx, |_, window, _| window.activate_window())
+        .is_ok()
+}
+
+/// Close `chat_id`'s thread window ("Bring back here").
+pub(crate) fn close_thread_window(chat_id: &str, cx: &mut App) {
+    let handle = cx
+        .try_global::<ThreadWindows>()
+        .and_then(|windows| windows.0.get(chat_id).copied());
+    if let Some(handle) = handle {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
+}
+
+/// Show `chat_id` in the main window: where a thread window sends the chats
+/// it doesn't show.
+pub(crate) fn open_chat_in_main_window(chat_id: String, cx: &mut App) {
+    if reveal_thread_window(&chat_id, cx) {
+        return;
+    }
+    activate_main_window(cx);
+    if let Some(shell) = main_shell(cx) {
+        let _ = shell.update(cx, |shell, window, cx| {
+            window.activate_window();
+            shell.open_chat(chat_id, cx);
+        });
+    }
+}
+
+/// Run an app-wide action (the palette, a new chat, settings) in the main
+/// window, which comes forward: a thread window has no place for it.
+pub(crate) fn dispatch_in_main_window(action: Box<dyn gpui::Action>, cx: &mut App) {
+    activate_main_window(cx);
+    if let Some(shell) = main_shell(cx) {
+        let _ = shell.update(cx, |_, window, cx| {
+            window.activate_window();
+            window.dispatch_action(action, cx);
+        });
+    }
+}
+
+/// Open `chat_id` in a window of its own, as T3 Code's thread windows: the
+/// chat with its panes and terminal, no sidebar, over the main window's
+/// engine connection. A chat has one such window; asking again brings it
+/// forward. It closes itself when the chat is archived or deleted.
 pub(crate) fn open_thread_window(chat_id: String, cx: &mut App) {
+    if reveal_thread_window(&chat_id, cx) {
+        return;
+    }
     let Some(reopen) = cx.try_global::<ReopenState>() else {
         return;
     };
     let (main, boot) = (reopen.state.clone(), reopen.boot.clone());
-    let state = state::AppState::follow(&main, chat_id, cx);
+    let state = state::AppState::follow(&main, chat_id.clone(), cx);
     let bounds = Bounds::centered(None, size(px(1000.), px(800.)), cx);
     let options = WindowOptions {
         window_min_size: Some(size(px(700.), px(500.))),
         ..main_window_options(bounds, None, cx)
     };
+    let id = chat_id.clone();
     let opened = cx.open_window(options, move |window, cx| {
         window.set_rem_size(px(typography::font_size(cx).pixels()));
         appearance::observe_window(window, cx).detach();
-        let shell = cx.new(|cx| shell::Shell::new_thread_window(state, boot, cx));
+        let shell = cx.new(|cx| {
+            // The window's name is the chat's; the chat archived or deleted closes it.
+            cx.observe_in(&state, window, {
+                let id = id.clone();
+                move |_, state, window, cx| {
+                    let state = state.read(cx);
+                    let chat = state.chats.iter().find(|chat| chat.id == id);
+                    match chat {
+                        Some(chat) if !chat.archived => window.set_window_title(
+                            chat.title.as_deref().unwrap_or("New session"),
+                        ),
+                        _ if state.chats_synced => window.remove_window(),
+                        _ => {}
+                    }
+                }
+            })
+            .detach();
+            let released = id.clone();
+            cx.on_release(move |_, cx| {
+                cx.default_global::<ThreadWindows>().0.remove(&released);
+                cx.refresh_windows();
+            })
+            .detach();
+            shell::Shell::new_thread_window(state, boot, cx)
+        });
         let weak_shell = shell.downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             weak_shell
@@ -532,9 +625,18 @@ pub(crate) fn open_thread_window(chat_id: String, cx: &mut App) {
         });
         shell
     });
-    if let Err(error) = opened {
-        tracing::error!(%error, "could not open a thread window");
-        return;
+    match opened {
+        Ok(handle) => {
+            cx.default_global::<ThreadWindows>()
+                .0
+                .insert(chat_id, handle.into());
+            // The main window shows the chat's "in its own window" state.
+            cx.refresh_windows();
+        }
+        Err(error) => {
+            tracing::error!(%error, "could not open a thread window");
+            return;
+        }
     }
     appearance::reapply_window_background(cx);
 }
@@ -542,6 +644,9 @@ pub(crate) fn open_thread_window(chat_id: String, cx: &mut App) {
 /// A clicked banner: bring Commutator forward on its chat or settings destination,
 /// reopening the main window first if ⌘W closed it.
 fn open_notification_target(target: String, state: &gpui::Entity<state::AppState>, cx: &mut App) {
+    if reveal_thread_window(&target, cx) {
+        return;
+    }
     activate_main_window(cx);
     match main_shell(cx) {
         Some(shell) => {

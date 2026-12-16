@@ -1969,8 +1969,10 @@ enum PendingExit {
 
 pub struct Shell {
     state: Entity<AppState>,
-    /// A thread window (`new_thread_window`): starts with the sidebar collapsed,
-    /// saves no settings, and leaves chimes, banners and onboarding to the main window.
+    /// A thread window (`new_thread_window`): its chat alone, as T3 Code's
+    /// pop-outs. No sidebar, history or new-chat controls; the palette, new
+    /// chat, settings and jumps run in the main window. It saves no settings
+    /// and leaves chimes, banners and onboarding to the main window.
     pub(crate) thread_window: bool,
     sidebar_pane: Entity<SidebarPane>,
     transcript: Entity<Transcript>,
@@ -7525,7 +7527,8 @@ impl Shell {
             self.titlebar_tween,
             cluster_buttons_start(is_macos, fullscreen, self.linux_left_caption_count()),
         );
-        cluster + CLUSTER_BUTTONS_WIDTH + TITLEBAR_IDENTITY_GAP
+        let buttons = if self.thread_window { 0.0 } else { CLUSTER_BUTTONS_WIDTH };
+        cluster + buttons + TITLEBAR_IDENTITY_GAP
     }
 
     /// The session titlebar, or on the Pull requests route the bar carrying
@@ -7672,7 +7675,8 @@ impl Shell {
                     .h_full()
                     .w(px(caption_buttons_width(self.linux_left_caption_count())))
             }))
-            .child(window_control_button_with(
+            // A thread window is its chat alone: no sidebar, history or new chat.
+            .children((!self.thread_window).then(|| window_control_button_with(
                 "toggle-sidebar",
                 icons::sidebar_glyph(
                     motion::state_t(
@@ -7688,8 +7692,8 @@ impl Shell {
                 ShortcutId::ToggleSidebar.label(),
                 &theme,
                 cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)),
-            ))
-            .child(
+            )))
+            .children((!self.thread_window).then(|| {
                 div()
                     .ml(px(TITLEBAR_GROUP_GAP))
                     .flex()
@@ -7711,8 +7715,8 @@ impl Shell {
                         can_forward,
                         &theme,
                         cx.listener(|this, _, _, cx| this.navigate_forward(cx)),
-                    )),
-            )
+                    ))
+            }))
             .children(show_plus.then(|| {
                 div()
                     .flex_none()
@@ -7770,7 +7774,7 @@ impl Shell {
     pub(super) fn titlebar_plus_alpha(&self, cx: &App) -> f32 {
         // The expanded sidebar carries its own New chat row, so the titlebar
         // action would duplicate it; the + returns when the sidebar collapses.
-        if !self.settings.sidebar_collapsed {
+        if !self.settings.sidebar_collapsed || self.thread_window {
             return 0.0;
         }
         // The Projects view's chat tabs carry their own `+` after the last tab.
@@ -11429,6 +11433,48 @@ impl Shell {
         }
 
         let _ = (text, border);
+        // A chat open in its own window shows there alone (T3 Code's pop-outs).
+        if !self.thread_window
+            && let Some(chat_id) = self.state.read(cx).selected_chat.clone()
+            && crate::thread_window_open(&chat_id, cx)
+        {
+            let (back, show) = (chat_id.clone(), chat_id);
+            return div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(Theme::SPACE_MD))
+                .child(
+                    div()
+                        .text_color(theme.text_muted)
+                        .child("This chat is in its own window"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(Theme::SPACE_SM))
+                        .child(
+                            popover::btn_primary(theme, "Bring back here")
+                                .id("thread-window-bring-back")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    crate::close_thread_window(&back, cx)
+                                })),
+                        )
+                        .child(
+                            popover::btn_ghost(theme, "Show window", "thread-window-show")
+                                .id("thread-window-show")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    crate::reveal_thread_window(&show, cx);
+                                })),
+                        ),
+                )
+                .into_any_element();
+        }
         let has_selection = self.state.read(cx).selected_chat.is_some();
         let has_spaces = !self.state.read(cx).spaces.is_empty();
         let no_project = self.state.read(cx).no_project;
@@ -13563,7 +13609,7 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                if !matches!(this.route, Route::Settings(_)) {
+                if !matches!(this.route, Route::Settings(_)) && !this.thread_window {
                     this.toggle_sidebar(cx)
                 }
             }))
@@ -13680,10 +13726,20 @@ impl Render for Shell {
             ))
             // New session works from anywhere — `open_new_session` routes back
             // to chat itself, so Settings is not a dead spot.
-            .on_action(cx.listener(|this, _: &NewSession, _, cx| this.open_new_session(None, cx)))
+            .on_action(cx.listener(|this, action: &NewSession, _, cx| {
+                if this.thread_window {
+                    return crate::dispatch_in_main_window(action.boxed_clone(), cx);
+                }
+                this.open_new_session(None, cx)
+            }))
             // Native Settings menu item and the platform convention (Cmd+, on
             // macOS, Ctrl+, elsewhere) toggle the modal from any section.
-            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.toggle_settings(cx)))
+            .on_action(cx.listener(|this, action: &OpenSettings, _, cx| {
+                if this.thread_window {
+                    return crate::dispatch_in_main_window(action.boxed_clone(), cx);
+                }
+                this.toggle_settings(cx)
+            }))
             .on_action(cx.listener(|this, _: &NextSession, window, cx| {
                 this.cycle_navigation(true, window, cx)
             }))
@@ -13742,13 +13798,19 @@ impl Render for Shell {
                     .unwrap_or_else(|| this.composer.read(cx).pickers().clone());
                 let handled = pickers.update(cx, |pickers, cx| pickers.jump_model_slot(jump.0, cx));
                 if !handled && !this.overlay_owns_keyboard(cx) {
+                    if this.thread_window {
+                        return crate::dispatch_in_main_window(jump.boxed_clone(), cx);
+                    }
                     this.jump_to_session(jump.0, cx)
                 }
             }))
             .on_modifiers_changed(
                 cx.listener(|this, event, _, cx| this.on_modifiers_changed(event, cx)),
             )
-            .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
+            .on_action(cx.listener(|this, action: &ToggleCommandPalette, window, cx| {
+                if this.thread_window {
+                    return crate::dispatch_in_main_window(action.boxed_clone(), cx);
+                }
                 this.toggle_command_palette(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenModelPicker, window, cx| {
@@ -13757,7 +13819,10 @@ impl Render for Shell {
                     pickers.update(cx, |pickers, cx| pickers.open_model_menu(window, cx));
                 }
             }))
-            .on_action(cx.listener(|this, _: &AddSpacePalette, _, cx| {
+            .on_action(cx.listener(|this, action: &AddSpacePalette, _, cx| {
+                if this.thread_window {
+                    return crate::dispatch_in_main_window(action.boxed_clone(), cx);
+                }
                 if matches!(this.route, Route::Settings(_)) {
                     return;
                 }
