@@ -5876,7 +5876,22 @@ impl Changes {
             .into_any_element()
     }
 
-    fn render_header_strip(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_header_strip(
+        &mut self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        // The diff's keys, shown while they work: with the diff focused.
+        let keys_hint = self.selection_focus.is_focused(window).then(|| {
+            div()
+                .min_w_0()
+                .flex_shrink(1.0)
+                .truncate()
+                .text_size(px(11.0))
+                .text_color(theme.text_faint)
+                .child("j k hunk · n p file · v viewed · ⌘F find")
+        });
         let label = {
             let parsed = self.parsed.as_ref()?;
             scope_label(self.scope, parsed.file_count, self.base_ref.as_deref())
@@ -5948,6 +5963,7 @@ impl Changes {
                         .child(SharedString::from(format!("−{}", parsed.deletions))),
                 )
                 .child(div().flex_1())
+                .children(keys_hint)
                 .when(parsed.truncated, |el| {
                     el.child(
                         div()
@@ -6998,7 +7014,7 @@ fn render_file_body_upto(
 }
 
 impl Render for Changes {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.scope == DiffScope::History {
             let history = self.history_pane(cx);
             history.update(cx, |history, cx| history.ensure_loaded(cx));
@@ -7099,7 +7115,7 @@ impl Render for Changes {
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .children(self.render_header_strip(&theme, cx))
+                            .children(self.render_header_strip(&theme, window, cx))
                             .child(
                                 div()
                                     .relative()
