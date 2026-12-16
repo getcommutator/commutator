@@ -1180,56 +1180,13 @@ impl PullRequestDetailPage {
             }
             _ => Viewed::No,
         };
-        let ticked = state != Viewed::No;
-        let tone = if state == Viewed::Changed { theme.warning } else { theme.text_muted };
-        let hover = theme.ink(0.06);
-        div()
-            .id(SharedString::from(format!("{prefix}-viewed-{file}")))
-            .debug_selector(move || format!("{prefix}-viewed-{file}"))
-            .role(gpui::Role::CheckBox)
-            .aria_label(if state == Viewed::Changed { "Changed since viewed" } else { "Viewed" })
-            .aria_toggled(if ticked { gpui::Toggled::True } else { gpui::Toggled::False })
-            .flex_none()
-            .h(px(24.0))
-            .px(px(6.0))
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .text_size(crate::typography::ui_rems(12.0))
-            .text_color(tone)
-            .when(state == Viewed::Changed, |el| {
-                el.tooltip(crate::settings::widgets::text_tooltip(
-                    "This file changed since you marked it viewed",
-                ))
-            })
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        crate::pull_request_viewed::checkbox(format!("{prefix}-viewed-{file}"), state, theme)
             .on_click(cx.listener(move |page, event: &gpui::ClickEvent, _, cx| {
                 cx.stop_propagation();
                 // A Changed file ticks again against what it is now.
                 let viewed = state != Viewed::Yes;
                 page.set_viewed(file, viewed, event.modifiers().shift, cx);
             }))
-            .child(
-                div()
-                    .size(px(14.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.0))
-                    .border_1()
-                    .map(|el| match state {
-                        Viewed::Yes => el.bg(theme.accent).border_color(theme.accent),
-                        Viewed::Changed => el.border_color(theme.warning),
-                        Viewed::No => el.border_color(theme.border_strong),
-                    })
-                    .when(state == Viewed::Yes, |el| {
-                        el.child(icon(icons::CHECK).size(px(11.0)).text_color(theme.on_accent))
-                    }),
-            )
-            .child(if state == Viewed::Changed { "Changed" } else { "Viewed" })
             .into_any_element()
     }
 

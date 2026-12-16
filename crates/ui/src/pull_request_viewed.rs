@@ -1,6 +1,8 @@
 //! Which files of a pull request the reader marked Viewed, as t3code's code
 //! tab keeps them: per file, with what the file's diff was when marked, so a
 //! later push to it reads as Changed instead of silently staying ticked.
+//! The Changes pane keeps its marks here too, under `diff:{checkout}:{scope}`
+//! keys instead of a pull request's link.
 //!
 //! Kept on this machine in `{data_dir}/pull-request-viewed.json`.
 // ponytail: a mark is also sent to GitHub (`set_viewed`), but GitHub's own
@@ -9,7 +11,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use gpui::{App, Global};
+use gpui::{App, Div, Global, SharedString, Stateful, div, prelude::*, px};
 use serde::{Deserialize, Serialize};
 
 const FILE_NAME: &str = "pull-request-viewed.json";
@@ -112,6 +114,60 @@ pub(crate) fn set(cx: &mut App, url: &str, files: &[(String, u64)], viewed: bool
         // A lost write only forgets ticks; never worth interrupting a review.
         let _ = std::fs::write(dir.join(FILE_NAME), bytes);
     }
+}
+
+/// A file header's Viewed checkbox; Changed (in the warning tone) once the
+/// file's diff moved on since it was ticked. The caller adds `on_click`.
+pub(crate) fn checkbox(id: String, state: Viewed, theme: &crate::theme::Theme) -> Stateful<Div> {
+    let ticked = state != Viewed::No;
+    let tone = if state == Viewed::Changed { theme.warning } else { theme.text_muted };
+    let hover = theme.ink(0.06);
+    let selector = id.clone();
+    div()
+        .id(SharedString::from(id))
+        .debug_selector(move || selector.clone())
+        .role(gpui::Role::CheckBox)
+        .aria_label(if state == Viewed::Changed { "Changed since viewed" } else { "Viewed" })
+        .aria_toggled(if ticked { gpui::Toggled::True } else { gpui::Toggled::False })
+        .flex_none()
+        .h(px(24.0))
+        .px(px(6.0))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .rounded(px(6.0))
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+        .text_size(crate::typography::ui_rems(12.0))
+        .text_color(tone)
+        .when(state == Viewed::Changed, |el| {
+            el.tooltip(crate::settings::widgets::text_tooltip(
+                "This file changed since you marked it viewed",
+            ))
+        })
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .size(px(14.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .border_1()
+                .map(|el| match state {
+                    Viewed::Yes => el.bg(theme.accent).border_color(theme.accent),
+                    Viewed::Changed => el.border_color(theme.warning),
+                    Viewed::No => el.border_color(theme.border_strong),
+                })
+                .when(state == Viewed::Yes, |el| {
+                    el.child(
+                        crate::icons::icon(crate::icons::CHECK)
+                            .size(px(11.0))
+                            .text_color(theme.on_accent),
+                    )
+                }),
+        )
+        .child(if state == Viewed::Changed { "Changed" } else { "Viewed" })
 }
 
 #[cfg(test)]

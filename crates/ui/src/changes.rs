@@ -1307,6 +1307,28 @@ struct ParsedDiff {
     /// Indexed like `files`; survives row virtualization and folding.
     horizontal: Vec<FileHorizontalState>,
     files: Arc<Vec<FileDiff>>,
+    /// What Viewed marks are kept under: the checkout and scope, not the
+    /// checksum, so a mark outlives edits and turns Changed instead.
+    viewed_key: String,
+    /// Per-file hash of its diff, indexed like `files`.
+    hashes: Vec<u64>,
+}
+
+/// A file's diff as a Viewed mark is held against it.
+fn viewed_hash(file: &FileDiff) -> u64 {
+    let lines = file.hunks.iter().flat_map(|hunk| {
+        hunk.lines.iter().flat_map(|line| {
+            let kind = match line.kind {
+                LineKind::Add => "+",
+                LineKind::Del => "-",
+                LineKind::Context | LineKind::Meta => " ",
+            };
+            [kind, line.text.as_str()]
+        })
+    });
+    // ponytail: a binary file has no lines; its path stands in, so it stays
+    // Viewed until unticked.
+    crate::pull_request_viewed::hash(std::iter::once(file.path.as_str()).chain(lines))
 }
 
 // ---------------------------------------------------------------------------
@@ -1785,6 +1807,8 @@ pub struct Changes {
     checkpoint: Option<CheckpointPin>,
     /// File to bring into view once the diff is parsed.
     focus_path: Option<String>,
+    /// The file last ticked or unticked Viewed, which a shift-click extends from.
+    last_viewed: Option<usize>,
     _observe: Subscription,
 }
 
@@ -1884,6 +1908,7 @@ impl Changes {
             commits_scroll: Default::default(),
             checkpoint: None,
             focus_path: None,
+            last_viewed: None,
             _observe: observe,
         }
     }
@@ -2601,12 +2626,17 @@ impl Changes {
         let truncated = diff.truncated;
         let additions = diff.additions;
         let deletions = diff.deletions;
+        let viewed_key = format!("diff:{}:{}", diff.checkout_id, self.scope_key());
         self.parse_task = Some(cx.spawn(async move |this, cx| {
-            let mut files = cx
+            let (files, hashes) = cx
                 .background_executor()
-                .spawn(async move { parse_patch(&patch) })
+                .spawn(async move {
+                    let mut files = parse_patch(&patch);
+                    merge_file_summaries(&mut files, &summaries);
+                    let hashes: Vec<u64> = files.iter().map(viewed_hash).collect();
+                    (files, hashes)
+                })
                 .await;
-            merge_file_summaries(&mut files, &summaries);
             this.update(cx, |changes, cx| {
                 // Late results for a superseded diff are re-checked by key.
                 let current = changes.active_diff(cx).map(|d| changes.parse_key(&d));
@@ -2619,6 +2649,19 @@ impl Changes {
                 changes.highlights.clear();
                 changes.image_previews.clear();
                 changes.image_preview_recency.clear();
+                changes.last_viewed = None;
+                // Files already marked Viewed open folded, as in a pull request.
+                let viewed: Vec<bool> = files
+                    .iter()
+                    .zip(&hashes)
+                    .map(|(file, &hash)| {
+                        crate::pull_request_viewed::state(cx, &viewed_key, &file.path, hash)
+                            == crate::pull_request_viewed::Viewed::Yes
+                    })
+                    .collect();
+                for (file, _) in files.iter().zip(&viewed).filter(|(_, v)| **v) {
+                    changes.folds.entry(file.path.clone()).or_default().collapsed = true;
+                }
                 let staged = changes.staged_comments(cx);
                 let draft = changes.draft_anchor();
                 let (rows, ranges) = flatten_rows(
@@ -2628,7 +2671,7 @@ impl Changes {
                         .as_ref()
                         .map(|(path, side, line)| (path.as_str(), *side, *line)),
                     changes.mode,
-                    |_| false,
+                    |ix| viewed[ix],
                 );
                 changes.comment_key = comment_state_key(&staged, draft.as_ref());
                 // The uniform hint keeps offsets for never-rendered rows
@@ -2648,6 +2691,8 @@ impl Changes {
                     file_count,
                     horizontal,
                     files: Arc::new(files),
+                    viewed_key,
+                    hashes,
                 });
                 changes.apply_focus();
                 cx.notify();
@@ -2695,6 +2740,48 @@ impl Changes {
         for r in &mut self.row_ranges[file_ix + 1..] {
             *r = (r.start as isize + delta) as usize..(r.end as isize + delta) as usize;
         }
+    }
+
+    fn viewed_state(&self, file_ix: usize, cx: &mut App) -> crate::pull_request_viewed::Viewed {
+        let Some(parsed) = &self.parsed else {
+            return crate::pull_request_viewed::Viewed::No;
+        };
+        match (parsed.files.get(file_ix), parsed.hashes.get(file_ix)) {
+            (Some(file), Some(&hash)) => {
+                crate::pull_request_viewed::state(cx, &parsed.viewed_key, &file.path, hash)
+            }
+            _ => crate::pull_request_viewed::Viewed::No,
+        }
+    }
+
+    /// Tick or untick `file_ix`'s Viewed; with shift, every file from the
+    /// last one ticked. Ticking folds the file, unticking opens it.
+    fn set_viewed(&mut self, file_ix: usize, viewed: bool, range: bool, cx: &mut Context<Self>) {
+        let Some(parsed) = &self.parsed else {
+            return;
+        };
+        let files = match self.last_viewed.filter(|_| range) {
+            Some(anchor) => anchor.min(file_ix)..=anchor.max(file_ix),
+            None => file_ix..=file_ix,
+        };
+        let marks: Vec<(String, u64)> = files
+            .clone()
+            .filter_map(|f| Some((parsed.files.get(f)?.path.clone(), *parsed.hashes.get(f)?)))
+            .collect();
+        let key = parsed.viewed_key.clone();
+        let paths = parsed.files.clone();
+        crate::pull_request_viewed::set(cx, &key, &marks, viewed);
+        for f in files {
+            let collapsed = paths
+                .get(f)
+                .and_then(|file| self.folds.get(&file.path))
+                .is_some_and(|fold| fold.collapsed);
+            if collapsed != viewed {
+                self.toggle_fold(f, cx);
+            }
+        }
+        self.last_viewed = Some(file_ix);
+        cx.notify();
     }
 
     fn toggle_fold(&mut self, file_ix: usize, cx: &mut Context<Self>) {
@@ -4048,6 +4135,20 @@ impl Changes {
                         .text_color(del_color(theme))
                         .child(SharedString::from(format!("−{dels}"))),
                 )
+            })
+            .child({
+                let state = self.viewed_state(ix, cx);
+                crate::pull_request_viewed::checkbox(
+                    format!("diff-{}-viewed-{ix}", presentation.key_prefix()),
+                    state,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    // A Changed file ticks again against what it is now.
+                    let viewed = state != crate::pull_request_viewed::Viewed::Yes;
+                    this.set_viewed(ix, viewed, event.modifiers().shift, cx);
+                }))
             })
             .child(
                 div()
