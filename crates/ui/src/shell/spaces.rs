@@ -9120,6 +9120,44 @@ impl Shell {
         .detach();
     }
 
+    /// A device picked in the palette: this desktop asks the system's folder
+    /// panel for the project's folder; any other device browses in the palette.
+    fn add_space_choose_device(&mut self, device: Device, cx: &mut Context<Self>) {
+        let local = self.state.read(cx).local_device_id.clone();
+        if local.as_deref() != Some(device.id.as_str()) {
+            self.add_space_pick_device(device, cx);
+            return;
+        }
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose Project Folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let path = match receiver.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                _ => None,
+            };
+            this.update(cx, |shell, cx| {
+                let engine = shell.state.read(cx).engine().cloned();
+                match (path, engine) {
+                    // The flow stays open until the project exists: errors show in it.
+                    (Some(path), Some(engine)) => shell.add_space_create(
+                        engine,
+                        device,
+                        path.to_string_lossy().into_owned(),
+                        false,
+                        cx,
+                    ),
+                    _ => shell.close_add_space(cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Selecting a device advances to its locations.
     fn add_space_pick_device(&mut self, device: Device, cx: &mut Context<Self>) {
         let Some(flow) = self.add_space.as_mut() else {
@@ -9363,7 +9401,7 @@ impl Shell {
         match flow.step {
             ProjectStep::Devices => {
                 if let Some(device) = self.add_space_devices(cx).get(flow.active).cloned() {
-                    self.add_space_pick_device(device, cx);
+                    self.add_space_choose_device(device, cx);
                 }
                 return;
             }
@@ -10013,7 +10051,7 @@ impl Shell {
                                     }),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.add_space_pick_device(device.clone(), cx)
+                                this.add_space_choose_device(device.clone(), cx)
                             }))
                             .into_any_element(),
                     );
@@ -11114,6 +11152,45 @@ mod project_flow_tests {
             search.update(cx, |input, cx| input.set_text("/projects/", cx));
             assert!(!shell.add_space_slash_descend(cx));
         });
+    }
+
+    #[gpui::test]
+    fn this_desktop_picks_its_folder_in_the_system_panel(cx: &mut gpui::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+        });
+        let shell = cx.new(|cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                state.local_device_id = Some("local".into());
+                state.devices = serde_json::from_value(serde_json::json!([
+                    {"id":"local","name":"Studio","platform":"macos","lastSeenAt":null}
+                ]))
+                .unwrap();
+                state
+            });
+            Shell::new(
+                state,
+                EngineBootConfig {
+                    data_dir: data.path().into(),
+                    ipc_port: 0,
+                    default_harness: commutator_proto::HarnessId::Mock,
+                },
+                cx,
+            )
+        });
+        shell.update(cx, |shell, cx| {
+            shell.open_add_space(cx);
+            shell.add_space_open_active(cx);
+            assert_eq!(shell.add_space.as_ref().unwrap().step, ProjectStep::Devices);
+        });
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        shell.update(cx, |shell, _| assert!(shell.add_space.is_none()));
     }
 
     #[gpui::test]
