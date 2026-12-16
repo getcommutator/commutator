@@ -685,6 +685,8 @@ impl GuestService {
             labs: Arc<Labs>,
             workspace: crate::WorkspaceHost,
             labels: HashMap<String, String>,
+            /// The project's artwork, looked up once per project folder.
+            icon: Option<(String, Option<String>)>,
             context: Value,
             session: String,
             transcript: futures::stream::BoxStream<'static, Value>,
@@ -701,6 +703,7 @@ impl GuestService {
             labs: self.labs.clone(),
             workspace: self.workspace.clone(),
             labels,
+            icon: None,
             context: Value::Null,
             session,
             transcript,
@@ -764,7 +767,7 @@ impl GuestService {
                 return None;
             }
             let (share, guest) = state.labs.guest_links().by_session(&state.session, now_ms()).ok()?;
-            let (mut view, images) = guest_view(&share, &guest, &state.entries, &mut state.sent);
+            let (mut view, mut images) = guest_view(&share, &guest, &state.entries, &mut state.sent);
             view["queue"] = json!(state.queue);
             view["older"] = json!(state.older);
             view["context"] = state.context.clone();
@@ -774,6 +777,18 @@ impl GuestService {
                 let model = chat.config.as_ref().and_then(|c| c.model.clone()).map(|id| state.labels.get(&id).cloned().unwrap_or(id));
                 view["harness"] = json!(harness);
                 view["project"] = json!(space.as_ref().map(|s| s.display_name()));
+                // The desktop's project icon: the repo's artwork, read as one of
+                // the chat's pictures, else a monogram in the folder's tone.
+                if let Some(space) = &space {
+                    if state.icon.as_ref().is_none_or(|(folder, _)| *folder != space.path) {
+                        state.icon = Some((space.path.clone(), project_icon(Path::new(&space.path))));
+                    }
+                    if let Some((_, Some(icon))) = &state.icon {
+                        images.insert(PROJECT_ICON.to_owned(), icon.clone());
+                        view["projectIcon"] = json!(PROJECT_ICON);
+                    }
+                    view["projectTone"] = json!(monogram_tone(&space.path));
+                }
                 view["branch"] = json!(chat.branch);
                 view["model"] = json!(model);
             }
@@ -782,6 +797,43 @@ impl GuestService {
         });
         Ok(RpcReply::Stream(stream.boxed()))
     }
+}
+
+/// The key the guest reads the project's artwork by, among the chat's pictures.
+const PROJECT_ICON: &str = "project-icon";
+
+/// Where a repo keeps its icon, as the desktop looks (`shell/project_icon.rs`),
+/// less the `.ico` files a guest can't be sent.
+const ICON_PATHS: &[&str] = &[
+    "public/apple-touch-icon.png",
+    "apple-touch-icon.png",
+    "public/favicon.svg",
+    "favicon.svg",
+    "public/favicon.png",
+    "public/icon.png",
+    "public/logo.png",
+    "favicon.png",
+    "app/icon.png",
+    "src/app/icon.png",
+    "src-tauri/icons/icon.png",
+    "assets/icon.png",
+    "src/assets/icon.png",
+];
+
+/// The project's artwork at its checkout's root (the folder holding `.git`).
+fn project_icon(folder: &Path) -> Option<String> {
+    let folder = folder.canonicalize().ok()?;
+    let root = folder.ancestors().find(|path| path.join(".git").exists()).unwrap_or(&folder);
+    ICON_PATHS
+        .iter()
+        .map(|path| root.join(path))
+        .find(|path| path.is_file())
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+/// The desktop monogram's palette entry: FNV-1a of the project's folder, mod 8.
+fn monogram_tone(folder: &str) -> u32 {
+    folder.bytes().fold(2166136261u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(16777619)) % 8
 }
 
 /// The share as `guest` sees it: the chat as text (tools as one-liners, no
@@ -1076,6 +1128,18 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
         }
+    }
+
+    #[test]
+    fn a_projects_icon_is_found_from_its_repos_root() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(repo.path().join(".git")).unwrap();
+        std::fs::create_dir_all(repo.path().join("app/sub")).unwrap();
+        assert_eq!(super::project_icon(&repo.path().join("app/sub")), None);
+        std::fs::create_dir_all(repo.path().join("public")).unwrap();
+        std::fs::write(repo.path().join("public/favicon.svg"), "<svg/>").unwrap();
+        let found = super::project_icon(&repo.path().join("app/sub")).unwrap();
+        assert!(found.ends_with("public/favicon.svg"), "{found}");
     }
 
     #[test]

@@ -5,6 +5,7 @@
   import { composerModel } from "@/features/composer/model";
   import { Icon } from "@/shared/components/icon";
   import { HarnessMark } from "@/shared/components/harness-mark";
+  import { ProjectIcon } from "../project-icon";
   import { StagedFiles } from "../staged-files";
 
   const { view } = chatModel;
@@ -72,7 +73,7 @@
   {#if $hint}
     <span class="hint">{$hint}</span>
   {:else}
-    {#if $view?.project}<span class="label"><Icon name="folder" /><span>{$view.project}</span></span>{/if}
+    {#if $view?.project}<span class="label"><ProjectIcon name={$view.project} icon={$view.projectIcon} tone={$view.projectTone ?? 0} /><span>{$view.project}</span></span>{/if}
     {#if $view?.branch}<span class="label"><Icon name="branch" /><span>{$view.branch}</span></span>{/if}
   {/if}
   <span class="spacer"></span>

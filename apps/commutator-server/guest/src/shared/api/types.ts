@@ -28,6 +28,9 @@ export type View = {
   queue?: Queued[];
   /** Under the composer, as the host's own shows them. Older engines send none. */
   project?: string | null;
+  /** The project's artwork, read as a picture by this key; else a monogram in `projectTone`. */
+  projectIcon?: string | null;
+  projectTone?: number;
   branch?: string | null;
   model?: string | null;
   /** The harness's slug (`claude-code`, `codex`…): its mark beside the model. */
