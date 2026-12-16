@@ -28,8 +28,8 @@ use commutator_proto::{
 };
 
 pub use snapshot::{
-    AppendHint, ComposerState, Entry, HostCapabilities, HostInfo, InputRequest, LiveStatus,
-    LocalEcho, PendingKind, PendingSend, QueueGate, QueueItem, RoomState, SecretRequest,
+    AppendHint, ComposerState, Entry, GuestFile, GuestRequest, GuestShare, HostCapabilities,
+    HostInfo, InputRequest, LiveStatus, LocalEcho, PendingKind, PendingSend, QueueGate, QueueItem, RoomState, SecretRequest,
     SessionSnapshot, SnapshotDelta, TranscriptLoad,
 };
 use transcript::{Dirty, Tracker};
@@ -95,6 +95,14 @@ impl SendRequest {
             ..Default::default()
         }
     }
+}
+
+/// A guest link just made: the address to hand the guest, and its end.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestLink {
+    pub url: String,
+    pub expires_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +183,7 @@ struct CoreState {
     grace_started: HashMap<String, i64>,
     queue_actions_pending: HashSet<String>,
     queue_error: Option<String>,
+    guest_share: Option<GuestShare>,
     last_submitted: Option<String>,
     transfer_progress: Option<f64>,
     hydrated: bool,
@@ -200,6 +209,8 @@ pub(crate) struct SessionCore {
     /// under it, so an older read can't land after a newer one.
     recompute_gate: Mutex<()>,
     view_attached: AtomicBool,
+    /// The guest link watch, while a view is attached.
+    guest_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     /// Last open/attach/detach (warm-set eviction order).
     touched_ms: std::sync::atomic::AtomicI64,
 }
@@ -243,6 +254,7 @@ impl SessionCore {
                 grace_started: HashMap::new(),
                 queue_actions_pending: HashSet::new(),
                 queue_error: None,
+                guest_share: None,
                 last_submitted: None,
                 transfer_progress: None,
                 hydrated: false,
@@ -253,6 +265,7 @@ impl SessionCore {
             composer: RwLock::new(composer),
             recompute_gate: Mutex::new(()),
             view_attached: AtomicBool::new(false),
+            guest_watch: Mutex::new(None),
             touched_ms: std::sync::atomic::AtomicI64::new(now_ms()),
         });
         // Coalesced republish for remote imports (a backfill of N rows costs
@@ -468,6 +481,7 @@ impl SessionCore {
                 .as_ref()
                 .map(|r| r.background_tasks.clone())
                 .unwrap_or_default(),
+            guest_share: st.guest_share.clone(),
         };
         let current = self.composer();
         next.revision = current.revision;
@@ -658,6 +672,7 @@ fn empty_composer(chat_id: &str) -> ComposerState {
         context_usage: None,
         transcript_load: TranscriptLoad::Ready,
         background: Vec::new(),
+        guest_share: None,
     }
 }
 
@@ -1022,6 +1037,9 @@ impl SessionHandle {
             && let Ok(client) = self.core.client()
         {
             self.core.recompute_composer(&client);
+        }
+        if attached != was {
+            self.follow_guest_share(attached);
         }
         if attached && !was {
             self.mark_seen();
@@ -1465,6 +1483,99 @@ impl SessionHandle {
                 Err(ClientError::HostUnavailable(message))
             }
         }
+    }
+
+    /// Follow the chat's guest link while it is on screen (`WatchGuestShare`):
+    /// the tray above the composer. A host without guest links refuses the
+    /// watch and the tray stays away.
+    fn follow_guest_share(&self, on: bool) {
+        let token = self.core.tasks.child_token();
+        if let Some(old) = std::mem::replace(&mut *lock(&self.core.guest_watch), on.then(|| token.clone())) {
+            old.cancel();
+        }
+        if !on {
+            self.core.update_state(|st| st.guest_share = None);
+            return;
+        }
+        let core = Arc::downgrade(&self.core);
+        crate::runtime::shared().spawn(async move {
+            loop {
+                let Some(stream) = (|| {
+                    let core = core.upgrade()?;
+                    let client = core.client().ok()?;
+                    let host = core.composer().host.device_id.clone();
+                    let params = serde_json::json!({ "chatId": core.chat_id });
+                    Some(async move { client.host_subscribe(&host, commutator_rpc::methods::WATCH_GUEST_SHARE, params).await })
+                })() else {
+                    return;
+                };
+                let stream = tokio::select! {
+                    _ = token.cancelled() => return,
+                    stream = stream => stream,
+                };
+                if let Ok(mut stream) = stream {
+                    loop {
+                        let item = tokio::select! {
+                            _ = token.cancelled() => return,
+                            item = stream.recv() => item,
+                        };
+                        let Some(item) = item else { break };
+                        // `{"share": view}`, `null` once the link is gone.
+                        let share = serde_json::from_value::<Option<GuestShare>>(item["share"].clone()).ok().flatten();
+                        let Some(core) = core.upgrade() else { return };
+                        core.update_state(|st| st.guest_share = share);
+                    }
+                }
+                // ponytail: retry every 5s while on screen, refused or dropped alike.
+                tokio::select! {
+                    _ = token.cancelled() => return,
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+                }
+            }
+        });
+    }
+
+    /// Open a guest link for this chat (its host's Labs must allow it): one
+    /// browser, 24 hours; a new link ends the old one. Returns the link.
+    pub async fn share_with_guest(&self) -> Result<GuestLink> {
+        let reply = self
+            .queue_rpc(
+                commutator_rpc::methods::SHARE_CHAT_WITH_GUEST,
+                serde_json::json!({ "chatId": self.core.chat_id }),
+            )
+            .await?;
+        serde_json::from_value(reply).map_err(|err| ClientError::HostUnavailable(err.to_string()))
+    }
+
+    /// End this chat's guest link.
+    pub async fn stop_guest_share(&self) -> Result<()> {
+        self.queue_rpc(
+            commutator_rpc::methods::STOP_GUEST_SHARE,
+            serde_json::json!({ "chatId": self.core.chat_id }),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Send one of the guest's waiting messages to the agent (as a queued
+    /// message), or dismiss it.
+    pub async fn resolve_guest_request(&self, id: &str, send: bool) -> Result<()> {
+        self.queue_rpc(
+            commutator_rpc::methods::RESOLVE_GUEST_REQUEST,
+            serde_json::json!({ "chatId": self.core.chat_id, "id": id, "send": send }),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Send the guest's messages as they come, without asking.
+    pub async fn set_guest_auto_send(&self, on: bool) -> Result<()> {
+        self.queue_rpc(
+            commutator_rpc::methods::SET_GUEST_AUTO_SEND,
+            serde_json::json!({ "chatId": self.core.chat_id, "on": on }),
+        )
+        .await
+        .map(drop)
     }
 
     /// Ask the host to stop one of [`ComposerState::background`]. `false`

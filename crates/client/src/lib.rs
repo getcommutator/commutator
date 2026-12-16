@@ -59,7 +59,8 @@ pub use commutator_proto::PreviewService;
 pub use error::ClientError;
 pub use events::{ClientEvent, ClientListener};
 pub use session::{
-    AppendHint, BusyPolicy, ComposerState, Entry, HostCapabilities, HostInfo, InputRequest,
+    AppendHint, BusyPolicy, ComposerState, Entry, GuestFile, GuestLink, GuestRequest, GuestShare,
+    HostCapabilities, HostInfo, InputRequest,
     LiveStatus, LocalEcho, OutgoingAttachment, PendingKind, PendingSend, QueueEditAction,
     QueueEditFinish, QueueEditLease, QueueEditStart, QueueGate, QueueItem, RoomState,
     SecretRequest, SendOutcome, SendRequest, SessionHandle, SessionSnapshot, SnapshotDelta,

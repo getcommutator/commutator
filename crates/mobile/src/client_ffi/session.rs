@@ -340,6 +340,35 @@ pub struct ComposerState {
     /// Processes the chat's agent left running, oldest first: "2 running"
     /// above the composer, each readable and stoppable.
     pub background: Vec<BackgroundTaskRow>,
+    /// The chat's guest link while one is open: the tray above the composer.
+    pub guest_share: Option<GuestShare>,
+}
+
+/// A chat's guest link as its owner sees it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GuestShare {
+    /// `None` until someone opens the link ("Guest link · not opened yet").
+    pub guest_name: Option<String>,
+    pub expires_at_ms: i64,
+    /// The guest's messages go to the agent as they come.
+    pub auto_send: bool,
+    /// What the guest wrote, waiting for Send or Dismiss, oldest first.
+    pub requests: Vec<GuestRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GuestRequest {
+    pub id: String,
+    pub text: String,
+    /// The names of the files the guest attached.
+    pub files: Vec<String>,
+}
+
+/// A guest link just made.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GuestLink {
+    pub url: String,
+    pub expires_at_ms: i64,
 }
 
 impl From<&zc::ComposerState> for ComposerState {
@@ -447,6 +476,20 @@ impl From<&zc::ComposerState> for ComposerState {
                     started_at_ms: t.started_at.timestamp_millis(),
                 })
                 .collect(),
+            guest_share: c.guest_share.as_ref().map(|g| GuestShare {
+                guest_name: g.guest_name.clone(),
+                expires_at_ms: g.expires_at,
+                auto_send: g.auto_send,
+                requests: g
+                    .requests
+                    .iter()
+                    .map(|r| GuestRequest {
+                        id: r.id.clone(),
+                        text: r.text.clone(),
+                        files: r.attachments.iter().map(|f| f.name.clone()).collect(),
+                    })
+                    .collect(),
+            }),
         }
     }
 }
@@ -781,6 +824,33 @@ impl SessionHandle {
             text: o.text,
             truncated: o.truncated,
         }))
+    }
+
+    /// Open a guest link for this chat: one browser, 24 hours; a new link
+    /// ends the old one. Fails with the host's reason (Labs off, not signed
+    /// in to a server).
+    pub async fn share_with_guest(&self) -> CoreResult<GuestLink> {
+        let inner = self.inner.clone();
+        let link = on_runtime(async move { inner.share_with_guest().await }).await?;
+        Ok(GuestLink { url: link.url, expires_at_ms: link.expires_at })
+    }
+
+    /// End this chat's guest link.
+    pub async fn stop_guest_share(&self) -> CoreResult<()> {
+        let inner = self.inner.clone();
+        on_runtime(async move { inner.stop_guest_share().await }).await
+    }
+
+    /// Send one of the guest's waiting messages to the agent, or dismiss it.
+    pub async fn resolve_guest_request(&self, id: String, send: bool) -> CoreResult<()> {
+        let inner = self.inner.clone();
+        on_runtime(async move { inner.resolve_guest_request(&id, send).await }).await
+    }
+
+    /// Send the guest's messages as they come.
+    pub async fn set_guest_auto_send(&self, on: bool) -> CoreResult<()> {
+        let inner = self.inner.clone();
+        on_runtime(async move { inner.set_guest_auto_send(on).await }).await
     }
 
     /// Remove a queued row (applied locally after the host acks).

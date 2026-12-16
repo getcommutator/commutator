@@ -371,6 +371,35 @@ pub struct ComposerState {
     pub transcript_load: TranscriptLoad,
     /// Processes the chat's agent left running, oldest first.
     pub background: Vec<commutator_proto::BackgroundTask>,
+    /// The chat's guest link while one is open and the chat is on screen.
+    pub guest_share: Option<GuestShare>,
+}
+
+/// A chat's guest link as its owner sees it (`WatchGuestShare`): who joined,
+/// until when, and what the guest wrote that waits for Send or Dismiss.
+#[derive(Debug, Clone, PartialEq, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestShare {
+    /// `None` until someone opens the link.
+    pub guest_name: Option<String>,
+    pub expires_at: i64,
+    #[serde(default)]
+    pub auto_send: bool,
+    #[serde(default)]
+    pub requests: Vec<GuestRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct GuestRequest {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<GuestFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct GuestFile {
+    pub name: String,
 }
 
 #[cfg(test)]
@@ -410,5 +439,23 @@ mod load_tests {
         assert_eq!(transcript_load(i), TranscriptLoad::Reconnecting);
         let i = LoadInputs { host_online: false, ..waiting() };
         assert_eq!(transcript_load(i), TranscriptLoad::HostAway);
+    }
+}
+
+#[cfg(test)]
+mod guest_share_tests {
+    use super::GuestShare;
+
+    #[test]
+    fn a_watch_item_reads_as_the_share_or_none() {
+        let item = serde_json::json!({ "share": {
+            "shareId": "s", "guestName": null, "expiresAt": 5, "autoSend": true,
+            "requests": [{ "id": "r", "text": "hi", "at": 1, "attachments": [{ "name": "a.png", "path": "/x" }] }],
+        }});
+        let share = serde_json::from_value::<Option<GuestShare>>(item["share"].clone()).unwrap().unwrap();
+        assert_eq!((share.guest_name, share.expires_at, share.auto_send), (None, 5, true));
+        assert_eq!(share.requests[0].attachments[0].name, "a.png");
+        let gone = serde_json::json!({ "share": null });
+        assert_eq!(serde_json::from_value::<Option<GuestShare>>(gone["share"].clone()).unwrap(), None);
     }
 }
