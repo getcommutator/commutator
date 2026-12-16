@@ -249,6 +249,8 @@ fun Composer(
     }
 
     Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
+        // The guest link tops the stack, as on the desktop.
+        c.guestShare?.let { GuestPanel(it, handle, model) }
         if (c.queue.isNotEmpty()) QueuePanel(c.queue, handle, editingId, onEdit = ::beginEdit)
         MentionSuggestions(draft, search = { q ->
             client.searchFiles(c.host.deviceId, c.chatId, null, q)

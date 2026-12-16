@@ -249,6 +249,21 @@ fun SessionScreen(
             }
         }
     }
+    val clipboard = LocalClipboardManager.current
+    // A new guest link (on the chat's host; one more person when shared already), copied and offered to the share sheet.
+    fun shareWithGuest() {
+        scope.launch {
+            try {
+                val link = handle.shareWithGuest()
+                clipboard.setText(AnnotatedString(link.url))
+                model.toast("Guest link copied: one browser, 24 hours")
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link.url)
+                context.startActivity(Intent.createChooser(send, null))
+            } catch (e: Exception) {
+                model.toast(guestError(e))
+            }
+        }
+    }
     fun openTerminal() = onOpenTerminal(chatId, model.terminals.tabs(chatId).firstOrNull { it.isLive }?.ref?.id)
     LaunchedEffect(chatId) {
         val which = openCompanion ?: return@LaunchedEffect
@@ -272,7 +287,6 @@ fun SessionScreen(
     val headerTitle = if (parentId != null) "Side chat" else composer.title
     val subtitle = parentTitle ?: composer.host.name?.let { "$project · $it" } ?: project
     var overflow by remember { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
 
     // Flat Material chrome: the header sits on the page and takes the
     // container tone once the transcript scrolls under it; the transcript
@@ -323,6 +337,14 @@ fun SessionScreen(
                             listOfNotNull(
                                 row?.let { r -> MenuAction(if (r.pinned) "Unpin" else "Pin", ZIcons.Pin) { model.setPinned(chatId, !r.pinned) } },
                                 MenuAction("Copy transcript", ZIcons.Copy) { transcript.frame?.let { clipboard.setText(AnnotatedString(it.plainText())) } },
+                                MenuAction(if (composer.guestShare != null) "Invite another guest" else "Share with guest", ZIcons.Person) { shareWithGuest() },
+                                if (composer.guestShare != null) {
+                                    MenuAction("Stop sharing with guests", ZIcons.Stop) {
+                                        scope.launch { runCatching { handle.stopGuestShare() }.onFailure { model.toast("Couldn't stop sharing: ${guestError(it)}") } }
+                                    }
+                                } else {
+                                    null
+                                },
                                 row?.let {
                                     MenuAction("Archive", ZIcons.Archive) {
                                         model.archive(chatId)
