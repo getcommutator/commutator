@@ -16,7 +16,7 @@
 </script>
 
 <header>
-  <img src="/icon.png" alt="">
+  <a href="/" target="_blank" rel="noopener" title="Commutator"><img src="/icon.png" alt="Commutator"></a>
   <h1>{$view?.title ?? "Shared chat"}</h1>
   <small title={direct ? "Straight to the host's computer, end to end encrypted" : undefined}>{status}</small>
 </header>
@@ -31,6 +31,9 @@
     gap: 10px;
     border-bottom: 1px solid var(--line);
 
+    & a {
+      display: flex;
+    }
     & img {
       width: 18px;
       height: 18px;
