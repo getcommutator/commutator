@@ -351,9 +351,12 @@ pub fn turn_ranges(checkpoints: &[Checkpoint]) -> Vec<TurnRange> {
         };
         // `files_changed` counts against the previous checkpoint in the same
         // checkout; it speaks for the turn only when that one is its start.
-        let previous_is_start = checkpoints[start_ix + 1..ix]
-            .iter()
-            .all(|c| c.cwd != end.cwd);
+        // A gap in the ids is a replaced end (a second Done drops the first):
+        // the count then is against that end, not the start.
+        let previous_is_start = end.id - start.id == (ix - start_ix) as u64
+            && checkpoints[start_ix + 1..ix]
+                .iter()
+                .all(|c| c.cwd != end.cwd);
         out.push(TurnRange {
             turn: end.turn,
             from: start.id,
@@ -548,6 +551,17 @@ mod tests {
             ..diff
         };
         assert!(TurnChanges::from_checkout_diff(&empty, ChangesSource::Tools).is_none());
+    }
+
+    #[test]
+    fn a_replaced_end_does_not_hide_the_turn() {
+        use CheckpointPhase::*;
+        // Ends 2 and 3 were replaced by 4; its 0 counts against end 3.
+        let checkpoints = vec![
+            checkpoint(1, 1, TurnStart, 100, None),
+            checkpoint(4, 1, TurnEnd, 160, Some(0)),
+        ];
+        assert!(!turn_ranges(&checkpoints)[0].unchanged);
     }
 
     #[test]
