@@ -1,6 +1,14 @@
 <script lang="ts" module>
   // Open tool lists by message, so one scrolled away and back stays open.
   const opened = new Set<string>();
+
+  // Opened as it was left, once: after that only the reader opens and closes
+  // it. Set on every frame, a reply streaming many frames a second would
+  // close it again before its toggle could say it was open.
+  function remembered(node: HTMLDetailsElement, id: string) {
+    node.open = opened.has(id);
+    node.addEventListener("toggle", () => (node.open ? opened.add(id) : opened.delete(id)));
+  }
 </script>
 
 <script lang="ts">
@@ -30,7 +38,7 @@
 {:else}
   <div class="msg">
     {#if m.tools?.length}
-      <details class="tools" open={opened.has(m.id)} ontoggle={(e) => (e.currentTarget.open ? opened.add(m.id) : opened.delete(m.id))}>
+      <details class="tools" use:remembered={m.id}>
         <summary>{m.tools.length === 1 ? "1 tool call" : m.tools.length + " tool calls"}</summary>
         <ol>{#each m.tools as tool}<li>{tool}</li>{/each}</ol>
       </details>
