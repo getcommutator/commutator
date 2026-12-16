@@ -1777,6 +1777,8 @@ pub struct Changes {
     scoped_inflight: Option<String>,
     scoped_task: Option<Task<()>>,
     scope_menu: Popup<()>,
+    /// The header strip's list of the diff's files, to jump to one.
+    files_menu: Popup<()>,
     ref_menu: Popup<RefMenu>,
     /// The ref menu's list scroll and rail. Lives outside [`RefMenu`] so the
     /// rail can reach it mutably while the card plays its exit.
@@ -1914,6 +1916,7 @@ impl Changes {
             scoped_inflight: None,
             scoped_task: None,
             scope_menu: Popup::default(),
+            files_menu: Popup::default(),
             ref_menu: Popup::default(),
             ref_menu_scroll: Default::default(),
             draft: None,
@@ -5265,7 +5268,125 @@ impl Changes {
             .into_any_element()
     }
 
-    fn render_header_strip(&self, theme: &Theme) -> Option<AnyElement> {
+    fn close_files_menu(&mut self, cx: &mut Context<Self>) {
+        if self.files_menu.begin_close() {
+            popover::reap_popup(cx, |changes: &mut Self| &mut changes.files_menu);
+        }
+    }
+
+    /// The diff's files, in diff order, each with its counts; a click
+    /// scrolls to it.
+    fn render_files_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let theme = &theme.for_popup();
+        let files = self.parsed.as_ref().map(|p| p.files.clone()).unwrap_or_default();
+        let current = self.row_ranges.iter().position(|range| range.contains(&self.nav_row()));
+        let rows = files.iter().enumerate().map(|(ix, file)| {
+            let (directory, name) = match file.path.rsplit_once('/') {
+                Some((directory, name)) => (Some(directory), name),
+                None => (None, file.path.as_str()),
+            };
+            let (additions, deletions) = (file.additions, file.deletions);
+            let path = file.path.clone();
+            popover::menu_row(theme, current == Some(ix), format!("changes-file-row-{ix}"))
+                .id(("changes-file-row", ix))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.focus_path = Some(path.clone());
+                    this.apply_focus();
+                    this.jumped = None;
+                    this.close_files_menu(cx);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(6.0))
+                        .font_family(theme.font_mono.clone())
+                        .text_size(px(12.0))
+                        .child(div().flex_none().child(SharedString::from(name.to_string())))
+                        .when_some(directory, |el, directory| {
+                            el.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(theme.text_muted)
+                                    .child(SharedString::from(format!("{directory}/"))),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .gap(px(6.0))
+                        .font_family(theme.font_mono.clone())
+                        .text_size(px(11.0))
+                        .child(div().text_color(add_color(theme)).child(format!("+{additions}")))
+                        .child(div().text_color(del_color(theme)).child(format!("−{deletions}"))),
+                )
+        });
+        popover::popover_card(theme)
+            .w(px(360.0))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_files_menu(cx)))
+            .child(
+                div()
+                    .id("changes-files-list")
+                    .max_h(px(420.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    fn render_header_strip(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let label = {
+            let parsed = self.parsed.as_ref()?;
+            scope_label(self.scope, parsed.file_count, self.base_ref.as_deref())
+        };
+        let trigger = div()
+            .id("changes-files-trigger")
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .cursor_pointer()
+            .text_color(theme.text_muted)
+            .hover(|el| el.text_color(theme.text))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.files_menu.get().is_some() {
+                    this.close_files_menu(cx);
+                } else {
+                    this.files_menu.open(());
+                }
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.0))
+                    .child(SharedString::from(label)),
+            )
+            .child(
+                crate::icons::icon(crate::icons::ALT_ARROW_DOWN)
+                    .size(px(11.0))
+                    .text_color(theme.text_muted.opacity(0.7)),
+            );
+        let trigger = if self.files_menu.get().is_some() {
+            let closing = self.files_menu.closing_since();
+            let menu = self.render_files_menu(theme, cx);
+            trigger
+                .relative()
+                .child(popover::anchored_menu_below_gap("changes-files-menu", menu, closing, 8.0))
+                .into_any_element()
+        } else {
+            trigger.into_any_element()
+        };
         let parsed = self.parsed.as_ref()?;
         Some(
             div()
@@ -5278,18 +5399,7 @@ impl Changes {
                 .px(px(Theme::SPACE_LG))
                 .border_b_1()
                 .border_color(crate::theme::hairline(0.06))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.0))
-                        .text_color(theme.text_muted)
-                        .child(SharedString::from(scope_label(
-                            self.scope,
-                            parsed.file_count,
-                            self.base_ref.as_deref(),
-                        ))),
-                )
+                .child(trigger)
                 .child(
                     div()
                         .font_family(theme.font_mono.clone())
@@ -6377,7 +6487,7 @@ impl Render for Changes {
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .children(self.render_header_strip(&theme))
+                            .children(self.render_header_strip(&theme, cx))
                             .child(
                                 div()
                                     .relative()
