@@ -2010,7 +2010,7 @@ fn paint_find(
         };
         let in_row = find.current.as_ref().is_some_and(|(row, _)| {
             key.strip_prefix(row.as_ref())
-                .is_some_and(|rest| rest.starts_with([':', '-']))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '-']))
         });
         for range in super::selection::find_ranges(text, &find.needle) {
             let current = in_row && find.current.as_ref().is_some_and(|(_, k)| *k == find.seen);

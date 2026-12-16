@@ -1829,7 +1829,20 @@ pub struct Changes {
     /// while the top is unchanged, the next jump starts from that row (it
     /// sits below the sticky header, past the top).
     jumped: Option<(usize, gpui::ListOffset)>,
+    /// ⌘F over the diff's unfolded lines.
+    find: Option<DiffFind>,
     _observe: Subscription,
+}
+
+/// The diff's open search.
+struct DiffFind {
+    input: Entity<crate::composer::ComposerInput>,
+    _events: Subscription,
+    /// Each match: its row, its line's selection key, and which of that
+    /// line's matches it is — the painter's `current`.
+    matches: Vec<(usize, std::sync::Arc<str>, usize)>,
+    current: Option<usize>,
+    return_focus: Option<FocusHandle>,
 }
 
 /// The scope menu's submenus.
@@ -1944,6 +1957,7 @@ impl Changes {
             selection_scope: format!("diff-view-{}-", cx.entity_id()),
             selection_focus: cx.focus_handle(),
             jumped: None,
+            find: None,
             _observe: observe,
         }
     }
@@ -1983,6 +1997,230 @@ impl Changes {
         self.focus_path = Some(path);
         self.apply_focus();
         cx.notify();
+    }
+
+    fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_some() {
+            self.close_find(window, cx);
+            return;
+        }
+        let input = cx.new(|cx| {
+            crate::composer::ComposerInput::new("Find in diff", cx).with_single_line()
+        });
+        let events = cx.subscribe(&input, |this, _, event, cx| {
+            if matches!(event, crate::composer::ComposerInputEvent::Edited) {
+                this.recount_find(true, cx);
+            }
+        });
+        window.focus(&gpui::Focusable::focus_handle(input.read(cx), cx), cx);
+        self.find = Some(DiffFind {
+            input,
+            _events: events,
+            matches: Vec::new(),
+            current: None,
+            return_focus: window.focused(cx),
+        });
+        cx.notify();
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(find) = self.find.take() {
+            render::set_find(cx.entity_id().as_u64(), None);
+            window.focus(&find.return_focus.unwrap_or(self.selection_focus.clone()), cx);
+            cx.notify();
+        }
+    }
+
+    /// Search the rows afresh (a new query, or the diff changed under it):
+    /// from the first match on a new query, else staying on the same one.
+    // ponytail: folded files are not searched; they have no rows.
+    fn recount_find(&mut self, new_query: bool, cx: &mut Context<Self>) {
+        let Some(find) = self.find.as_ref() else {
+            return;
+        };
+        let needle = find.input.read(cx).text().to_string();
+        let mut matches = Vec::new();
+        if let Some(parsed) = &self.parsed {
+            let scope = &self.selection_scope;
+            let line_at = |file: u32, hunk: u32, line: u32| {
+                parsed
+                    .files
+                    .get(file as usize)?
+                    .hunks
+                    .get(hunk as usize)?
+                    .lines
+                    .get(line as usize)
+                    .filter(|line| line.kind != LineKind::Meta)
+            };
+            for (row_ix, row) in self.rows.iter().enumerate() {
+                let lanes: [(Option<u32>, &str); 2] = match *row {
+                    DiffRow::Line { line, .. } => [(Some(line), "u"), (None, "")],
+                    DiffRow::SplitLine { left, right, .. } => [(left, "o"), (right, "n")],
+                    _ => continue,
+                };
+                let (DiffRow::Line { file, hunk, .. } | DiffRow::SplitLine { file, hunk, .. }) =
+                    *row
+                else {
+                    continue;
+                };
+                for (slot, lane) in lanes {
+                    let Some(line) = slot.and_then(|slot| line_at(file, hunk, slot)) else {
+                        continue;
+                    };
+                    let count = crate::markdown::selection::find_ranges(&line.text, &needle).len();
+                    if count > 0 {
+                        let key = selection_key(
+                            scope,
+                            lane,
+                            format_args!("{file}:{hunk}:{}", slot.unwrap_or_default()),
+                        );
+                        matches.extend((0..count).map(|k| (row_ix, key.clone(), k)));
+                    }
+                }
+            }
+        }
+        let find = self.find.as_mut().expect("checked above");
+        let previous = find.current.and_then(|ix| find.matches.get(ix)).cloned();
+        find.current = if new_query {
+            (!matches.is_empty()).then_some(0)
+        } else {
+            previous
+                .and_then(|m| matches.iter().position(|other| *other == m))
+                .or((!matches.is_empty()).then_some(0))
+        };
+        find.matches = matches;
+        self.show_find_match(new_query, cx);
+    }
+
+    /// The next (or previous) match, wrapping.
+    fn step_find(&mut self, back: bool, cx: &mut Context<Self>) {
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        let (Some(current), count) = (find.current, find.matches.len()) else {
+            return;
+        };
+        find.current = Some(if back {
+            (current + count - 1) % count
+        } else {
+            (current + 1) % count
+        });
+        self.show_find_match(true, cx);
+    }
+
+    /// Hand the query to the painter and, if `reveal`, scroll the current
+    /// match into view below the sticky file header.
+    fn show_find_match(&mut self, reveal: bool, cx: &mut Context<Self>) {
+        let Some(find) = self.find.as_ref() else {
+            return;
+        };
+        let needle = find.input.read(cx).text().to_string();
+        let current = find.current.and_then(|ix| find.matches.get(ix)).cloned();
+        render::set_find(
+            cx.entity_id().as_u64(),
+            (!needle.is_empty()).then(|| {
+                let painted = current.as_ref().map(|(_, key, k)| (SharedString::from(key.to_string()), *k));
+                (needle, painted, Theme::of(cx).warning)
+            }),
+        );
+        if reveal && let Some((row, _, _)) = current {
+            let viewport = self.list.viewport_bounds();
+            let shown = self.list.bounds_for_item(row).is_some_and(|bounds| {
+                bounds.top() >= viewport.top() + px(FILE_HEADER_HEIGHT)
+                    && bounds.bottom() <= viewport.bottom()
+            });
+            if !shown {
+                // A few lines of context above, clear of the sticky header.
+                self.list.scroll_to(gpui::ListOffset {
+                    item_ix: row.saturating_sub(4),
+                    offset_in_item: px(0.0),
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_find_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let find = self.find.as_ref()?;
+        let tally = match (find.current, find.matches.len()) {
+            (Some(ix), total) => format!("{}/{}", ix + 1, total),
+            (None, _) if !find.input.read(cx).text().is_empty() => "No results".into(),
+            _ => String::new(),
+        };
+        let button = |id: &'static str, icon: &'static str, size: f32, tip: &'static str| {
+            div()
+                .id(id)
+                .size(px(18.0))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(crate::theme::ink(0.09)))
+                .tooltip(crate::settings::widgets::text_tooltip(tip))
+                .child(crate::icons::icon(icon).size(px(size)).text_color(theme.text_muted))
+        };
+        Some(
+            div()
+                .id("changes-find")
+                .absolute()
+                .top(px(8.0))
+                .right(px(12.0))
+                .w(px(272.0))
+                .h(px(32.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .pl(px(8.0))
+                .pr(px(12.0))
+                .rounded(px(Theme::CONTROL_RADIUS))
+                .bg(theme.surface_raised)
+                .border_1()
+                .border_color(theme.border)
+                .text_size(px(12.0))
+                .text_color(theme.text)
+                .occlude()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                // Enter / Shift+Enter reach the input as its Submit and
+                // Newline actions (bindings run before key listeners).
+                .capture_action(cx.listener(|this, _: &crate::composer::Submit, _, cx| {
+                    cx.stop_propagation();
+                    this.step_find(false, cx)
+                }))
+                .capture_action(cx.listener(|this, _: &crate::composer::Newline, _, cx| {
+                    cx.stop_propagation();
+                    this.step_find(true, cx)
+                }))
+                .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                    let ks = &event.keystroke;
+                    let shortcut = crate::terminal::view::app_shortcut(&ks.modifiers);
+                    match ks.key.as_str() {
+                        "escape" => this.close_find(window, cx),
+                        "f" if shortcut => this.close_find(window, cx),
+                        "g" if shortcut => {
+                            this.step_find(crate::terminal::view::search_back(&ks.modifiers), cx)
+                        }
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                }))
+                .child(div().flex_1().min_w_0().overflow_hidden().child(find.input.clone()))
+                .child(div().flex_none().text_color(theme.text_muted).child(tally))
+                .child(
+                    button("changes-find-prev", crate::icons::ALT_ARROW_UP, 14.0, "Previous match (Shift+Enter)")
+                        .on_click(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
+                )
+                .child(
+                    button("changes-find-next", crate::icons::ALT_ARROW_DOWN, 14.0, "Next match (Enter)")
+                        .on_click(cx.listener(|this, _, _, cx| this.step_find(false, cx))),
+                )
+                .child(
+                    button("changes-find-close", crate::icons::CLOSE, 12.0, "Close (Esc)")
+                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The row keyboard navigation reads as current: the last jump's
@@ -3260,6 +3498,7 @@ impl Changes {
         {
             self.list.scroll_to_reveal_item(start);
         }
+        self.recount_find(false, cx);
         cx.notify();
     }
 
@@ -6482,6 +6721,7 @@ impl Render for Changes {
                 DiffPhase::List => {
                     if self.parsed.is_some() {
                         let sticky_header = self.render_sticky_file_header(&theme, cx);
+                        let find_bar = self.render_find_bar(&theme, cx);
                         div()
                             .flex_1()
                             .min_h_0()
@@ -6506,9 +6746,19 @@ impl Render for Changes {
                                             let keystroke = &event.keystroke;
                                             // Only the diff's own focus: a
                                             // comment draft's input bubbles here.
-                                            if !this.selection_focus.is_focused(window)
-                                                || keystroke.modifiers.modified()
+                                            if !this.selection_focus.is_focused(window) {
+                                                return;
+                                            }
+                                            if keystroke.key == "f"
+                                                && crate::terminal::view::app_shortcut(
+                                                    &keystroke.modifiers,
+                                                )
                                             {
+                                                this.toggle_find(window, cx);
+                                                cx.stop_propagation();
+                                                return;
+                                            }
+                                            if keystroke.modifiers.modified() {
                                                 return;
                                             }
                                             match keystroke.key.as_str() {
@@ -6539,7 +6789,12 @@ impl Render for Changes {
                                         }
                                     })
                                     // Painted first: this frame's diff lines
-                                    // re-register in document order after it.
+                                    // re-register in document order after it,
+                                    // stamped with this pane's surface (its
+                                    // own find wash).
+                                    .child(render::selection_frame_reset_for(
+                                        cx.entity_id().as_u64(),
+                                    ))
                                     .child(render::selection_surface_reset(
                                         self.selection_scope.clone(),
                                     ))
@@ -6548,7 +6803,8 @@ impl Render for Changes {
                                             .size_full()
                                             .with_sizing_behavior(gpui::ListSizingBehavior::Auto),
                                     )
-                                    .when_some(sticky_header, |el, header| el.child(header)),
+                                    .when_some(sticky_header, |el, header| el.child(header))
+                                    .children(find_bar),
                             )
                             .into_any_element()
                     } else {
