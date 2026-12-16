@@ -2742,15 +2742,23 @@ impl Changes {
         }
     }
 
+    /// Yes or No only: unlike a pull request's, a file whose diff moved on
+    /// since it was ticked reads as not viewed (the agent changed it again).
+    // ponytail: the old mark stays stored, so a file the agent puts back
+    // to the diff that was ticked reads Viewed again.
     fn viewed_state(&self, file_ix: usize, cx: &mut App) -> crate::pull_request_viewed::Viewed {
+        use crate::pull_request_viewed::Viewed;
         let Some(parsed) = &self.parsed else {
-            return crate::pull_request_viewed::Viewed::No;
+            return Viewed::No;
         };
         match (parsed.files.get(file_ix), parsed.hashes.get(file_ix)) {
             (Some(file), Some(&hash)) => {
-                crate::pull_request_viewed::state(cx, &parsed.viewed_key, &file.path, hash)
+                match crate::pull_request_viewed::state(cx, &parsed.viewed_key, &file.path, hash) {
+                    Viewed::Yes => Viewed::Yes,
+                    Viewed::No | Viewed::Changed => Viewed::No,
+                }
             }
-            _ => crate::pull_request_viewed::Viewed::No,
+            _ => Viewed::No,
         }
     }
 
@@ -4145,8 +4153,7 @@ impl Changes {
                 )
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                     cx.stop_propagation();
-                    // A Changed file ticks again against what it is now.
-                    let viewed = state != crate::pull_request_viewed::Viewed::Yes;
+                    let viewed = state == crate::pull_request_viewed::Viewed::No;
                     this.set_viewed(ix, viewed, event.modifiers().shift, cx);
                 }))
             })
