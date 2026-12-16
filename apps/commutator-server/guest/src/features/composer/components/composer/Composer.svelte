@@ -14,6 +14,11 @@
   let drop = $state(false);
   let area: HTMLTextAreaElement, picker: HTMLInputElement, form: HTMLFormElement;
 
+  // How full the chat's context is, when its agent says.
+  const used = $derived($view?.context?.tokens ?? 0);
+  const size = $derived($view?.context?.window ?? 0);
+  const fill = $derived($view?.context?.tokens != null && size > 0 ? used / size : null);
+
   const ready = $derived($staged.every((f) => f.state === "done"));
   const can = $derived(!!(text.trim() || $staged.length) && ready && !sending);
 
@@ -57,10 +62,26 @@
     <button type="button" class="attach" title="Attach images or files" aria-label="Attach" onclick={() => picker.click()}><Icon name="paperclip" /></button>
     <input type="file" multiple hidden bind:this={picker} onchange={() => { add(picker.files); picker.value = ""; }}>
     <span class="spacer"></span>
+    {#if $view?.model}<span class="model">{$view.model}</span>{/if}
     <button class="send" title="Send (Enter)" aria-label="Send" disabled={!can}><Icon name="send" /></button>
   </div>
 </form>
-<p class="hint">{$hint || ($view?.autoSend ? "Goes straight to the agent" : "The host reads it first")}</p>
+<!-- The desktop composer's footer: where the chat works, and how full its context is. -->
+<div class="footer">
+  {#if $hint}
+    <span class="hint">{$hint}</span>
+  {:else}
+    {#if $view?.project}<span class="label"><Icon name="folder" /><span>{$view.project}</span></span>{/if}
+    {#if $view?.branch}<span class="label"><Icon name="branch" /><span>{$view.branch}</span></span>{/if}
+  {/if}
+  <span class="spacer"></span>
+  {#if fill != null}
+    <span class="context" class:warn={fill >= 0.75} class:full={fill >= 0.9} title="{used.toLocaleString()} of {size.toLocaleString()} tokens of context">
+      <svg width="16" height="16" viewBox="0 0 16 16"><circle class="track" cx="8" cy="8" r="6" /><circle cx="8" cy="8" r="6" pathLength="100" stroke-dasharray="{Math.min(fill, 1) * 100} 100" /></svg>
+      {Math.round(fill * 100)}%
+    </span>
+  {/if}
+</div>
 
 <style lang="postcss">
   .composer {
@@ -134,15 +155,71 @@
       opacity: 0.35;
     }
   }
-  .hint {
-    position: relative;
-    z-index: 1;
-    margin: 8px 18px 0;
+  .model {
+    min-width: 0;
     font-size: 12px;
+    font-weight: 500;
     color: var(--faint);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .footer {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    margin: 6px 4px 0 10px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--faint);
+    white-space: nowrap;
+  }
+  .hint,
+  .label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px 0 0;
+
+    & span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+  /* The desktop's 16px ring: a faint track under the arc from twelve o'clock. */
+  .context {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--muted);
+
+    & svg {
+      transform: rotate(-90deg);
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+    }
+    & .track {
+      stroke: var(--faint);
+      opacity: 0.25;
+    }
+    &.warn {
+      color: var(--warning);
+    }
+    &.full {
+      color: var(--caution);
+    }
   }
   @supports (corner-shape: squircle) {
     .composer {

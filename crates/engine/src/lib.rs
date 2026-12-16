@@ -536,7 +536,11 @@ impl EngineCore {
             .serve_streams(commutator_rpc::stream::SERVICE, Arc::new(DirectRpc(service.clone())));
         if let Some(labs) = self.sessions.labs() {
             labs.guest_links().set_server(url, device_id);
-            config.guest = Some(Arc::new(guest_links::GuestService { labs, rpc: service.clone() }));
+            config.guest = Some(Arc::new(guest_links::GuestService {
+                labs,
+                rpc: service.clone(),
+                workspace: self.workspace.clone(),
+            }));
         }
         commutator_rpc::HostRelay::spawn(config, service, on_nudge)
     }

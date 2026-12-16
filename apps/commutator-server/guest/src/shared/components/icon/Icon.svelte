@@ -1,6 +1,6 @@
 <script lang="ts" module>
   const icons = import.meta.glob<string>("./icons/*.svg", { query: "?raw", import: "default", eager: true });
-  export type IconName = "user" | "clock" | "trash" | "close" | "paperclip" | "send";
+  export type IconName = "user" | "clock" | "trash" | "close" | "paperclip" | "send" | "folder" | "branch";
 </script>
 
 <script lang="ts">

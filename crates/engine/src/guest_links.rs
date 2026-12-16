@@ -392,10 +392,13 @@ fn save(path: &Path, shares: &[Share]) -> std::io::Result<()> {
 }
 
 /// What a guest link's browser may call, and nothing else.
+#[derive(Clone)]
 pub struct GuestService {
     pub labs: Arc<Labs>,
     /// The engine's own service, called as this device (for the transcript).
     pub rpc: Arc<dyn RpcService>,
+    /// The chat's row: its project, branch and model under the guest's composer.
+    pub workspace: crate::WorkspaceHost,
 }
 
 #[derive(Deserialize)]
@@ -487,7 +490,7 @@ impl RpcService for GuestService {
                 let (sdp, channel) = commutator_preview::guest::answer(&p.sdp)
                     .await
                     .map_err(|error| failed(&format!("No direct connection: {error}")))?;
-                let service: Arc<dyn RpcService> = Arc::new(GuestService { labs: self.labs.clone(), rpc: self.rpc.clone() });
+                let service: Arc<dyn RpcService> = Arc::new(self.clone());
                 tokio::spawn(commutator_rpc::serve_connection(service, channel.outgoing, channel.incoming));
                 RpcReply::value(&json!({ "sdp": sdp }))
             }
@@ -555,8 +558,25 @@ impl GuestService {
             Ok(RpcReply::Stream(waiting)) => waiting,
             _ => futures::stream::pending().boxed(),
         };
+        // The chat's model ids by label, from its harness's catalog.
+        let harness = self.workspace.chat(&share.chat_id).ok().flatten().and_then(|chat| chat.config).map(|c| c.harness);
+        let labels: HashMap<String, String> = match harness {
+            Some(harness) => match self.rpc.handle(methods::LIST_MODELS, json!({ "harness": harness })).await {
+                Ok(RpcReply::Value(models)) => models
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| Some((m["id"].as_str()?.to_owned(), m["label"].as_str()?.to_owned())))
+                    .collect(),
+                _ => HashMap::new(),
+            },
+            None => HashMap::new(),
+        };
         struct State {
             labs: Arc<Labs>,
+            workspace: crate::WorkspaceHost,
+            labels: HashMap<String, String>,
+            context: Value,
             session: String,
             transcript: futures::stream::BoxStream<'static, Value>,
             waiting: futures::stream::BoxStream<'static, Value>,
@@ -570,6 +590,9 @@ impl GuestService {
         }
         let state = State {
             labs: self.labs.clone(),
+            workspace: self.workspace.clone(),
+            labels,
+            context: Value::Null,
             session,
             transcript,
             waiting,
@@ -588,6 +611,7 @@ impl GuestService {
                     item = state.transcript.next() => {
                         let mut item = item?;
                         state.opened |= item.get("reset").is_some();
+                        state.context = item["contextUsage"].clone();
                         if let Some(window) = item.as_object_mut().and_then(|object| object.remove("window")) {
                             state.older = window["start"].as_u64().is_some_and(|start| start > 0);
                         }
@@ -615,6 +639,7 @@ impl GuestService {
                             _ = &mut settle => break,
                             item = state.transcript.next() => {
                                 let mut item = item?;
+                                state.context = item["contextUsage"].clone();
                                 if let Some(window) = item.as_object_mut().and_then(|object| object.remove("window")) {
                                     state.older = window["start"].as_u64().is_some_and(|start| start > 0);
                                 }
@@ -633,6 +658,14 @@ impl GuestService {
             let (mut view, images) = guest_view(&share, &state.entries, &mut state.sent);
             view["queue"] = json!(state.queue);
             view["older"] = json!(state.older);
+            view["context"] = state.context.clone();
+            if let Some(chat) = state.workspace.chat(&share.chat_id).ok().flatten() {
+                let space = chat.space_id.as_deref().and_then(|id| state.workspace.space(id).ok().flatten());
+                let model = chat.config.and_then(|c| c.model).map(|id| state.labels.get(&id).cloned().unwrap_or(id));
+                view["project"] = json!(space.as_ref().map(|s| s.display_name()));
+                view["branch"] = json!(chat.branch);
+                view["model"] = json!(model);
+            }
             state.labs.guest_links().set_images(&share.chat_id, images);
             Some((view, state))
         });

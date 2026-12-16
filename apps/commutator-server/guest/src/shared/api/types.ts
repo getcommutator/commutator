@@ -26,6 +26,11 @@ export type View = {
   messages: Message[];
   requests: Request[];
   queue?: Queued[];
+  /** Under the composer, as the host's own shows them. Older engines send none. */
+  project?: string | null;
+  branch?: string | null;
+  model?: string | null;
+  context?: { tokens: number | null; window: number | null } | null;
   /** The window leaves out older messages. */
   older?: boolean;
   /** The first view of a watch: `messages` is all of them. After it,
