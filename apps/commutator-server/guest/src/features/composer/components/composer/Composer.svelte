@@ -4,6 +4,7 @@
   import { chatModel } from "@/features/chat/model";
   import { composerModel } from "@/features/composer/model";
   import { Icon } from "@/shared/components/icon";
+  import { HarnessMark } from "@/shared/components/harness-mark";
   import { StagedFiles } from "../staged-files";
 
   const { view } = chatModel;
@@ -62,7 +63,7 @@
     <button type="button" class="attach" title="Attach images or files" aria-label="Attach" onclick={() => picker.click()}><Icon name="paperclip" /></button>
     <input type="file" multiple hidden bind:this={picker} onchange={() => { add(picker.files); picker.value = ""; }}>
     <span class="spacer"></span>
-    {#if $view?.model}<span class="model">{$view.model}</span>{/if}
+    {#if $view?.model}<span class="model">{#if $view.harness}<HarnessMark harness={$view.harness} />{/if}<span>{$view.model}</span></span>{/if}
     <button class="send" title="Send (Enter)" aria-label="Send" disabled={!can}><Icon name="send" /></button>
   </div>
 </form>
@@ -156,6 +157,9 @@
     }
   }
   .model {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     min-width: 0;
     font-size: 12px;
     font-weight: 500;

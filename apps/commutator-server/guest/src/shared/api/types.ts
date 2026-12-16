@@ -30,6 +30,8 @@ export type View = {
   project?: string | null;
   branch?: string | null;
   model?: string | null;
+  /** The harness's slug (`claude-code`, `codex`…): its mark beside the model. */
+  harness?: string | null;
   context?: { tokens: number | null; window: number | null } | null;
   /** The window leaves out older messages. */
   older?: boolean;

@@ -770,7 +770,9 @@ impl GuestService {
             view["context"] = state.context.clone();
             if let Some(chat) = state.workspace.chat(&share.chat_id).ok().flatten() {
                 let space = chat.space_id.as_deref().and_then(|id| state.workspace.space(id).ok().flatten());
-                let model = chat.config.and_then(|c| c.model).map(|id| state.labels.get(&id).cloned().unwrap_or(id));
+                let harness = chat.config.as_ref().map(|c| c.harness.as_str());
+                let model = chat.config.as_ref().and_then(|c| c.model.clone()).map(|id| state.labels.get(&id).cloned().unwrap_or(id));
+                view["harness"] = json!(harness);
                 view["project"] = json!(space.as_ref().map(|s| s.display_name()));
                 view["branch"] = json!(chat.branch);
                 view["model"] = json!(model);
