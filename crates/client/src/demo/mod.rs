@@ -1077,6 +1077,33 @@ impl DemoHost {
         }
         tokio::time::sleep(Duration::from_millis(60)).await;
         match method {
+            // ponytail: shooting the guest tray only (`COMMUTATOR_DEMO_GUESTS=1`):
+            // chat-veil shared with two guests, one message each waiting.
+            m::WATCH_GUEST_SHARE
+                if std::env::var_os("COMMUTATOR_DEMO_GUESTS").is_some()
+                    && params["chatId"].as_str() == Some("chat-veil") =>
+            {
+                let until = now_ms() + 20 * 60 * 60 * 1000;
+                let share = serde_json::json!({ "share": {
+                    "shareId": "demo-share", "guestName": "Renat, Ann", "expiresAt": until, "autoSend": false,
+                    "guests": [
+                        { "id": "g1", "name": "Renat", "expiresAt": until },
+                        { "id": "g2", "name": "Ann", "expiresAt": until - 3 * 60 * 60 * 1000 },
+                    ],
+                    "requests": [
+                        { "id": "r1", "text": "Can you also run the Linux job?", "at": now_ms(), "guest": "g1", "name": "Renat" },
+                        { "id": "r2", "text": "Here's the crash from my phone", "at": now_ms(), "guest": "g2", "name": "Ann",
+                          "attachments": [{ "name": "crash.png", "path": "/demo/crash.png" }] },
+                    ],
+                }});
+                let (tx, rx) = tokio::sync::mpsc::channel(1);
+                let cancel = self.cancel_token();
+                crate::runtime::shared().spawn(async move {
+                    let _ = tx.send(share).await;
+                    cancel.cancelled().await;
+                });
+                Ok(crate::host_stream::HostStream::Local(rx))
+            }
             m::SUBSCRIBE_TERMINAL => {
                 let id = params["terminalId"].as_str().unwrap_or_default();
                 let after = params["afterSeq"].as_u64().unwrap_or(0);

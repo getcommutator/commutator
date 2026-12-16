@@ -30,6 +30,9 @@ class MainActivity : ComponentActivity() {
         // Rig switches: this activity is exported, so a release build ignores them.
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val rig = extras.takeIf { debuggable }
+        // The demo's chat-veil shared with two guests (`--ez demo-guests true`), as iOS's
+        // SIMCTL_CHILD_COMMUTATOR_DEMO_GUESTS=1: the core reads it from the environment.
+        if (rig?.getBoolean("demo-guests") == true) android.system.Os.setenv("COMMUTATOR_DEMO_GUESTS", "1", true)
         model.boot(
             LaunchOptions(
                 demo = extras?.getBoolean("demo") == true,

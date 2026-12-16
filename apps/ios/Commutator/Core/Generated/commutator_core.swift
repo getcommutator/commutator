@@ -3692,8 +3692,8 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     func setViewAttached(attached: Bool) 
     
     /**
-     * Open a guest link for this chat: one browser, 24 hours; a new link
-     * ends the old one. Fails with the host's reason (Labs off, not signed
+     * Open a guest link for this chat: one browser, 24 hours; each new link
+     * is for one more person. Fails with the host's reason (Labs off, not signed
      * in to a server).
      */
     func shareWithGuest() async throws  -> GuestLink
@@ -4112,8 +4112,8 @@ open func setViewAttached(attached: Bool)  {try! rustCall() {
 }
     
     /**
-     * Open a guest link for this chat: one browser, 24 hours; a new link
-     * ends the old one. Fails with the host's reason (Labs off, not signed
+     * Open a guest link for this chat: one browser, 24 hours; each new link
+     * is for one more person. Fails with the host's reason (Labs off, not signed
      * in to a server).
      */
 open func shareWithGuest()async throws  -> GuestLink  {
@@ -24688,7 +24688,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_commutator_mobile_checksum_method_sessionhandle_set_view_attached() != 42435) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_commutator_mobile_checksum_method_sessionhandle_share_with_guest() != 41279) {
+    if (uniffi_commutator_mobile_checksum_method_sessionhandle_share_with_guest() != 61086) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_sessionhandle_stop_background_task() != 39990) {
