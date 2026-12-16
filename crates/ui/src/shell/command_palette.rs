@@ -254,6 +254,7 @@ enum Command {
     Settings,
     Theme(AppearanceMode),
     ArchiveThread,
+    OpenThreadWindow,
 }
 
 impl Command {
@@ -266,6 +267,7 @@ impl Command {
             Self::Theme(AppearanceMode::Light) => "Switch to light theme",
             Self::Theme(AppearanceMode::Dark) => "Switch to dark theme",
             Self::ArchiveThread => "Archive thread",
+            Self::OpenThreadWindow => "Open thread in new window",
         }
     }
 
@@ -276,6 +278,7 @@ impl Command {
             Self::Settings => icons::SETTINGS,
             Self::Theme(mode) => mode.icon(),
             Self::ArchiveThread => icons::ARCHIVE_MINIMALISTIC,
+            Self::OpenThreadWindow => icons::LUCIDE_SQUARE_ARROW_OUT_UP_RIGHT,
         }
     }
 }
@@ -640,11 +643,16 @@ impl Shell {
         };
         let query = palette.search.read(cx).text().trim().to_lowercase();
         let can_archive = self.state.read(cx).archivable_selected_chat().is_some();
+        // A focused chat outside a thread window can open in one.
+        let can_open_window = !self.thread_window && self.state.read(cx).selected_chat.is_some();
         let commands = |section| {
+            let window = Command::OpenThreadWindow;
+            let window = (can_open_window && matches_query(&query, window.label())).then_some(window);
             PaletteSection::new(
                 section,
                 commands_for(&query, Theme::of(cx).appearance.is_dark(), can_archive)
                     .into_iter()
+                    .chain(window)
                     .map(RowKind::Command),
             )
         };
@@ -880,6 +888,7 @@ impl Shell {
             RowKind::Command(Command::Settings) => self.open_last_settings(cx),
             RowKind::Command(Command::Theme(_)) => unreachable!(),
             RowKind::Command(Command::ArchiveThread) => self.archive_selected_chat(cx),
+            RowKind::Command(Command::OpenThreadWindow) => self.open_selected_chat_window(cx),
             RowKind::Chat(id) => self.open_chat(id, cx),
             RowKind::File { path, is_dir } => {
                 self.open_palette_path(path, is_dir, None, window, cx)
@@ -929,6 +938,7 @@ impl Shell {
             Command::NewProject => ShortcutId::NewProject,
             Command::Settings => return Some(crate::settings::badge_combo("mod-,")),
             Command::ArchiveThread => ShortcutId::ArchiveSession,
+            Command::OpenThreadWindow => ShortcutId::OpenChatWindow,
             Command::Theme(_) => return None,
         };
         let combo = self.settings.keymap.get(id);

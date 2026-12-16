@@ -135,7 +135,8 @@ actions!(
         OpenSettings,
         NextSession,
         PrevSession,
-        ArchiveSession
+        ArchiveSession,
+        OpenChatWindow
     ]
 );
 
@@ -521,6 +522,14 @@ pub fn apply_keymap(
         KeyBinding::new(
             &valid_or_default(&keymap.archive_session, "mod-shift-a"),
             ArchiveSession,
+            None,
+        ),
+        KeyBinding::new(
+            &valid_or_default(
+                &keymap.open_chat_window,
+                ShortcutId::OpenChatWindow.default_combo(),
+            ),
+            OpenChatWindow,
             None,
         ),
         KeyBinding::new(
@@ -2789,6 +2798,17 @@ impl Shell {
             _composer_events: composer_events,
             _transcript_events: transcript_events,
             _transcript_invalidation: transcript_invalidation,
+        }
+    }
+
+    /// The open chat in a window of its own (shortcut, command palette). A
+    /// thread window already is one, and the new-chat canvas has no chat yet.
+    pub(crate) fn open_selected_chat_window(&mut self, cx: &mut Context<Self>) {
+        if self.thread_window {
+            return;
+        }
+        if let Some(chat_id) = self.state.read(cx).selected_chat.clone() {
+            crate::open_thread_window(chat_id, cx);
         }
     }
 
@@ -13677,6 +13697,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ArchiveSession, _, cx| {
                 if matches!(this.route, Route::Chat) && !this.overlay_owns_keyboard(cx) {
                     this.archive_selected_chat(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenChatWindow, _, cx| {
+                if matches!(this.route, Route::Chat) && !this.overlay_owns_keyboard(cx) {
+                    this.open_selected_chat_window(cx)
                 }
             }))
             // A jump routes back to chat itself, so Settings is not a dead

@@ -455,7 +455,8 @@ fn group(id: ShortcutId) -> &'static str {
         | ShortcutId::NewSession
         | ShortcutId::NextSession
         | ShortcutId::PrevSession
-        | ShortcutId::ArchiveSession => "Sessions",
+        | ShortcutId::ArchiveSession
+        | ShortcutId::OpenChatWindow => "Sessions",
         ShortcutId::JumpSession(_) => "Jump to session",
     }
 }
