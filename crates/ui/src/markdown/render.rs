@@ -2132,7 +2132,9 @@ pub fn selection_frame_reset_for(surface: u64) -> impl IntoElement {
 fn selection_scope(key: &str) -> &str {
     // Panes beside the transcript keep their own entries, cleared by their
     // own `selection_surface_reset`, not by a transcript's frame reset.
-    if key.starts_with("md-preview-") || key.starts_with("diff-view-") {
+    // Diff code (`…diff-view-{lane}|…`) may sit inside a page's own prefix,
+    // which then also clears it.
+    if key.starts_with("md-preview-") || key.contains("diff-view-") {
         key.split_once('|').map_or("", |(scope, _)| scope)
     } else {
         ""
@@ -4797,6 +4799,15 @@ mod tests {
         cache.retain_rows(&std::collections::HashSet::new());
         assert!(cache.flats.is_empty());
         assert!(cache.code.is_empty());
+    }
+
+    #[test]
+    fn diff_columns_are_separate_selection_scopes() {
+        let old = selection_scope("diff-view-3-o|1:0:2");
+        assert_eq!(old, "diff-view-3-o");
+        assert_ne!(old, selection_scope("diff-view-3-n|1:0:2"));
+        assert_eq!(selection_scope("pr-detail-7-diff-view-u|4"), "pr-detail-7-diff-view-u");
+        assert_eq!(selection_scope("row-1:0"), "");
     }
 
     #[test]

@@ -1818,7 +1818,7 @@ pub struct Changes {
     focus_path: Option<String>,
     /// The file last ticked or unticked Viewed, which a shift-click extends from.
     last_viewed: Option<usize>,
-    /// `diff-view-{entity}|`: the prefix of this pane's text-selection keys.
+    /// `diff-view-{entity}-`: the prefix of this pane's text-selection keys.
     selection_scope: String,
     /// Taken on a press in the diff, so ⌘C reaches the copy handler (a
     /// selection leaves no input focused).
@@ -1934,7 +1934,7 @@ impl Changes {
             turns_scroll: Default::default(),
             focus_path: None,
             last_viewed: None,
-            selection_scope: format!("diff-view-{}|", cx.entity_id()),
+            selection_scope: format!("diff-view-{}-", cx.entity_id()),
             selection_focus: cx.focus_handle(),
             _observe: observe,
         }
@@ -3849,7 +3849,7 @@ impl Changes {
                     return gpui::Empty.into_any_element();
                 };
                 let emphasis = line_emphasis(lines, line as usize);
-                let select = selection_key(&self.selection_scope, file, hunk, line, "u");
+                let select = selection_key(&self.selection_scope, "u", format_args!("{file}:{hunk}:{line}"));
                 let Some(line) = lines.get(line as usize) else {
                     return gpui::Empty.into_any_element();
                 };
@@ -3964,7 +3964,11 @@ impl Changes {
                             code_width,
                             Some(code_scroll.slot(if old { "old" } else { "new" })),
                             if old { slots.0 } else { slots.1 }.map(|slot| {
-                                selection_key(&scope, file, hunk, slot, if old { "o" } else { "n" })
+                                selection_key(
+                                    &scope,
+                                    if old { "o" } else { "n" },
+                                    format_args!("{file}:{hunk}:{slot}"),
+                                )
                             }),
                         )
                     })
@@ -5487,10 +5491,11 @@ pub(crate) fn hunk_header_row(header: &str, unchanged: Option<u32>, theme: &Them
         .into_any_element()
 }
 
-/// A diff line's text-selection key: unique within the pane and stable while
-/// rows fold and scroll. `scope` is the pane's `diff-view-{entity}|` prefix.
-fn selection_key(scope: &str, file: u32, hunk: u32, line: u32, side: &str) -> std::sync::Arc<str> {
-    format!("{scope}{file}:{hunk}:{line}:{side}").into()
+/// A diff line's text-selection key. `scope` is the pane's prefix; `lane`
+/// is the column (`u`nified, `o`ld, `n`ew) — each lane is its own selection
+/// scope, so a drag in split mode stays in the column it started in.
+pub(crate) fn selection_key(scope: &str, lane: &str, id: impl std::fmt::Display) -> std::sync::Arc<str> {
+    format!("{scope}{lane}|{id}").into()
 }
 
 /// The only part of a diff row allowed to exceed its viewport. The outer
@@ -5610,6 +5615,7 @@ pub(crate) fn readonly_scrolled_diff_line(
     text_width: f32,
     scroll: &gpui::ScrollHandle,
     row: usize,
+    select: Option<&str>,
 ) -> AnyElement {
     diff_line_row(
         line,
@@ -5625,7 +5631,7 @@ pub(crate) fn readonly_scrolled_diff_line(
             handle: scroll.clone(),
             id: format!("pr-code-{row}").into(),
         }),
-        None,
+        select.map(|scope| selection_key(scope, "u", row)),
     )
 }
 
@@ -5640,6 +5646,7 @@ pub(crate) fn readonly_split_line(
     text_width: f32,
     scroll: &gpui::ScrollHandle,
     row: usize,
+    select: Option<&str>,
 ) -> AnyElement {
     let width = DiffCodeWidth::Scrollable(DiffHorizontalMetrics {
         max_text_width: text_width,
@@ -5671,7 +5678,7 @@ pub(crate) fn readonly_split_line(
                         handle: scroll.clone(),
                         id: format!("pr-split-code-{row}-{old}").into(),
                     }),
-                    None,
+                    select.map(|scope| selection_key(scope, if old { "o" } else { "n" }, row)),
                 )
             })
             .unwrap_or_else(split_filler);

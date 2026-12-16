@@ -889,6 +889,7 @@ impl PullRequestDetailPage {
             return div().into_any_element();
         };
         let text_width = self.code_text_width(&theme, window);
+        let select = format!("{}diff-view-", self.selection_prefix);
         let gutter = diff.gutter;
         let rows = &diff.rows;
         // The last new-side line before a hunk, within its file.
@@ -923,6 +924,7 @@ impl PullRequestDetailPage {
                         text_width,
                         &self.review.horizontal,
                         index,
+                        Some(&select),
                     )
                 })
             }
@@ -956,6 +958,7 @@ impl PullRequestDetailPage {
                         text_width,
                         &self.review.horizontal,
                         index,
+                        Some(&select),
                     )
                 })
             }
@@ -1598,7 +1601,12 @@ impl PullRequestDetailPage {
                     cx,
                 ))
             } else {
-                el.child(crate::overscroll::overscroll(
+                // Painted first: this frame's code lines re-register after it.
+                el.child(crate::markdown::render::selection_surface_reset(format!(
+                    "{}diff-view-",
+                    self.selection_prefix
+                )))
+                .child(crate::overscroll::overscroll(
                     "pr-code-overscroll",
                     crate::overscroll::OverscrollSource::List(self.review.list.clone()),
                     gpui::list(
