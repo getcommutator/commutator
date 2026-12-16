@@ -1823,6 +1823,10 @@ pub struct Changes {
     /// Taken on a press in the diff, so ⌘C reaches the copy handler (a
     /// selection leaves no input focused).
     selection_focus: FocusHandle,
+    /// The row the last keyboard jump went to, and the scroll top it left:
+    /// while the top is unchanged, the next jump starts from that row (it
+    /// sits below the sticky header, past the top).
+    jumped: Option<(usize, gpui::ListOffset)>,
     _observe: Subscription,
 }
 
@@ -1936,6 +1940,7 @@ impl Changes {
             last_viewed: None,
             selection_scope: format!("diff-view-{}-", cx.entity_id()),
             selection_focus: cx.focus_handle(),
+            jumped: None,
             _observe: observe,
         }
     }
@@ -1975,6 +1980,87 @@ impl Changes {
         self.focus_path = Some(path);
         self.apply_focus();
         cx.notify();
+    }
+
+    /// The row keyboard navigation reads as current: the last jump's
+    /// target while the view hasn't moved since, else the top row.
+    fn nav_row(&self) -> usize {
+        let top = self.list.logical_scroll_top();
+        match self.jumped {
+            Some((row, at)) if at.item_ix == top.item_ix && at.offset_in_item == top.offset_in_item => {
+                row
+            }
+            _ => top.item_ix,
+        }
+    }
+
+    /// `j`/`k`: next/previous hunk; `n`/`p`: next/previous file. A hunk
+    /// lands below the sticky file header rather than under it.
+    fn jump(&mut self, hunk: bool, forward: bool, cx: &mut Context<Self>) {
+        let is_target = |row: &DiffRow| {
+            if hunk {
+                matches!(row, DiffRow::HunkHeader { .. })
+            } else {
+                matches!(row, DiffRow::FileHeader { .. })
+            }
+        };
+        let line = diff_line_height(Theme::of(cx));
+        let top = self.list.logical_scroll_top();
+        let current = self.nav_row();
+        let candidates: Vec<usize> = if forward {
+            (current + 1..self.rows.len()).filter(|&ix| is_target(&self.rows[ix])).collect()
+        } else {
+            (0..current.min(self.rows.len())).rev().filter(|&ix| is_target(&self.rows[ix])).collect()
+        };
+        // A target already where the jump would put it (a file's first hunk
+        // under its header) is skipped, so every press moves.
+        let Some((target, offset)) = candidates
+            .into_iter()
+            .map(|target| (target, self.jump_offset(target, hunk, line)))
+            .find(|(_, offset)| {
+                offset.item_ix != top.item_ix || offset.offset_in_item != top.offset_in_item
+            })
+        else {
+            return;
+        };
+        self.list.scroll_to(offset);
+        self.jumped = Some((target, self.list.logical_scroll_top()));
+        cx.notify();
+    }
+
+    /// Where a jump to `target` scrolls: a file header to the top; a hunk
+    /// below the sticky file header, backing off through the (uniform
+    /// height) line rows above it — a file's first hunk shows its header.
+    fn jump_offset(&self, target: usize, hunk: bool, line: f32) -> gpui::ListOffset {
+        let (mut ix, mut above) = (target, 0.0);
+        while hunk && above < FILE_HEADER_HEIGHT && ix > 0 {
+            match self.rows[ix - 1] {
+                DiffRow::FileHeader { .. } => {
+                    ix -= 1;
+                    above = FILE_HEADER_HEIGHT;
+                    break;
+                }
+                DiffRow::Line { .. } | DiffRow::SplitLine { .. } => {
+                    ix -= 1;
+                    above += line;
+                }
+                _ => break,
+            }
+        }
+        gpui::ListOffset {
+            item_ix: ix,
+            offset_in_item: px((above - FILE_HEADER_HEIGHT).max(0.0)),
+        }
+    }
+
+    /// `v`: tick or untick Viewed on the file being read.
+    fn toggle_current_viewed(&mut self, cx: &mut Context<Self>) {
+        let row = self.nav_row();
+        let Some(file_ix) = self.row_ranges.iter().position(|range| range.contains(&row)) else {
+            return;
+        };
+        let viewed = self.viewed_state(file_ix, cx) != crate::pull_request_viewed::Viewed::Yes;
+        self.set_viewed(file_ix, viewed, false, cx);
     }
 
     fn apply_focus(&mut self) {
@@ -6305,6 +6391,27 @@ impl Render for Changes {
                                             window.focus(&this.selection_focus, cx)
                                         }),
                                     )
+                                    .on_key_down(cx.listener(
+                                        |this, event: &gpui::KeyDownEvent, window, cx| {
+                                            let keystroke = &event.keystroke;
+                                            // Only the diff's own focus: a
+                                            // comment draft's input bubbles here.
+                                            if !this.selection_focus.is_focused(window)
+                                                || keystroke.modifiers.modified()
+                                            {
+                                                return;
+                                            }
+                                            match keystroke.key.as_str() {
+                                                "j" => this.jump(true, true, cx),
+                                                "k" => this.jump(true, false, cx),
+                                                "n" => this.jump(false, true, cx),
+                                                "p" => this.jump(false, false, cx),
+                                                "v" => this.toggle_current_viewed(cx),
+                                                _ => return,
+                                            }
+                                            cx.stop_propagation();
+                                        },
+                                    ))
                                     .on_key_down(|event: &gpui::KeyDownEvent, _, cx| {
                                         let keystroke = &event.keystroke;
                                         if keystroke.key == "c"
