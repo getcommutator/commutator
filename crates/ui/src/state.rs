@@ -824,6 +824,10 @@ pub struct AppState {
     viewport_id: String,
     viewport_focused: bool,
     focus_task: Option<Task<()>>,
+    /// A thread window's state: it rides the main window's engine connection
+    /// (`follow`) and never bootstraps or respawns one of its own.
+    follower: bool,
+    _follow: Option<gpui::Subscription>,
     transcript_task: Option<Task<()>>,
     change_requests: ChangeRequestClientState,
     change_request_tasks: HashMap<ChangeRequestWatchKey, Task<()>>,
@@ -937,6 +941,8 @@ impl AppState {
             engine_losses: Vec::new(),
             reconnect_task: None,
             viewport_id: uuid::Uuid::new_v4().to_string(),
+            follower: false,
+            _follow: None,
             viewport_focused: false,
             focus_task: None,
             transcript_task: None,
@@ -2596,6 +2602,10 @@ impl AppState {
     /// Kick off (or retry) the engine bootstrap: probe → connect-or-embed on
     /// tokio, then attach subscriptions. Safe to call again after `Failed`.
     pub fn bootstrap(state: Entity<AppState>, config: EngineBootConfig, cx: &mut App) {
+        // ponytail: a thread window's Retry or runtime switch does nothing; the main window owns the engine.
+        if state.read(cx).follower {
+            return;
+        }
         let data_dir = config.data_dir.clone();
         state.update(cx, |s, cx| {
             s.connection = ConnectionStatus::Connecting;
@@ -2610,6 +2620,38 @@ impl AppState {
             cx.notify();
         });
         Self::connect(state, config, cx);
+    }
+
+    /// A thread window's state, showing `chat_id`: it shares `main`'s engine
+    /// connection, re-attaching whenever `main` attaches a new one (reconnect,
+    /// runtime switch), and has its own selection and viewport.
+    pub fn follow(main: &Entity<AppState>, chat_id: String, cx: &mut App) -> Entity<AppState> {
+        use gpui::AppContext as _;
+        cx.new(|cx: &mut Context<AppState>| {
+            let mut state = AppState::new();
+            state.follower = true;
+            state.auto_selected = true;
+            {
+                let main = main.read(cx);
+                state.data_dir = main.data_dir.clone();
+                state.boot_config = main.boot_config.clone();
+            }
+            state._follow = Some(cx.observe(main, |state: &mut AppState, main, cx| {
+                state.follow_engine(&main, cx)
+            }));
+            state.follow_engine(main, cx);
+            state.select_chat(Some(chat_id), cx);
+            state
+        })
+    }
+
+    fn follow_engine(&mut self, main: &Entity<AppState>, cx: &mut Context<Self>) {
+        let Some(handle) = main.read(cx).engine.clone() else {
+            return;
+        };
+        if !self.engine.as_ref().is_some_and(|own| own.same_connection(&handle)) {
+            self.attach_engine(handle, cx);
+        }
     }
 
     /// The next engine exit is the shell's doing (it stops the engine to
@@ -2642,6 +2684,12 @@ impl AppState {
         self.queue_task = None;
         self.change_request_tasks.clear();
         self.focus_task = None;
+        // The main window's state reconnects; `follow` re-attaches this one.
+        if self.follower {
+            self.connection = ConnectionStatus::Connecting;
+            cx.notify();
+            return;
+        }
         let Some(delay) = respawn else {
             let log = config.data_dir.join("logs").join("commutator-engine.log");
             tracing::error!(
@@ -4326,6 +4374,40 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
         }
+    }
+
+    #[gpui::test]
+    fn a_thread_window_rides_the_main_connection_and_follows_a_new_one(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let engine = || {
+            let (out, _requests) = tokio::sync::mpsc::channel(16);
+            let (_replies, inbound) = tokio::sync::mpsc::channel(16);
+            EngineHandle::from_test_client(commutator_rpc::RpcClient::new(out, inbound))
+        };
+        let first = engine();
+        let main = cx.new(|_| AppState::new());
+        main.update(cx, |state, _| state.set_test_engine(first.clone()));
+        let child = cx.update(|cx| AppState::follow(&main, "a".into(), cx));
+        child.read_with(cx, |child, _| {
+            assert!(child.engine().is_some_and(|own| own.same_connection(&first)));
+            assert_eq!(child.selected_chat.as_deref(), Some("a"));
+        });
+        // The main window reconnects: the thread window moves to the new connection.
+        let second = engine();
+        main.update(cx, |state, cx| {
+            state.set_test_engine(second.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        child.read_with(cx, |child, _| {
+            assert!(child.engine().is_some_and(|own| own.same_connection(&second)));
+        });
     }
 
     #[gpui::test]

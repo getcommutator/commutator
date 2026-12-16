@@ -158,7 +158,7 @@ pub fn run_app(config: UiConfig) {
     // around the still-running engine — zed does the same via `on_reopen`
     // (crates/zed/src/main.rs `app.on_reopen`).
     app.on_reopen(|cx| {
-        if cx.windows().is_empty()
+        if main_shell(cx).is_none()
             && let Some(reopen) = cx.try_global::<ReopenState>()
         {
             let (state, boot) = (reopen.state.clone(), reopen.boot.clone());
@@ -491,7 +491,7 @@ async fn record_frames(
 /// Bring Commutator forward, reopening the main window first if ⌘W closed it.
 pub(crate) fn activate_main_window(cx: &mut App) {
     cx.activate(true);
-    if cx.windows().is_empty()
+    if main_shell(cx).is_none()
         && let Some(reopen) = cx.try_global::<ReopenState>()
     {
         let (state, boot) = (reopen.state.clone(), reopen.boot.clone());
@@ -499,15 +499,51 @@ pub(crate) fn activate_main_window(cx: &mut App) {
     }
 }
 
+/// The main window's shell, not a thread window's.
+fn main_shell(cx: &App) -> Option<gpui::WindowHandle<shell::Shell>> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<shell::Shell>())
+        .find(|window| window.read(cx).is_ok_and(|shell| !shell.thread_window))
+}
+
+/// Open `chat_id` in a window of its own: the chat with its panes and
+/// terminal, the sidebar collapsed, over the main window's engine connection.
+pub(crate) fn open_thread_window(chat_id: String, cx: &mut App) {
+    let Some(reopen) = cx.try_global::<ReopenState>() else {
+        return;
+    };
+    let (main, boot) = (reopen.state.clone(), reopen.boot.clone());
+    let state = state::AppState::follow(&main, chat_id, cx);
+    let bounds = Bounds::centered(None, size(px(1000.), px(800.)), cx);
+    let options = WindowOptions {
+        window_min_size: Some(size(px(700.), px(500.))),
+        ..main_window_options(bounds, None, cx)
+    };
+    let opened = cx.open_window(options, move |window, cx| {
+        window.set_rem_size(px(typography::font_size(cx).pixels()));
+        appearance::observe_window(window, cx).detach();
+        let shell = cx.new(|cx| shell::Shell::new_thread_window(state, boot, cx));
+        let weak_shell = shell.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak_shell
+                .update(cx, |shell, cx| shell.prepare_window_close(cx))
+                .unwrap_or(true)
+        });
+        shell
+    });
+    if let Err(error) = opened {
+        tracing::error!(%error, "could not open a thread window");
+        return;
+    }
+    appearance::reapply_window_background(cx);
+}
+
 /// A clicked banner: bring Commutator forward on its chat or settings destination,
 /// reopening the main window first if ⌘W closed it.
 fn open_notification_target(target: String, state: &gpui::Entity<state::AppState>, cx: &mut App) {
     activate_main_window(cx);
-    let shell = cx
-        .windows()
-        .into_iter()
-        .find_map(|window| window.downcast::<shell::Shell>());
-    match shell {
+    match main_shell(cx) {
         Some(shell) => {
             let _ = shell.update(cx, |shell, window, cx| {
                 window.activate_window();
@@ -602,58 +638,7 @@ fn open_main_window(
     let (bounds, display_id) = restored_main_window_bounds(cx);
     let handle = cx
         .open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                display_id,
-                window_min_size: Some(size(px(900.), px(600.))),
-                // `kind` is deliberately left at its default `WindowKind::Normal`
-                // (gpui platform.rs WindowOptions::default), which on macOS maps
-                // to `NSNormalWindowLevel` (gpui_macos window.rs) — same as zed's
-                // main window. Nothing here raises the window level or touches
-                // presentation options; the "menu bar never appears" symptom came
-                // from the missing `set_menus` call (nil `NSApp.mainMenu`), not
-                // from window kind/level, and `appears_transparent` only affects
-                // the titlebar, not the menu bar.
-                // macOS: frameless-inset chrome like the original Electron app
-                // (`titleBarStyle: "hiddenInset"`, traffic lights at 14,15 —
-                // feature-inventory §1.1). The strip is custom-drawn. Windows
-                // still needs a native title for taskbar previews and Alt+Tab. On
-                // Linux/Windows `appears_transparent` hides the system titlebar
-                // for our custom-drawn chrome; harmless where unsupported.
-                titlebar: Some(TitlebarOptions {
-                    title: cfg!(target_os = "windows").then(|| "Commutator".into()),
-                    appears_transparent: true,
-                    // Native lights are 14px tall: top 14 → center 21, matching
-                    // the 38px titlebar row with 4px top-only content padding.
-                    traffic_light_position: Some(gpui::point(px(14.), px(14.))),
-                }),
-                // Our own titlebar strip drags the window (WindowControlArea::
-                // Drag + start_window_move) — mark the content view app-owned
-                // so AppKit neither dead-zones the strip nor delays clicks.
-                app_owns_titlebar_drag: true,
-                // Linux: request client-side decorations — commutator draws its own
-                // unified titlebar and (under CSD) its own caption buttons
-                // (shell.rs `render_linux_caption_controls`). Leaving this unset
-                // requests SERVER decorations, which stacked a compositor
-                // titlebar on top of the app's chrome under sway/KDE, while
-                // compositors without SSD support (GNOME) went client-side
-                // anyway — frameless, and before the shell drew caption buttons,
-                // with no window controls at all. The compositor can still
-                // override via xdg-decoration negotiation; the shell re-resolves
-                // what to draw every frame.
-                window_decorations: cfg!(target_os = "linux")
-                    .then_some(gpui::WindowDecorations::Client),
-                // Frosted shell (macOS): blur the desktop behind the window; the
-                // shell paints its frost surface translucent so the sidebar reads
-                // as glass (shell.rs root). Elsewhere blur support is compositor
-                // roulette — stay opaque.
-                // One source of truth with the re-apply loop in `appearance::apply`
-                // — if these two ever disagree, vibrancy dies on the first theme
-                // change and never comes back.
-                window_background: theme::Theme::of(cx).window_background_appearance(),
-                app_id: Some("commutator".into()),
-                ..Default::default()
-            },
+            main_window_options(bounds, display_id, cx),
             move |window, cx| {
                 window.set_rem_size(px(typography::font_size(cx).pixels()));
                 // React to the user flipping macOS between light and dark. Detached:
@@ -685,4 +670,63 @@ fn open_main_window(
     // attached; re-pushing it here means a window is never left opaque.
     appearance::reapply_window_background(cx);
     handle
+}
+
+fn main_window_options(
+    bounds: Bounds<gpui::Pixels>,
+    display_id: Option<gpui::DisplayId>,
+    cx: &App,
+) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
+        window_min_size: Some(size(px(900.), px(600.))),
+        // `kind` is deliberately left at its default `WindowKind::Normal`
+        // (gpui platform.rs WindowOptions::default), which on macOS maps
+        // to `NSNormalWindowLevel` (gpui_macos window.rs) — same as zed's
+        // main window. Nothing here raises the window level or touches
+        // presentation options; the "menu bar never appears" symptom came
+        // from the missing `set_menus` call (nil `NSApp.mainMenu`), not
+        // from window kind/level, and `appears_transparent` only affects
+        // the titlebar, not the menu bar.
+        // macOS: frameless-inset chrome like the original Electron app
+        // (`titleBarStyle: "hiddenInset"`, traffic lights at 14,15 —
+        // feature-inventory §1.1). The strip is custom-drawn. Windows
+        // still needs a native title for taskbar previews and Alt+Tab. On
+        // Linux/Windows `appears_transparent` hides the system titlebar
+        // for our custom-drawn chrome; harmless where unsupported.
+        titlebar: Some(TitlebarOptions {
+            title: cfg!(target_os = "windows").then(|| "Commutator".into()),
+            appears_transparent: true,
+            // Native lights are 14px tall: top 14 → center 21, matching
+            // the 38px titlebar row with 4px top-only content padding.
+            traffic_light_position: Some(gpui::point(px(14.), px(14.))),
+        }),
+        // Our own titlebar strip drags the window (WindowControlArea::
+        // Drag + start_window_move) — mark the content view app-owned
+        // so AppKit neither dead-zones the strip nor delays clicks.
+        app_owns_titlebar_drag: true,
+        // Linux: request client-side decorations — commutator draws its own
+        // unified titlebar and (under CSD) its own caption buttons
+        // (shell.rs `render_linux_caption_controls`). Leaving this unset
+        // requests SERVER decorations, which stacked a compositor
+        // titlebar on top of the app's chrome under sway/KDE, while
+        // compositors without SSD support (GNOME) went client-side
+        // anyway — frameless, and before the shell drew caption buttons,
+        // with no window controls at all. The compositor can still
+        // override via xdg-decoration negotiation; the shell re-resolves
+        // what to draw every frame.
+        window_decorations: cfg!(target_os = "linux")
+            .then_some(gpui::WindowDecorations::Client),
+        // Frosted shell (macOS): blur the desktop behind the window; the
+        // shell paints its frost surface translucent so the sidebar reads
+        // as glass (shell.rs root). Elsewhere blur support is compositor
+        // roulette — stay opaque.
+        // One source of truth with the re-apply loop in `appearance::apply`
+        // — if these two ever disagree, vibrancy dies on the first theme
+        // change and never comes back.
+        window_background: theme::Theme::of(cx).window_background_appearance(),
+        app_id: Some("commutator".into()),
+        ..Default::default()
+    }
 }

@@ -223,6 +223,7 @@ const CHAT_MENU_ROW_TAB: u8 = 5; // and the three tab rows after it
 const CHAT_MENU_ROW_SLEEP: u8 = 12;
 const CHAT_MENU_ROW_GUEST: u8 = 13;
 const CHAT_MENU_ROW_GUEST_STOP: u8 = 14;
+const CHAT_MENU_ROW_WINDOW: u8 = 15;
 
 impl ChatMenuPage {
     /// The submenu a chat-menu row opens on hover, by its hover key.
@@ -1959,6 +1960,9 @@ enum PendingExit {
 
 pub struct Shell {
     state: Entity<AppState>,
+    /// A thread window (`new_thread_window`): starts with the sidebar collapsed,
+    /// saves no settings, and leaves chimes, banners and onboarding to the main window.
+    pub(crate) thread_window: bool,
     sidebar_pane: Entity<SidebarPane>,
     transcript: Entity<Transcript>,
     composer: Entity<Composer>,
@@ -2552,6 +2556,7 @@ impl Shell {
         });
         Self {
             state,
+            thread_window: false,
             sidebar_pane,
             transcript,
             composer,
@@ -2787,6 +2792,19 @@ impl Shell {
         }
     }
 
+    /// A thread window's shell, over a `AppState::follow` state.
+    pub fn new_thread_window(
+        state: Entity<AppState>,
+        boot: EngineBootConfig,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut shell = Self::new(state, boot, cx);
+        shell.thread_window = true;
+        shell.onboarding_pending = None;
+        shell.settings.sidebar_collapsed = true;
+        shell
+    }
+
     // ---- splash ----
 
     fn on_state_changed(&mut self, state: &Entity<AppState>, cx: &mut Context<Self>) {
@@ -2882,7 +2900,8 @@ impl Shell {
         // A row's first appearance seeds the baseline silently (boot/replay).
         // Pending sends consume completion changes silently, while questions
         // still ring immediately. Output settings do not affect the baseline.
-        {
+        // The main window chimes for every chat; a thread window would double it.
+        if !self.thread_window {
             let now = Utc::now();
             type Ping = (
                 String,
@@ -3000,7 +3019,10 @@ impl Shell {
                     .is_some_and(|key| !self.harness_update_seen.contains(&key))
             })
         };
-        if has_unseen_harness_update && self.harness_update_banner_task.is_none() {
+        if has_unseen_harness_update
+            && self.harness_update_banner_task.is_none()
+            && !self.thread_window
+        {
             self.harness_update_banner_task = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 this.update(cx, |this, cx| {
@@ -5307,6 +5329,11 @@ impl Shell {
     /// Publish this view's working copy to the central settings store. The
     /// store owns the single debounce task and the only production writer.
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        // ponytail: a thread window's layout (collapsed sidebar, pane widths) is its own and
+        // unsaved; persist per-window layout if people want thread windows restored.
+        if self.thread_window {
+            return;
+        }
         self.settings.appearance = crate::appearance::mode(cx);
         self.settings.git_history_columns = crate::history::configured_columns(cx);
         self.settings.git_history_column_widths = crate::history::configured_column_widths(cx);
@@ -10990,6 +11017,20 @@ impl Shell {
                                     .text_color(theme.text_muted),
                             )
                             .child(SharedString::from("Archive"));
+                    let window_id = chat_id.clone();
+                    let new_window =
+                        popover::menu_row(&theme, false, format!("chat-menu-window-{chat_id}"))
+                            .id("chat-menu-window")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.close_chat_menu(cx);
+                                crate::open_thread_window(window_id.clone(), cx);
+                            }))
+                            .child(
+                                icon(icons::LUCIDE_SQUARE_ARROW_OUT_UP_RIGHT)
+                                    .size(px(16.0))
+                                    .text_color(theme.text_muted),
+                            )
+                            .child(SharedString::from("Open in New Window"));
                     let sleep = self.render_chat_sleep_row(&chat_id, sleep_open, &theme, cx);
                     let copy = self.render_chat_copy_trigger(&chat_id, copy_open, &theme, cx);
                     self.refresh_guest_links_lab(cx);
@@ -11018,6 +11059,7 @@ impl Shell {
                         std::iter::once(self.chat_menu_hover_row(CHAT_MENU_ROW_GUEST, row, cx)).chain(stop)
                     });
                     menu.child(self.chat_menu_hover_row(CHAT_MENU_ROW_PIN, pin, cx))
+                        .child(self.chat_menu_hover_row(CHAT_MENU_ROW_WINDOW, new_window, cx))
                         .child(self.chat_menu_hover_row(CHAT_MENU_ROW_SLEEP, sleep, cx))
                         .child(self.chat_menu_hover_row(CHAT_MENU_ROW_ARCHIVE, archive, cx))
                         .child(self.chat_menu_hover_row(CHAT_MENU_ROW_COPY, copy, cx))
