@@ -1834,6 +1834,9 @@ pub struct Changes {
     /// Files' new-side text, read to expand unchanged gaps; per parse.
     file_texts: HashMap<String, Arc<Vec<String>>>,
     file_text_task: Option<Task<()>>,
+    revert_task: Option<Task<()>>,
+    /// A file whose Revert was clicked once: the second click reverts it.
+    confirm_revert: Option<usize>,
     _observe: Subscription,
 }
 
@@ -1963,6 +1966,8 @@ impl Changes {
             find: None,
             file_texts: HashMap::new(),
             file_text_task: None,
+            revert_task: None,
+            confirm_revert: None,
             _observe: observe,
         }
     }
@@ -3214,6 +3219,106 @@ impl Changes {
         }));
     }
 
+    /// Only the working tree is written back: other scopes' new side is a
+    /// commit, a checkpoint or a branch tip.
+    // ponytail: added, deleted and renamed files have no Revert yet (it
+    // would delete or recreate the file).
+    fn revertable(&self, file: &FileDiff) -> bool {
+        self.scope == DiffScope::WorkingTree && file.status == FileStatus::Modified && !file.binary
+    }
+
+    /// Put one hunk (or, with `None`, every hunk) of a working-tree file
+    /// back as it was. The file is read and written through the workspace
+    /// methods, the write pinned to what was read; a file that no longer
+    /// holds the hunk's lines is left alone.
+    fn revert(&mut self, file_ix: usize, hunk: Option<usize>, cx: &mut Context<Self>) {
+        let Some(file) = self
+            .parsed
+            .as_ref()
+            .and_then(|parsed| parsed.files.get(file_ix))
+            .filter(|file| self.revertable(file))
+            .cloned()
+        else {
+            return;
+        };
+        let client = {
+            let state = self.state.read(cx);
+            let Some(engine) = state.engine().cloned() else {
+                return;
+            };
+            let Some(context) = state
+                .selected_chat_row()
+                .and_then(|chat| crate::files::client::FilesRequestContext::for_chat(state, &chat.id))
+            else {
+                return;
+            };
+            crate::files::client::WorkspaceFilesClient::new(engine, context)
+        };
+        let hunks: Vec<Hunk> = match hunk {
+            Some(ix) => file.hunks.get(ix).cloned().into_iter().collect(),
+            None => file.hunks.clone(),
+        };
+        self.revert_task = Some(cx.spawn(async move |this, cx| {
+            let result: Result<(), String> = async {
+                let read = client
+                    .read_file(commutator_proto::ReadWorkspaceFileRequest {
+                        target: client.target().clone(),
+                        path: file.path.clone(),
+                    })
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let encoding = match read.encoding {
+                    commutator_proto::WorkspaceTextEncoding::Utf8 => {
+                        commutator_proto::WorkspaceWritableEncoding::Utf8
+                    }
+                    commutator_proto::WorkspaceTextEncoding::Utf8Bom => {
+                        commutator_proto::WorkspaceWritableEncoding::Utf8Bom
+                    }
+                    _ => return Err("not a text file".into()),
+                };
+                let (Some(text), Some(hash), false, None) =
+                    (read.text, read.content_hash, read.truncated, read.read_only_reason)
+                else {
+                    return Err("the file can't be written".into());
+                };
+                let reverted = revert_hunks(&text, &hunks)
+                    .ok_or("the file changed since this diff — try again once it updates")?;
+                let outcome = client
+                    .write_file(commutator_proto::WriteWorkspaceFileRequest {
+                        expected_checkout_id: read.checkout_id,
+                        target: client.target().clone(),
+                        path: file.path.clone(),
+                        text: reverted,
+                        expected_content_hash: hash,
+                        encoding,
+                        line_ending: match read.line_ending {
+                            Some(commutator_proto::WorkspaceLineEnding::Crlf) => {
+                                commutator_proto::WorkspaceWritableLineEnding::Crlf
+                            }
+                            _ => commutator_proto::WorkspaceWritableLineEnding::Lf,
+                        },
+                    })
+                    .await
+                    .map_err(|error| error.to_string())?;
+                match outcome {
+                    commutator_proto::WriteWorkspaceFileOutcome::Written { .. } => Ok(()),
+                    commutator_proto::WriteWorkspaceFileOutcome::Conflict { .. } => {
+                        Err("the file changed while reverting".into())
+                    }
+                }
+            }
+            .await;
+            this.update(cx, |changes, cx| {
+                // The diff watch shows the result; only a failure is said here.
+                if let Err(reason) = result {
+                    changes.error = Some(format!("Couldn't revert {}: {reason}", file.path).into());
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn splice_gap(&mut self, file_ix: usize, hunk: usize, text: &[String], cx: &mut Context<Self>) {
         let Some(parsed) = self.parsed.as_mut() else {
             return;
@@ -4242,18 +4347,62 @@ impl Changes {
                     f.hunks.get(hunk as usize).map(|h| {
                         let unchanged = unchanged_before(&h.header, previous.and_then(hunk_end));
                         let row = hunk_header_row(&h.header, unchanged, &theme);
-                        if unchanged.is_none() || self.scope == DiffScope::Turn {
+                        let expandable = unchanged.is_some() && self.scope != DiffScope::Turn;
+                        let revert = self.revertable(f).then(|| {
+                            div()
+                                .id(("diff-revert-hunk", ix))
+                                .absolute()
+                                .top(px(4.0))
+                                .bottom(px(4.0))
+                                .right(px(8.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .px(px(8.0))
+                                .rounded(px(4.0))
+                                .bg(theme.surface_raised)
+                                .border_1()
+                                .border_color(theme.border)
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .cursor_pointer()
+                                .opacity(0.0)
+                                .group_hover("diff-hunk-header", |el| el.opacity(1.0))
+                                .hover(|el| el.text_color(theme.text))
+                                .tooltip(crate::settings::widgets::text_tooltip(
+                                    "Put this hunk's lines back as they were",
+                                ))
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.revert(file as usize, Some(hunk as usize), cx)
+                                }))
+                                .child(
+                                    crate::icons::icon(crate::icons::REPLY)
+                                        .size(px(12.0))
+                                        .text_color(theme.text_muted),
+                                )
+                                .child("Revert hunk")
+                        });
+                        if !expandable && revert.is_none() {
                             return row;
                         }
                         div()
-                            .id(("diff-expand", ix))
-                            .cursor_pointer()
-                            .hover(|el| el.bg(crate::theme::ink(0.04)))
-                            .tooltip(crate::settings::widgets::text_tooltip("Show unchanged lines"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.expand_gap(file as usize, hunk as usize, cx)
-                            }))
+                            .id(("diff-hunk-header", ix))
+                            .relative()
+                            .group("diff-hunk-header")
+                            .when(expandable, |el| {
+                                el.cursor_pointer()
+                                    .hover(|el| el.bg(crate::theme::ink(0.04)))
+                                    .tooltip(crate::settings::widgets::text_tooltip(
+                                        "Show unchanged lines",
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.expand_gap(file as usize, hunk as usize, cx)
+                                    }))
+                            })
                             .child(row)
+                            .children(revert)
                             .into_any_element()
                     })
                 })
@@ -4680,6 +4829,57 @@ impl Changes {
                     let viewed = state != crate::pull_request_viewed::Viewed::Yes;
                     this.set_viewed(ix, viewed, event.modifiers().shift, cx);
                 }))
+            })
+            .when(self.revertable(file), |el| {
+                // Two clicks: the first arms it ("Revert file?"), so a stray
+                // click can't throw away a whole file's changes.
+                let armed = self.confirm_revert == Some(ix);
+                el.child(
+                    div()
+                        .id(("diff-revert-file", ix))
+                        .flex_none()
+                        .h(px(crate::surface_chrome::CONTROL_SIZE))
+                        .min_w(px(crate::surface_chrome::CONTROL_SIZE))
+                        .px(px(if armed { 8.0 } else { 0.0 }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(4.0))
+                        .rounded(px(crate::surface_chrome::CONTROL_RADIUS))
+                        .text_size(px(11.0))
+                        .text_color(if armed { theme.warning } else { theme.text_muted })
+                        .when(armed, |el| el.bg(theme.warning.opacity(0.12)))
+                        .hover(|s| s.bg(theme.ink(0.08)))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if this.confirm_revert.take() == Some(ix) {
+                                this.revert(ix, None, cx);
+                            } else {
+                                this.confirm_revert = Some(ix);
+                            }
+                            cx.notify();
+                        }))
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if !*hovered && this.confirm_revert == Some(ix) {
+                                this.confirm_revert = None;
+                                cx.notify();
+                            }
+                        }))
+                        .when(!armed, |el| {
+                            el.tooltip(|_, cx| cx.new(|_| DiffHeaderTooltip("Revert file")).into())
+                                .tooltip_show_delay(Duration::from_millis(350))
+                        })
+                        .child(
+                            crate::icons::icon(crate::icons::REPLY)
+                                .size(px(crate::surface_chrome::ICON_SIZE))
+                                .text_color(if armed { theme.warning } else { theme.text_muted }),
+                        )
+                        .when(armed, |el| el.child("Revert file?")),
+                )
             })
             .child(
                 div()
@@ -5951,6 +6151,49 @@ fn hunk_end(hunk: &Hunk) -> Option<u32> {
     hunk.lines.iter().rev().find_map(|line| line.new_no)
 }
 
+/// `text` (a file's working-tree contents) with `hunks` put back as they
+/// were: each hunk's new-side lines replaced by its old-side ones, last hunk
+/// first so earlier positions hold. `None` if a hunk's new lines are not
+/// where its header says (the file moved on).
+// ponytail: a hunk that adds or drops the file's final newline reverts its
+// lines but not that newline.
+fn revert_hunks(text: &str, hunks: &[Hunk]) -> Option<String> {
+    let trailing = text.ends_with('\n');
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if trailing {
+        lines.pop();
+    }
+    let mut spans: Vec<(usize, Vec<&str>, Vec<&str>)> = hunks
+        .iter()
+        .map(|hunk| {
+            let (_, new_start) = parse_hunk_header(&hunk.header)?;
+            let side = |keep: LineKind| -> Vec<&str> {
+                hunk.lines
+                    .iter()
+                    .filter(|line| line.kind == LineKind::Context || line.kind == keep)
+                    .map(|line| line.text.as_str())
+                    .collect()
+            };
+            let (new, old) = (side(LineKind::Add), side(LineKind::Del));
+            // An empty new side's start is the line it follows.
+            let at = if new.is_empty() { new_start } else { new_start.checked_sub(1)? } as usize;
+            Some((at, new, old))
+        })
+        .collect::<Option<_>>()?;
+    spans.sort_by_key(|(at, _, _)| std::cmp::Reverse(*at));
+    for (at, new, old) in spans {
+        if lines.get(at..at + new.len())? != new.as_slice() {
+            return None;
+        }
+        lines.splice(at..at + new.len(), old);
+    }
+    let mut out = lines.join("\n");
+    if trailing {
+        out.push('\n');
+    }
+    Some(out)
+}
+
 /// Fill the unchanged gap above `hunk` with `text`'s lines (the file's new
 /// side, one per entry), merging the hunk into the one above it — or, for
 /// the first hunk, growing it up to line 1. `false` if there is no gap or
@@ -6982,6 +7225,27 @@ impl Render for Changes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reverting_hunks_puts_their_old_lines_back_and_refuses_a_moved_file() {
+        let patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n\
+            @@ -1,3 +1,3 @@\n 1\n-two\n+2\n 3\n\
+            @@ -6,2 +6,3 @@\n 6\n+6b\n 7\n";
+        let file = parse_patch(patch).remove(0);
+        let now = "1\n2\n3\n4\n5\n6\n6b\n7\n";
+        assert_eq!(
+            revert_hunks(now, &file.hunks[1..]).as_deref(),
+            Some("1\n2\n3\n4\n5\n6\n7\n")
+        );
+        assert_eq!(
+            revert_hunks(now, &file.hunks).as_deref(),
+            Some("1\ntwo\n3\n4\n5\n6\n7\n")
+        );
+        assert_eq!(revert_hunks("1\nX\n3\n", &file.hunks[..1]), None);
+        // A pure deletion's empty new side sits after its start line.
+        let deletion = parse_patch("diff --git a/y b/y\n--- a/y\n+++ b/y\n@@ -2,1 +1,0 @@\n-gone\n").remove(0);
+        assert_eq!(revert_hunks("a\nc\n", &deletion.hunks).as_deref(), Some("a\ngone\nc\n"));
+    }
 
     #[test]
     fn expanding_a_gap_fills_it_from_the_new_side_and_merges_hunks() {
