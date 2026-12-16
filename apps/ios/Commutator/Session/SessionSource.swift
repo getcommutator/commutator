@@ -59,9 +59,26 @@ struct SessionChrome: Equatable {
     var questions: (requestId: String, items: [Question])?
     var secret: SecretPrompt?
     var queue: [QueuedItem] = []
+    /// The chat's open guest link, while it has one.
+    var guest: GuestTray?
     var error: String?
     /// What to say in place of an empty transcript, if anything.
     var emptyNotice: EmptyNotice?
+
+    /// A guest link as its owner sees it: who opened it, until when, and
+    /// the guest's messages waiting for Send or Dismiss.
+    struct GuestTray: Equatable {
+        struct Request: Equatable {
+            let id: String
+            /// The text on one line, the attached files' names after it.
+            let line: String
+        }
+        /// Nil until someone opens the link.
+        let guestName: String?
+        let expiresAt: Date
+        let autoSend: Bool
+        let requests: [Request]
+    }
 
     /// A chat this device has nothing of. Anything it has stored always shows.
     enum EmptyNotice: Equatable {
@@ -88,7 +105,7 @@ struct SessionChrome: Equatable {
         a.title == b.title && a.subtitle == b.subtitle && a.running == b.running && a.canSteer == b.canSteer
             && a.placeholder == b.placeholder && a.chips == b.chips && a.banner == b.banner
             && a.questions?.requestId == b.questions?.requestId && a.questions?.items == b.questions?.items
-            && a.secret == b.secret && a.queue == b.queue && a.error == b.error && a.emptyNotice == b.emptyNotice
+            && a.secret == b.secret && a.queue == b.queue && a.guest == b.guest && a.error == b.error && a.emptyNotice == b.emptyNotice
     }
 }
 
@@ -124,6 +141,12 @@ protocol SessionSource: AnyObject {
     func image(_ reference: String) async -> UIImage?
     /// Workspace files for `@` mentions.
     func searchFiles(_ query: String) async -> [FileMatch]
+    /// End the chat's guest link.
+    func stopGuestShare() async throws
+    /// Send one of the guest's waiting messages to the agent, or dismiss it.
+    func resolveGuestRequest(id: String, send: Bool) async throws
+    /// Send the guest's messages to the agent as they arrive.
+    func setGuestAutoSend(_ on: Bool) async throws
 }
 
 enum QueueAction {
@@ -283,4 +306,7 @@ extension SessionSource {
     /// Nothing was ever sent or queued here.
     var isUnused: Bool { false }
     func modelPicker() -> UIViewController? { nil }
+    func stopGuestShare() async throws {}
+    func resolveGuestRequest(id: String, send: Bool) async throws {}
+    func setGuestAutoSend(_ on: Bool) async throws {}
 }

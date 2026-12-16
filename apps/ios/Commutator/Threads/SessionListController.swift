@@ -906,7 +906,10 @@ extension UIViewController {
     /// A chat's own actions (every list): Rename, Stop Waiting, Archive, Delete.
     func chatMenu(_ vm: SessionRowVM, app: AppModel) -> [UIMenuElement] {
         let id = vm.id
-        var items: [UIMenuElement] = [UIAction(title: "Rename…", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.renameChat(id, app: app) }]
+        var items: [UIMenuElement] = [
+            UIAction(title: "Rename…", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.renameChat(id, app: app) },
+            shareWithGuestAction(id, app: app),
+        ]
         if vm.canStopWaiting {
             items.append(UIAction(title: "Stop Waiting", image: UIImage(systemName: "xmark.circle")) { _ in app.stopWaiting(id) })
         }
@@ -915,6 +918,44 @@ extension UIViewController {
             : UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in app.archive(id) })
         items.append(deleteChatAction(id, app: app))
         return items
+    }
+
+    /// "Share with Guest": a new guest link, copied, then the share sheet.
+    /// `anchor`: the bar button the menu came from (the iPad's popover).
+    func shareWithGuestAction(_ id: String, app: AppModel, anchor: UIBarButtonItem? = nil) -> UIAction {
+        UIAction(title: "Share with Guest", image: UIImage(systemName: "person.2")) { [weak self, weak app, weak anchor] _ in
+            guard let self, let app else { return }
+            self.shareWithGuest(id, app: app, anchor: anchor)
+        }
+    }
+
+    func shareWithGuest(_ id: String, app: AppModel, anchor: UIBarButtonItem? = nil) {
+        Task { @MainActor [weak self] in
+            do {
+                let link = try await app.shareWithGuest(id)
+                guard let self else { return }
+                UIPasteboard.general.string = link.url
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                let items: [Any] = [URL(string: link.url) ?? link.url]
+                let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
+                if let popover = sheet.popoverPresentationController {
+                    if let anchor {
+                        popover.barButtonItem = anchor
+                    } else {
+                        popover.sourceView = self.view
+                        popover.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 0, height: 0)
+                        popover.permittedArrowDirections = []
+                    }
+                }
+                // Said once the sheet is gone: a toast under it goes unseen.
+                sheet.completionWithItemsHandler = { [weak self] _, _, _, _ in
+                    Toast.show("Guest link copied: one browser, 24 hours. A new link ends the old one.", in: self?.view.window)
+                }
+                self.present(sheet, animated: true)
+            } catch {
+                Toast.show(PullRequestViewController.message(error), in: self?.view.window)
+            }
+        }
     }
 
     func deleteChatAction(_ id: String, app: AppModel) -> UIAction {

@@ -164,6 +164,22 @@ final class CoreSessionSource: SessionSource {
             }
             return SessionChrome.QueuedItem(id: q.id, text: q.visibleText, thumbnail: nil, gate: gate)
         }
+        next.guest = c.guestShare.map { g in
+            SessionChrome.GuestTray(
+                guestName: g.guestName,
+                expiresAt: Date(timeIntervalSince1970: TimeInterval(g.expiresAtMs) / 1000),
+                autoSend: g.autoSend,
+                requests: g.requests.map { r in
+                    // One line, like the queue; the guest's files ride along with Send.
+                    var line = r.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                    if !r.files.isEmpty {
+                        let files = r.files.joined(separator: ", ")
+                        line = line.isEmpty ? files : "\(line) · \(files)"
+                    }
+                    return .init(id: r.id, line: line)
+                }
+            )
+        }
         next.error = c.queueError
         next.emptyNotice = switch c.transcriptLoad {
         case .ready: nil
@@ -272,6 +288,18 @@ final class CoreSessionSource: SessionSource {
 
     func retryDelivery() {
         try? handle.retryDelivery()
+    }
+
+    func stopGuestShare() async throws {
+        try await handle.stopGuestShare()
+    }
+
+    func resolveGuestRequest(id: String, send: Bool) async throws {
+        try await handle.resolveGuestRequest(id: id, send: send)
+    }
+
+    func setGuestAutoSend(_ on: Bool) async throws {
+        try await handle.setGuestAutoSend(on: on)
     }
 
     func chipMenu(_ id: String) -> UIMenu? {

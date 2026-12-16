@@ -1029,6 +1029,13 @@ final class AppModel {
         }
     }
 
+    /// A new guest link for the chat, made on its host: one browser, 24
+    /// hours; a new link ends the old one. Throws with the host's reason.
+    func shareWithGuest(_ chatId: String) async throws -> GuestLink {
+        guard let client else { throw CoreError.Closed }
+        return try await client.openSession(chatId: chatId).shareWithGuest()
+    }
+
     // MARK: Companions (side chats, subagents)
 
     /// A session's side chats, newest first.

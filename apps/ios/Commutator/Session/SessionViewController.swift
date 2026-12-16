@@ -13,6 +13,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private let questions = QuestionPanel()
     private let secretPanel = SecretPanel()
     private let queue = QueuePanel()
+    private let guest = GuestPanel()
     private let pill = StatusPill()
     /// What's working alongside: subagents, side chats, terminals.
     private let strip = CompanionStrip()
@@ -149,6 +150,16 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self else { return }
             if action == .edit { self.beginEdit(id) } else { self.source.queueAction(id, action) }
         }
+        guest.onAutoSend = { [weak self] on in
+            self?.guestCall { try await $0.setGuestAutoSend(on) }
+        }
+        guest.onStop = { [weak self] in
+            self?.guestCall { try await $0.stopGuestShare() }
+        }
+        guest.onResolve = { [weak self] id, send in
+            self?.guestCall { try await $0.resolveGuestRequest(id: id, send: send) }
+        }
+        guest.onHeightChange = { [weak self] in self?.view.setNeedsLayout() }
         pill.onTap = { [weak self] in
             guard let self else { return }
             if self.editingQueueId != nil { self.endEdit(commit: nil) }
@@ -166,14 +177,17 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         pillRow.axis = .horizontal
         pillRow.spacing = 6
         pillRow.alignment = .center
-        for v in [pillRow, queue, questions, secretPanel, composer] { bottom.addArrangedSubview(v) }
+        // The guest tray tops the trays, as on the desktop.
+        for v in [pillRow, guest, queue, questions, secretPanel, composer] { bottom.addArrangedSubview(v) }
         questions.isHidden = true
         secretPanel.isHidden = true
         queue.isHidden = true
+        guest.isHidden = true
         // Hidden panels start dematerialized so their first appearance grows in.
         questions.setGlassVisible(false, animated: false)
         secretPanel.setGlassVisible(false, animated: false)
         queue.setGlassVisible(false, animated: false)
+        guest.setGlassVisible(false, animated: false)
         pillRow.isHidden = true
         view.addSubview(bottom)
         // Transcript fades into the background behind the composer, like the
@@ -813,6 +827,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             if let secret { self.secretPanel.configure(secret) }
             self.queue.isHidden = c.queue.isEmpty || asking || secret != nil
             self.queue.configure(c.queue)
+            self.guest.isHidden = c.guest == nil || asking || secret != nil
+            if let g = c.guest { self.guest.configure(g) }
             self.pill.isHidden = banner == .none
             self.pill.superview?.isHidden = banner == .none && self.strip.state.isEmpty
             self.pill.banner = banner
@@ -821,7 +837,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         let stripShown = !(pill.superview?.isHidden ?? true)
         let stripWanted = banner != .none || !strip.state.isEmpty
-        let structural = (old.questions == nil) != (c.questions == nil) || (old.secret == nil) != (c.secret == nil) || old.queue.count != c.queue.count || (old.banner == .none) != (c.banner == .none) || stripShown != stripWanted
+        let structural = (old.questions == nil) != (c.questions == nil) || (old.secret == nil) != (c.secret == nil) || old.queue.count != c.queue.count || (old.guest == nil) != (c.guest == nil) || old.guest?.requests.count != c.guest?.requests.count || (old.banner == .none) != (c.banner == .none) || stripShown != stripWanted
         // Panels materialize when their content appears; a first render (the
         // session reopened with a queue or an open question) shows them at
         // once — they used to stay dematerialized, so the queue "vanished"
@@ -836,6 +852,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         if old.queue.isEmpty != c.queue.isEmpty || !animated {
             queue.setGlassVisible(!c.queue.isEmpty, animated: animated)
+        }
+        if (old.guest == nil) != (c.guest == nil) || !animated {
+            guest.setGlassVisible(c.guest != nil, animated: animated)
         }
         if animated, structural {
             UIView.animate(withDuration: 0.38, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: changes)
@@ -868,6 +887,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             done([
                 companions,
                 UIAction(title: pinned ? "Unpin" : "Pin", image: UIImage(systemName: pinned ? "pin.slash" : "pin")) { _ in self.app.setPinned(self.chatId, !pinned) },
+                self.shareWithGuestAction(self.chatId, app: self.app, anchor: self.navigationItem.rightBarButtonItem),
                 UIAction(title: "Copy Transcript", image: UIImage(systemName: "doc.on.doc")) { _ in
                     UIPasteboard.general.string = self.engine.frame().plainText()
                 },
@@ -880,6 +900,20 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
                 },
             ])
         }])
+    }
+
+    /// A guest-tray action on the chat's host; its refusal as a toast.
+    private func guestCall(_ call: @escaping (SessionSource) async throws -> Void) {
+        let source = self.source
+        Task { @MainActor [weak self] in
+            do {
+                try await call(source)
+            } catch {
+                Toast.show(PullRequestViewController.message(error), in: self?.view.window)
+                // A switch flipped ahead of the host goes back to what it says.
+                if let self, let tray = self.shown.guest { self.guest.resync(tray) }
+            }
+        }
     }
 
     private func fork() {

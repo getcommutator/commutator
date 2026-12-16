@@ -3659,6 +3659,11 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     
     func renewQueuedEdit(lease: QueueEditLease) async  -> Bool
     
+    /**
+     * Send one of the guest's waiting messages to the agent, or dismiss it.
+     */
+    func resolveGuestRequest(id: String, send: Bool) async throws 
+    
     func respondInput(requestId: String, answers: [UserInputAnswer]) throws 
     
     /**
@@ -3677,9 +3682,21 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     func sendQueuedNow(id: String) async throws  -> Bool
     
     /**
+     * Send the guest's messages as they come.
+     */
+    func setGuestAutoSend(on: Bool) async throws 
+    
+    /**
      * A transcript view is on/off screen (marks seen on attach).
      */
     func setViewAttached(attached: Bool) 
+    
+    /**
+     * Open a guest link for this chat: one browser, 24 hours; a new link
+     * ends the old one. Fails with the host's reason (Labs off, not signed
+     * in to a server).
+     */
+    func shareWithGuest() async throws  -> GuestLink
     
     /**
      * Ask the host to stop one background process. `false` when it isn't
@@ -3687,6 +3704,11 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
      * reports it gone.
      */
     func stopBackgroundTask(taskId: String) async throws  -> Bool
+    
+    /**
+     * End this chat's guest link.
+     */
+    func stopGuestShare() async throws 
     
     func transcriptStatus()  -> TranscriptStatus
     
@@ -3986,6 +4008,25 @@ open func renewQueuedEdit(lease: QueueEditLease)async  -> Bool  {
         )
 }
     
+    /**
+     * Send one of the guest's waiting messages to the agent, or dismiss it.
+     */
+open func resolveGuestRequest(id: String, send: Bool)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_sessionhandle_resolve_guest_request(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(id),FfiConverterBool.lower(send)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_void,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_void,
+            freeFunc: ffi_commutator_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
 open func respondInput(requestId: String, answers: [UserInputAnswer])throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
         uniffiCallStatus in
     uniffi_commutator_mobile_fn_method_sessionhandle_respond_input(
@@ -4040,6 +4081,25 @@ open func sendQueuedNow(id: String)async throws  -> Bool  {
 }
     
     /**
+     * Send the guest's messages as they come.
+     */
+open func setGuestAutoSend(on: Bool)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_sessionhandle_set_guest_auto_send(
+                        self.uniffiCloneHandle(),FfiConverterBool.lower(on)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_void,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_void,
+            freeFunc: ffi_commutator_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
      * A transcript view is on/off screen (marks seen on attach).
      */
 open func setViewAttached(attached: Bool)  {try! rustCall() {
@@ -4049,6 +4109,27 @@ open func setViewAttached(attached: Bool)  {try! rustCall() {
         FfiConverterBool.lower(attached),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Open a guest link for this chat: one browser, 24 hours; a new link
+     * ends the old one. Fails with the host's reason (Labs off, not signed
+     * in to a server).
+     */
+open func shareWithGuest()async throws  -> GuestLink  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_sessionhandle_share_with_guest(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeGuestLink_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
     
     /**
@@ -4068,6 +4149,25 @@ open func stopBackgroundTask(taskId: String)async throws  -> Bool  {
             completeFunc: ffi_commutator_mobile_rust_future_complete_i8,
             freeFunc: ffi_commutator_mobile_rust_future_free_i8,
             liftFunc: FfiConverterBool.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * End this chat's guest link.
+     */
+open func stopGuestShare()async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_sessionhandle_stop_guest_share(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_void,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_void,
+            freeFunc: ffi_commutator_mobile_rust_future_free_void,
+            liftFunc: { $0 },
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -6712,6 +6812,10 @@ public struct ComposerState: Equatable, Hashable {
      * above the composer, each readable and stoppable.
      */
     public var background: [BackgroundTaskRow]
+    /**
+     * The chat's guest link while one is open: the tray above the composer.
+     */
+    public var guestShare: GuestShare?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6750,7 +6854,10 @@ public struct ComposerState: Equatable, Hashable {
         /**
          * Processes the chat's agent left running, oldest first: "2 running"
          * above the composer, each readable and stoppable.
-         */background: [BackgroundTaskRow]) {
+         */background: [BackgroundTaskRow], 
+        /**
+         * The chat's guest link while one is open: the tray above the composer.
+         */guestShare: GuestShare?) {
         self.chatId = chatId
         self.revision = revision
         self.title = title
@@ -6769,6 +6876,7 @@ public struct ComposerState: Equatable, Hashable {
         self.contextUsage = contextUsage
         self.transcriptLoad = transcriptLoad
         self.background = background
+        self.guestShare = guestShare
     }
 
     
@@ -6804,7 +6912,8 @@ public struct FfiConverterTypeComposerState: FfiConverterRustBuffer {
                 lastSubmittedMessageId: FfiConverterOptionString.read(from: &buf), 
                 contextUsage: FfiConverterOptionTypeContextUsage.read(from: &buf), 
                 transcriptLoad: FfiConverterTypeTranscriptLoad.read(from: &buf), 
-                background: FfiConverterSequenceTypeBackgroundTaskRow.read(from: &buf)
+                background: FfiConverterSequenceTypeBackgroundTaskRow.read(from: &buf), 
+                guestShare: FfiConverterOptionTypeGuestShare.read(from: &buf)
         )
     }
 
@@ -6827,6 +6936,7 @@ public struct FfiConverterTypeComposerState: FfiConverterRustBuffer {
         FfiConverterOptionTypeContextUsage.write(value.contextUsage, into: &buf)
         FfiConverterTypeTranscriptLoad.write(value.transcriptLoad, into: &buf)
         FfiConverterSequenceTypeBackgroundTaskRow.write(value.background, into: &buf)
+        FfiConverterOptionTypeGuestShare.write(value.guestShare, into: &buf)
     }
 }
 
@@ -8122,6 +8232,210 @@ public func FfiConverterTypeGlyphPrim_lift(_ buf: RustBuffer) throws -> GlyphPri
 #endif
 public func FfiConverterTypeGlyphPrim_lower(_ value: GlyphPrim) -> RustBuffer {
     return FfiConverterTypeGlyphPrim.lower(value)
+}
+
+
+/**
+ * A guest link just made.
+ */
+public struct GuestLink: Equatable, Hashable {
+    public var url: String
+    public var expiresAtMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(url: String, expiresAtMs: Int64) {
+        self.url = url
+        self.expiresAtMs = expiresAtMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GuestLink: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGuestLink: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GuestLink {
+        return
+            try GuestLink(
+                url: FfiConverterString.read(from: &buf), 
+                expiresAtMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GuestLink, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterInt64.write(value.expiresAtMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGuestLink_lift(_ buf: RustBuffer) throws -> GuestLink {
+    return try FfiConverterTypeGuestLink.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGuestLink_lower(_ value: GuestLink) -> RustBuffer {
+    return FfiConverterTypeGuestLink.lower(value)
+}
+
+
+public struct GuestRequest: Equatable, Hashable {
+    public var id: String
+    public var text: String
+    /**
+     * The names of the files the guest attached.
+     */
+    public var files: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, text: String, 
+        /**
+         * The names of the files the guest attached.
+         */files: [String]) {
+        self.id = id
+        self.text = text
+        self.files = files
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GuestRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGuestRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GuestRequest {
+        return
+            try GuestRequest(
+                id: FfiConverterString.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf), 
+                files: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GuestRequest, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterSequenceString.write(value.files, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGuestRequest_lift(_ buf: RustBuffer) throws -> GuestRequest {
+    return try FfiConverterTypeGuestRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGuestRequest_lower(_ value: GuestRequest) -> RustBuffer {
+    return FfiConverterTypeGuestRequest.lower(value)
+}
+
+
+/**
+ * A chat's guest link as its owner sees it.
+ */
+public struct GuestShare: Equatable, Hashable {
+    /**
+     * `None` until someone opens the link ("Guest link · not opened yet").
+     */
+    public var guestName: String?
+    public var expiresAtMs: Int64
+    /**
+     * The guest's messages go to the agent as they come.
+     */
+    public var autoSend: Bool
+    /**
+     * What the guest wrote, waiting for Send or Dismiss, oldest first.
+     */
+    public var requests: [GuestRequest]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * `None` until someone opens the link ("Guest link · not opened yet").
+         */guestName: String?, expiresAtMs: Int64, 
+        /**
+         * The guest's messages go to the agent as they come.
+         */autoSend: Bool, 
+        /**
+         * What the guest wrote, waiting for Send or Dismiss, oldest first.
+         */requests: [GuestRequest]) {
+        self.guestName = guestName
+        self.expiresAtMs = expiresAtMs
+        self.autoSend = autoSend
+        self.requests = requests
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GuestShare: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGuestShare: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GuestShare {
+        return
+            try GuestShare(
+                guestName: FfiConverterOptionString.read(from: &buf), 
+                expiresAtMs: FfiConverterInt64.read(from: &buf), 
+                autoSend: FfiConverterBool.read(from: &buf), 
+                requests: FfiConverterSequenceTypeGuestRequest.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GuestShare, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.guestName, into: &buf)
+        FfiConverterInt64.write(value.expiresAtMs, into: &buf)
+        FfiConverterBool.write(value.autoSend, into: &buf)
+        FfiConverterSequenceTypeGuestRequest.write(value.requests, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGuestShare_lift(_ buf: RustBuffer) throws -> GuestShare {
+    return try FfiConverterTypeGuestShare.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGuestShare_lower(_ value: GuestShare) -> RustBuffer {
+    return FfiConverterTypeGuestShare.lower(value)
 }
 
 
@@ -21273,6 +21587,30 @@ fileprivate struct FfiConverterOptionTypeFrameImage: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeGuestShare: FfiConverterRustBuffer {
+    typealias SwiftType = GuestShare?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeGuestShare.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeGuestShare.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeInputRequest: FfiConverterRustBuffer {
     typealias SwiftType = InputRequest?
 
@@ -22022,6 +22360,31 @@ fileprivate struct FfiConverterSequenceTypeGlyphPrim: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeGlyphPrim.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeGuestRequest: FfiConverterRustBuffer {
+    typealias SwiftType = [GuestRequest]
+
+    public static func write(_ value: [GuestRequest], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGuestRequest.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GuestRequest] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GuestRequest]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGuestRequest.read(from: &buf))
         }
         return seq
     }
@@ -24304,6 +24667,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_commutator_mobile_checksum_method_sessionhandle_renew_queued_edit() != 28475) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_commutator_mobile_checksum_method_sessionhandle_resolve_guest_request() != 7410) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_commutator_mobile_checksum_method_sessionhandle_respond_input() != 3083) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -24316,10 +24682,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_commutator_mobile_checksum_method_sessionhandle_send_queued_now() != 50718) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_commutator_mobile_checksum_method_sessionhandle_set_guest_auto_send() != 41778) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_commutator_mobile_checksum_method_sessionhandle_set_view_attached() != 42435) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_commutator_mobile_checksum_method_sessionhandle_share_with_guest() != 41279) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_commutator_mobile_checksum_method_sessionhandle_stop_background_task() != 39990) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_sessionhandle_stop_guest_share() != 49661) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_sessionhandle_transcript_status() != 55893) {
