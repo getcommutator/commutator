@@ -1805,6 +1805,10 @@ pub struct Changes {
     menu_commits_task: Option<Task<()>>,
     /// The scope menu's open submenu.
     scope_sub: Option<ScopeSub>,
+    /// A different row hovered while a submenu is open: it takes over only
+    /// after a beat, so a diagonal path to the submenu's lower rows can
+    /// cross the rows below without swapping the submenu out.
+    scope_sub_switch: Option<(Option<ScopeSub>, Task<()>)>,
     commits_scroll: crate::settings::widgets::PageScroll,
     /// Pinned turn for a [`DiffScope::Turn`] pane.
     checkpoint: Option<CheckpointPin>,
@@ -1952,6 +1956,7 @@ impl Changes {
             menu_commits: Vec::new(),
             menu_commits_task: None,
             scope_sub: None,
+            scope_sub_switch: None,
             commits_scroll: Default::default(),
             checkpoint: None,
             picked_turn: None,
@@ -5354,7 +5359,7 @@ impl Changes {
                         // menu_row owns on_hover (its fade); a second one panics.
                         .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, cx| {
                             if this.scope_sub.is_some() {
-                                this.scope_sub = None;
+                                this.hover_scope_sub(None, cx);
                                 cx.notify();
                             }
                         }))
@@ -5368,6 +5373,34 @@ impl Changes {
                     .child(self.render_sub_row(ScopeSub::Commits, theme, cx)),
             )
             .into_any_element()
+    }
+
+    /// Hovering scope menu row `target` (`None`: a plain scope row). With no
+    /// submenu open it opens at once; otherwise the switch waits, and the
+    /// pointer reaching the open submenu cancels it.
+    fn hover_scope_sub(&mut self, target: Option<ScopeSub>, cx: &mut Context<Self>) {
+        if self.scope_sub == target {
+            self.scope_sub_switch = None;
+            return;
+        }
+        if self.scope_sub.is_none() {
+            self.scope_sub = target;
+            cx.notify();
+            return;
+        }
+        if self.scope_sub_switch.as_ref().is_some_and(|(pending, _)| *pending == target) {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            this.update(cx, |changes, cx| {
+                changes.scope_sub = target;
+                changes.scope_sub_switch = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.scope_sub_switch = Some((target, task));
     }
 
     /// "Turns ›" / "Commits ›" — hover opens the chat's turns or the latest
@@ -5384,7 +5417,7 @@ impl Changes {
             .relative()
             .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, _, cx| {
                 if this.scope_sub != Some(sub) {
-                    this.scope_sub = Some(sub);
+                    this.hover_scope_sub(Some(sub), cx);
                     cx.notify();
                 }
             }))
@@ -5404,6 +5437,13 @@ impl Changes {
                 ScopeSub::Commits => self.render_commits_sub(theme, cx),
                 ScopeSub::Turns => self.render_turns_sub(theme, cx),
             };
+            // The pointer reaching the open submenu keeps it.
+            let menu = div()
+                .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, _| {
+                    this.scope_sub_switch = None;
+                }))
+                .child(menu)
+                .into_any_element();
             row = row.child(popover::nested_menu(
                 SharedString::from(format!("{id}-sub")),
                 menu,
@@ -5476,6 +5516,17 @@ impl Changes {
                     .flex_none()
                     .text_color(theme.text_muted)
                     .child(SharedString::from(when)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .min_w(px(18.0))
+                    .flex()
+                    .justify_end()
+                    .font_family(theme.font_mono.clone())
+                    .text_size(px(11.0))
+                    .text_color(theme.text_faint)
+                    .child(SharedString::from(turn.turn.to_string())),
             )
         });
         let empty = match &turns {
