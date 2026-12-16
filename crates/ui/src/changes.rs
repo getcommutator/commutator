@@ -1831,6 +1831,9 @@ pub struct Changes {
     jumped: Option<(usize, gpui::ListOffset)>,
     /// ⌘F over the diff's unfolded lines.
     find: Option<DiffFind>,
+    /// Files' new-side text, read to expand unchanged gaps; per parse.
+    file_texts: HashMap<String, Arc<Vec<String>>>,
+    file_text_task: Option<Task<()>>,
     _observe: Subscription,
 }
 
@@ -1958,6 +1961,8 @@ impl Changes {
             selection_focus: cx.focus_handle(),
             jumped: None,
             find: None,
+            file_texts: HashMap::new(),
+            file_text_task: None,
             _observe: observe,
         }
     }
@@ -3072,6 +3077,7 @@ impl Changes {
                 let horizontal = files.iter().map(FileHorizontalState::new).collect();
                 changes.folds.clear();
                 changes.highlights.clear();
+                changes.file_texts.clear();
                 changes.image_previews.clear();
                 changes.image_preview_recency.clear();
                 changes.last_viewed = None;
@@ -3124,6 +3130,116 @@ impl Changes {
             })
             .ok();
         }));
+    }
+
+    /// The `GetCheckoutFileDiffText` call for one of the diff's files: both
+    /// sides' full text. `None` for a turn's diff — the method has no
+    /// checkpoint mode.
+    fn file_text_call(
+        &self,
+        path: &str,
+        cx: &App,
+    ) -> Option<(crate::state::EngineHandle, serde_json::Value)> {
+        if self.scope == DiffScope::Turn {
+            return None;
+        }
+        let diff = self.active_diff(cx)?;
+        let state = self.state.read(cx);
+        let engine = state.engine()?.clone();
+        let request = commutator_proto::GetCheckoutFileDiffTextRequest {
+            checkout_id: diff.checkout_id,
+            cwd: diff.cwd,
+            path: path.to_string(),
+            mode: self.scope.mode().to_string(),
+            base_ref: self.base_ref.clone(),
+            chat_id: state.selected_chat_row().map(|chat| chat.id.clone()),
+            commit_sha: (self.scope == DiffScope::Commit)
+                .then(|| self.commit_target().map(|commit| commit.sha.clone()))
+                .flatten(),
+            diff_checksum: diff.checksum,
+        };
+        let mut params = serde_json::to_value(request).ok()?;
+        if let Some(target) = self.desired_target(cx) {
+            params["targetDeviceId"] = target.into();
+        }
+        Some((engine, params))
+    }
+
+    /// Show the unchanged lines above hunk `hunk` of file `file_ix`, read
+    /// from the file's new side (fetched once per file and diff).
+    // ponytail: a new diff (the agent edits again) parses afresh, folding
+    // the gaps back; the lines below the last hunk do not expand.
+    fn expand_gap(&mut self, file_ix: usize, hunk: usize, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .parsed
+            .as_ref()
+            .and_then(|parsed| parsed.files.get(file_ix))
+            .map(|file| file.path.clone())
+        else {
+            return;
+        };
+        if let Some(text) = self.file_texts.get(&path).cloned() {
+            self.splice_gap(file_ix, hunk, &text, cx);
+            return;
+        }
+        let Some((engine, params)) = self.file_text_call(&path, cx) else {
+            return;
+        };
+        let key = self.parsed.as_ref().map(|parsed| parsed.key.clone());
+        self.file_text_task = Some(cx.spawn(async move |this, cx| {
+            let response = engine
+                .client()
+                .call(methods::GET_CHECKOUT_FILE_DIFF_TEXT, params)
+                .await
+                .ok()
+                .and_then(|value| {
+                    serde_json::from_value::<commutator_proto::CheckoutFileDiffText>(value).ok()
+                });
+            let Some(text) = response
+                .filter(|response| !response.stale && !response.binary && !response.truncated)
+                .and_then(|response| response.new_text)
+            else {
+                return;
+            };
+            let lines: Arc<Vec<String>> = Arc::new(text.lines().map(str::to_string).collect());
+            this.update(cx, |changes, cx| {
+                // The diff moved on while the text was in flight.
+                if changes.parsed.as_ref().map(|parsed| parsed.key.clone()) != key {
+                    return;
+                }
+                changes.file_texts.insert(path, lines.clone());
+                changes.splice_gap(file_ix, hunk, &lines, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn splice_gap(&mut self, file_ix: usize, hunk: usize, text: &[String], cx: &mut Context<Self>) {
+        let Some(parsed) = self.parsed.as_mut() else {
+            return;
+        };
+        let mut files = (*parsed.files).clone();
+        let Some(file) = files.get_mut(file_ix) else {
+            return;
+        };
+        if !expand_hunk_gap(file, hunk, text) {
+            return;
+        }
+        parsed.horizontal[file_ix] = FileHorizontalState::new(file);
+        parsed.files = Arc::new(files);
+        let file = parsed.files[file_ix].clone();
+        // Highlights index the old shape (excerpts by position).
+        self.highlights.remove(&file.path);
+        let body = body_rows(
+            file_ix as u32,
+            &file,
+            &self.comments_for(&file.path, cx),
+            self.draft_anchor_in(&file.path),
+            self.mode,
+        );
+        self.replace_file_body(file_ix, body);
+        self.recount_find(false, cx);
+        cx.notify();
     }
 
     /// Swap one file's body rows (everything after its header) for
@@ -3912,48 +4028,13 @@ impl Changes {
             .ok();
         });
 
-        let active = self.active_diff(cx);
-        let engine = self.state.read(cx).engine().cloned();
-        let target = self.desired_target(cx);
-        let chat_id = self
-            .state
-            .read(cx)
-            .selected_chat_row()
-            .map(|chat| chat.id.clone());
-        let mode = self.scope.mode().to_string();
-        let base_ref = self.base_ref.clone();
-        let commit_sha = (self.scope == DiffScope::Commit)
-            .then(|| self.commit_target().map(|commit| commit.sha.clone()))
-            .flatten();
         let fetch_file = file.clone();
         let fetch_path = path.clone();
-        // GetCheckoutFileDiffText has no checkpoint mode: excerpts only.
-        let active = active.filter(|_| self.scope != DiffScope::Turn);
-        let fetch_task = match (active, engine) {
-            (Some(diff), Some(engine)) => Some(cx.spawn(async move |this, cx| {
-                let request = commutator_proto::GetCheckoutFileDiffTextRequest {
-                    checkout_id: diff.checkout_id,
-                    cwd: diff.cwd,
-                    path: fetch_path.clone(),
-                    mode,
-                    base_ref,
-                    chat_id,
-                    commit_sha,
-                    diff_checksum: diff.checksum,
-                };
-                let mut params = serde_json::to_value(request)
-                    .ok()
-                    .and_then(|value| value.as_object().cloned())
-                    .unwrap_or_default();
-                if let Some(target) = target {
-                    params.insert("targetDeviceId".into(), serde_json::Value::String(target));
-                }
+        let fetch_task = match self.file_text_call(&path, cx) {
+            Some((engine, params)) => Some(cx.spawn(async move |this, cx| {
                 let response = engine
                     .client()
-                    .call(
-                        methods::GET_CHECKOUT_FILE_DIFF_TEXT,
-                        serde_json::Value::Object(params),
-                    )
+                    .call(methods::GET_CHECKOUT_FILE_DIFF_TEXT, params)
                     .await
                     .ok()
                     .and_then(|value| {
@@ -4160,7 +4241,20 @@ impl Changes {
                     let previous = (hunk as usize).checked_sub(1).and_then(|p| f.hunks.get(p));
                     f.hunks.get(hunk as usize).map(|h| {
                         let unchanged = unchanged_before(&h.header, previous.and_then(hunk_end));
-                        hunk_header_row(&h.header, unchanged, &theme)
+                        let row = hunk_header_row(&h.header, unchanged, &theme);
+                        if unchanged.is_none() || self.scope == DiffScope::Turn {
+                            return row;
+                        }
+                        div()
+                            .id(("diff-expand", ix))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(crate::theme::ink(0.04)))
+                            .tooltip(crate::settings::widgets::text_tooltip("Show unchanged lines"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.expand_gap(file as usize, hunk as usize, cx)
+                            }))
+                            .child(row)
+                            .into_any_element()
                     })
                 })
                 .unwrap_or_else(|| gpui::Empty.into_any_element()),
@@ -5857,6 +5951,41 @@ fn hunk_end(hunk: &Hunk) -> Option<u32> {
     hunk.lines.iter().rev().find_map(|line| line.new_no)
 }
 
+/// Fill the unchanged gap above `hunk` with `text`'s lines (the file's new
+/// side, one per entry), merging the hunk into the one above it — or, for
+/// the first hunk, growing it up to line 1. `false` if there is no gap or
+/// the text does not reach it.
+fn expand_hunk_gap(file: &mut FileDiff, hunk: usize, text: &[String]) -> bool {
+    let previous_end = hunk.checked_sub(1).and_then(|p| file.hunks.get(p)).and_then(hunk_end);
+    let Some((old_start, new_start)) = file.hunks.get(hunk).and_then(|h| parse_hunk_header(&h.header))
+    else {
+        return false;
+    };
+    let from = previous_end.unwrap_or(0) + 1;
+    if from >= new_start || text.len() < (new_start - 1) as usize {
+        return false;
+    }
+    let gap: Vec<DiffLine> = (from..new_start)
+        .map(|new_no| DiffLine {
+            kind: LineKind::Context,
+            old_no: Some(old_start + new_no - new_start),
+            new_no: Some(new_no),
+            text: text[new_no as usize - 1].clone(),
+        })
+        .collect();
+    if hunk == 0 {
+        let first = &mut file.hunks[0];
+        first.header = format!("@@ -{} +1 @@", old_start + 1 - new_start);
+        first.lines.splice(0..0, gap);
+    } else {
+        let merged = file.hunks.remove(hunk);
+        let above = &mut file.hunks[hunk - 1];
+        above.lines.extend(gap);
+        above.lines.extend(merged.lines);
+    }
+    true
+}
+
 /// Green for additions — sampled from the reference diff (soft emerald).
 pub(crate) fn add_color(theme: &Theme) -> gpui::Hsla {
     theme.diff_add // emerald-400
@@ -6853,6 +6982,24 @@ impl Render for Changes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expanding_a_gap_fills_it_from_the_new_side_and_merges_hunks() {
+        // Lines 1..=10; line 3 changed, line 8 added (old file had 9 lines).
+        let patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n\
+            @@ -2,3 +2,3 @@\n 2\n-old3\n+3\n 4\n\
+            @@ -6,3 +6,4 @@\n 6\n 7\n+8\n 9\n";
+        let mut file = parse_patch(patch).remove(0);
+        let text: Vec<String> = (1..=10).map(|n| n.to_string()).collect();
+        assert!(expand_hunk_gap(&mut file, 1, &text), "line 5 sits between the hunks");
+        assert_eq!(file.hunks.len(), 1);
+        let five = file.hunks[0].lines.iter().find(|l| l.new_no == Some(5)).unwrap();
+        assert_eq!((five.old_no, five.text.as_str()), (Some(5), "5"));
+        assert!(expand_hunk_gap(&mut file, 0, &text), "line 1 above the first hunk");
+        assert_eq!(file.hunks[0].lines[0].new_no, Some(1));
+        assert_eq!(unchanged_before(&file.hunks[0].header, None), None);
+        assert!(!expand_hunk_gap(&mut file, 0, &text), "nothing left above");
+    }
     use chrono::Utc;
 
     #[gpui::test]
