@@ -3549,7 +3549,10 @@ impl Changes {
             cx.new(|cx| crate::files::image_preview::ImagePreview::new(path, context, client, cx));
         self.image_previews.insert(key.clone(), preview.clone());
         self.image_preview_recency.push_back(key);
-        while self.image_preview_recency.len() > 3 {
+        // ponytail: count cap, not a byte budget. It must exceed the image rows
+        // one frame renders (viewport + 2×1024px overdraw, ~10 at most):
+        // below that, rows evict each other mid-render and stay on "Loading…".
+        while self.image_preview_recency.len() > 16 {
             if let Some(expired) = self.image_preview_recency.pop_front() {
                 self.image_previews.remove(&expired);
             }
