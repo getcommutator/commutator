@@ -3653,6 +3653,12 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     func moveQueuedBy(id: String, delta: Int32) throws  -> Bool
     
     /**
+     * End one person's link (a [`GuestShare::guests`] id); the share ends
+     * with its last.
+     */
+    func removeGuest(guestId: String) async throws 
+    
+    /**
      * Remove a queued row (applied locally after the host acks).
      */
     func removeQueued(id: String) async throws  -> Bool
@@ -3970,6 +3976,26 @@ open func moveQueuedBy(id: String, delta: Int32)throws  -> Bool  {
         FfiConverterInt32.lower(delta),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * End one person's link (a [`GuestShare::guests`] id); the share ends
+     * with its last.
+     */
+open func removeGuest(guestId: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_sessionhandle_remove_guest(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(guestId)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_void,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_void,
+            freeFunc: ffi_commutator_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
     
     /**
@@ -8373,6 +8399,11 @@ public struct GuestShare: Equatable, Hashable {
      * What the guest wrote, waiting for Send or Dismiss, oldest first.
      */
     public var requests: [GuestRequest]
+    /**
+     * One per person's link, oldest first (empty from an engine with one
+     * guest a link).
+     */
+    public var guests: [SharedGuest]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -8385,11 +8416,16 @@ public struct GuestShare: Equatable, Hashable {
          */autoSend: Bool, 
         /**
          * What the guest wrote, waiting for Send or Dismiss, oldest first.
-         */requests: [GuestRequest]) {
+         */requests: [GuestRequest], 
+        /**
+         * One per person's link, oldest first (empty from an engine with one
+         * guest a link).
+         */guests: [SharedGuest]) {
         self.guestName = guestName
         self.expiresAtMs = expiresAtMs
         self.autoSend = autoSend
         self.requests = requests
+        self.guests = guests
     }
 
     
@@ -8411,7 +8447,8 @@ public struct FfiConverterTypeGuestShare: FfiConverterRustBuffer {
                 guestName: FfiConverterOptionString.read(from: &buf), 
                 expiresAtMs: FfiConverterInt64.read(from: &buf), 
                 autoSend: FfiConverterBool.read(from: &buf), 
-                requests: FfiConverterSequenceTypeGuestRequest.read(from: &buf)
+                requests: FfiConverterSequenceTypeGuestRequest.read(from: &buf), 
+                guests: FfiConverterSequenceTypeSharedGuest.read(from: &buf)
         )
     }
 
@@ -8420,6 +8457,7 @@ public struct FfiConverterTypeGuestShare: FfiConverterRustBuffer {
         FfiConverterInt64.write(value.expiresAtMs, into: &buf)
         FfiConverterBool.write(value.autoSend, into: &buf)
         FfiConverterSequenceTypeGuestRequest.write(value.requests, into: &buf)
+        FfiConverterSequenceTypeSharedGuest.write(value.guests, into: &buf)
     }
 }
 
@@ -13242,6 +13280,73 @@ public func FfiConverterTypeSessionRow_lift(_ buf: RustBuffer) throws -> Session
 #endif
 public func FfiConverterTypeSessionRow_lower(_ value: SessionRow) -> RustBuffer {
     return FfiConverterTypeSessionRow.lower(value)
+}
+
+
+/**
+ * One person's link into a chat's share.
+ */
+public struct SharedGuest: Equatable, Hashable {
+    public var id: String
+    /**
+     * `None` until someone opens the link.
+     */
+    public var name: String?
+    public var expiresAtMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, 
+        /**
+         * `None` until someone opens the link.
+         */name: String?, expiresAtMs: Int64) {
+        self.id = id
+        self.name = name
+        self.expiresAtMs = expiresAtMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SharedGuest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSharedGuest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SharedGuest {
+        return
+            try SharedGuest(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterOptionString.read(from: &buf), 
+                expiresAtMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SharedGuest, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterOptionString.write(value.name, into: &buf)
+        FfiConverterInt64.write(value.expiresAtMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSharedGuest_lift(_ buf: RustBuffer) throws -> SharedGuest {
+    return try FfiConverterTypeSharedGuest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSharedGuest_lower(_ value: SharedGuest) -> RustBuffer {
+    return FfiConverterTypeSharedGuest.lower(value)
 }
 
 
@@ -23193,6 +23298,31 @@ fileprivate struct FfiConverterSequenceTypeSessionRow: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeSharedGuest: FfiConverterRustBuffer {
+    typealias SwiftType = [SharedGuest]
+
+    public static func write(_ value: [SharedGuest], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSharedGuest.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SharedGuest] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SharedGuest]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSharedGuest.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeStyleDesc: FfiConverterRustBuffer {
     typealias SwiftType = [StyleDesc]
 
@@ -24659,6 +24789,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_sessionhandle_move_queued_by() != 27300) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_sessionhandle_remove_guest() != 32155) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_sessionhandle_remove_queued() != 7177) {

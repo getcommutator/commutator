@@ -539,8 +539,16 @@ fn veil(host: &str, now: i64) -> Vec<SessionMessageEntry> {
             ],
         ),
         user("m5", now - 120_000, "Ship it and open the PR."),
-        live,
     ]
+    .into_iter()
+    // Shooting the guest tray (`COMMUTATOR_DEMO_GUESTS`): a guest's message,
+    // as a guest link sends it, wears their name on the bubble.
+    .chain(std::env::var_os("COMMUTATOR_DEMO_GUESTS").map(|_| {
+        let text = commutator_proto::guest_mentions::guest_message("Renat", "Does this keep emoji with skin tones whole?");
+        user("m5g", now - 110_000, &text)
+    }))
+    .chain([live])
+    .collect()
 }
 
 fn picker(host: &str, now: i64) -> Vec<SessionMessageEntry> {

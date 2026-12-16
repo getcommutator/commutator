@@ -1557,6 +1557,16 @@ impl SessionHandle {
         .map(drop)
     }
 
+    /// End one person's link ([`GuestShare::guests`]); the share ends with its last.
+    pub async fn remove_guest(&self, guest_id: &str) -> Result<()> {
+        self.queue_rpc(
+            commutator_rpc::methods::REMOVE_GUEST,
+            serde_json::json!({ "chatId": self.core.chat_id, "guestId": guest_id }),
+        )
+        .await
+        .map(drop)
+    }
+
     /// Send one of the guest's waiting messages to the agent (as a queued
     /// message), or dismiss it.
     pub async fn resolve_guest_request(&self, id: &str, send: bool) -> Result<()> {

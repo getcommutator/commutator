@@ -1036,6 +1036,19 @@ final class AppModel {
         return try await client.openSession(chatId: chatId).shareWithGuest()
     }
 
+    /// The people the open session is shared with, one per link; empty
+    /// without a guest link.
+    func sessionGuests(_ chatId: String) -> [SharedGuest] {
+        guard let client, !chatId.contains("--sub--") else { return [] }
+        return client.session(chatId: chatId)?.composer().guestShare?.guests ?? []
+    }
+
+    /// End one person's link; the share ends with its last.
+    func removeGuest(_ chatId: String, id: String) async throws {
+        guard let handle = client?.session(chatId: chatId) else { return }
+        try await handle.removeGuest(guestId: id)
+    }
+
     // MARK: Companions (side chats, subagents)
 
     /// A session's side chats, newest first.

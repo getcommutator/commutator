@@ -776,6 +776,21 @@ class AppModel(private val app: Application) {
     suspend fun stopBackgroundTask(chatId: String, id: String): Boolean =
         _client.value?.session(chatId)?.stopBackgroundTask(id) ?: false
 
+    /** The people the open session is shared with, one per guest link; empty without one. */
+    fun sessionGuests(chatId: String): List<uniffi.commutator_core.SharedGuest> {
+        if ("--sub--" in chatId) return emptyList()
+        return _client.value?.session(chatId)?.composer()?.guestShare?.guests.orEmpty()
+    }
+
+    /** A link for one more person into the session, made on its host. */
+    suspend fun shareWithGuest(chatId: String): uniffi.commutator_core.GuestLink =
+        (_client.value ?: throw IllegalStateException("Not connected")).openSession(chatId).shareWithGuest()
+
+    /** End one person's link; the share ends with its last. */
+    suspend fun removeGuest(chatId: String, guestId: String) {
+        _client.value?.session(chatId)?.removeGuest(guestId)
+    }
+
     /** The tail of one's output; null once it isn't listed. */
     suspend fun backgroundOutput(chatId: String, id: String): uniffi.commutator_core.BackgroundOutput? =
         _client.value?.session(chatId)?.backgroundTaskOutput(id)

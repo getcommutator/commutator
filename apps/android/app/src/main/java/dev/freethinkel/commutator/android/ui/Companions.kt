@@ -59,7 +59,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +79,7 @@ import uniffi.commutator_core.BackgroundTaskRow
 import uniffi.commutator_core.ChatChangesScope
 import uniffi.commutator_core.CoreException
 import uniffi.commutator_core.SessionRow
+import uniffi.commutator_core.SharedGuest
 import uniffi.commutator_core.SubagentRow
 import uniffi.commutator_core.SubagentState
 import uniffi.commutator_core.TerminalPhase
@@ -83,6 +87,7 @@ import uniffi.commutator_core.TerminalPhase
 /** The companions sheet's sections (each chip opens its own). */
 enum class CompanionSection(val title: String) {
     Review("Review"),
+    Guests("Guests"),
     Agents("Agents"),
     Background("Running in the background"),
     SideChats("Side chats"),
@@ -96,6 +101,8 @@ class Companions(
     val sideChats: List<SessionRow>,
     val terminals: List<TerminalTab>,
     val background: List<BackgroundTaskRow> = emptyList(),
+    /** The people the chat is shared with, a guest link each. */
+    val guests: List<SharedGuest> = emptyList(),
 ) {
     val runningAgents: Int get() = agents.count { it.state == SubagentState.RUNNING }
     val liveTerminals: Int get() = terminals.count { it.isLive }
@@ -114,6 +121,7 @@ fun rememberCompanions(model: AppModel, chatId: String, includeSideChats: Boolea
         if (includeSideChats) model.sideChats(chatId) else emptyList(),
         model.terminals.tabs(chatId),
         model.sessionBackground(chatId),
+        model.sessionGuests(chatId),
     )
     var value by remember(chatId) { mutableStateOf(load()) }
     LaunchedEffect(chatId, includeSideChats) {
@@ -289,6 +297,26 @@ fun CompanionsContent(
             }
         }
     }
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    // Another person, another link: copied and offered to the share sheet.
+    fun inviteGuest() {
+        scope.launch {
+            try {
+                val link = model.shareWithGuest(chatId)
+                clipboard.setText(AnnotatedString(link.url))
+                model.toast("Guest link copied: one browser, 24 hours")
+                val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, link.url)
+                context.startActivity(android.content.Intent.createChooser(send, null))
+            } catch (e: Exception) {
+                model.toast(e.message ?: "Couldn't make a guest link")
+            }
+        }
+    }
+    fun removeGuest(id: String) {
+        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        scope.launch { runCatching { model.removeGuest(chatId, id) }.onFailure { model.toast("Couldn't remove that guest") } }
+    }
     fun newSideChat() {
         val id = model.createSideChat(chatId) ?: return model.toast("Couldn't start a side chat")
         dismissThen { onOpenSideChat(id) }
@@ -317,11 +345,13 @@ fun CompanionsContent(
     LaunchedEffect(initialSection) {
         val section = initialSection ?: return@LaunchedEffect
         // Items: title, [agents header + rows], side chats header + rows (or empty text + 2 actions), terminals…
-        val first = (if (showTitle) 1 else 0) + if (row?.project != null) 2 else 0
+        val guests = (if (showTitle) 1 else 0) + if (row?.project != null) 2 else 0
+        val first = guests + if (c.guests.isNotEmpty()) c.guests.size + 1 else 0
         val processes = first + if (agents.isNotEmpty()) agents.size + 1 else 0
         val sides = processes + if (c.background.isNotEmpty()) c.background.size + 1 else 0
         val index = when (section) {
             CompanionSection.Review -> if (showTitle) 1 else 0
+            CompanionSection.Guests -> guests
             CompanionSection.Agents -> first
             CompanionSection.Background -> processes
             CompanionSection.SideChats -> sides
@@ -347,6 +377,16 @@ fun CompanionsContent(
             if (row?.project != null) {
                 header(CompanionSection.Review)
                 item("review") { ReviewRow(row.branch, stats, Modifier.animateItem()) { dismissThen(onOpenChanges) } }
+            }
+            if (c.guests.isNotEmpty()) {
+                header(CompanionSection.Guests) {
+                    TonalCircleButton(ZIcons.Plus, "Invite another guest", onClick = { inviteGuest() }, size = 36.dp)
+                }
+                itemsIndexed(c.guests, key = { _, g -> "guest/${g.id}" }) { i, guest ->
+                    Swipeable(ZIcons.Close, "Remove", Modifier.animateItem(), onSwipe = { removeGuest(guest.id) }, index = i, count = c.guests.size, destructive = true) {
+                        GuestRow(guest, i, c.guests.size) { removeGuest(guest.id) }
+                    }
+                }
             }
             if (agents.isNotEmpty()) {
                 header(CompanionSection.Agents)
@@ -583,6 +623,35 @@ private fun SideChatRow(row: SessionRow, index: Int, count: Int, onClick: () -> 
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/** One person's guest link: who opened it (or that nobody has), until when, and Remove. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun GuestRow(guest: SharedGuest, index: Int, count: Int, onRemove: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val until = remember(guest.expiresAtMs) {
+        val at = java.time.Instant.ofEpochMilli(guest.expiresAtMs).atZone(java.time.ZoneId.systemDefault())
+        val days = java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.now(), at.toLocalDate())
+        val time = at.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+        when (days) {
+            0L -> time
+            1L -> "tomorrow $time"
+            else -> at.format(java.time.format.DateTimeFormatter.ofPattern("MMM d HH:mm", java.util.Locale.US))
+        }
+    }
+    val name = guest.name ?: "Link not opened yet"
+    SegmentedListItem(
+        onClick = {},
+        shapes = segmentedShapes(index, count),
+        colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+        leadingContent = { Tile(chipContainer()) { ZIcon(if (guest.name == null) ZIcons.Share else ZIcons.Person, null, Modifier.size(22.dp), tint = scheme.onSurfaceVariant) } },
+        supportingContent = { Text("Until $until", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        trailingContent = { TonalCircleButton(ZIcons.Close, "Remove $name", onClick = onRemove, size = 32.dp) },
+        modifier = Modifier.semantics { contentDescription = "$name, until $until" },
+    ) {
+        Text(name, style = MaterialTheme.typography.titleMedium, color = if (guest.name == null) scheme.onSurfaceVariant else Color.Unspecified, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

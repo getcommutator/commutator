@@ -354,6 +354,18 @@ pub struct GuestShare {
     pub auto_send: bool,
     /// What the guest wrote, waiting for Send or Dismiss, oldest first.
     pub requests: Vec<GuestRequest>,
+    /// One per person's link, oldest first (empty from an engine with one
+    /// guest a link).
+    pub guests: Vec<SharedGuest>,
+}
+
+/// One person's link into a chat's share.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SharedGuest {
+    pub id: String,
+    /// `None` until someone opens the link.
+    pub name: Option<String>,
+    pub expires_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -493,6 +505,15 @@ impl From<&zc::ComposerState> for ComposerState {
                             r.text.clone()
                         },
                         files: r.attachments.iter().map(|f| f.name.clone()).collect(),
+                    })
+                    .collect(),
+                guests: g
+                    .guests
+                    .iter()
+                    .map(|guest| SharedGuest {
+                        id: guest.id.clone(),
+                        name: guest.name.clone(),
+                        expires_at_ms: guest.expires_at,
                     })
                     .collect(),
             }),
@@ -845,6 +866,13 @@ impl SessionHandle {
     pub async fn stop_guest_share(&self) -> CoreResult<()> {
         let inner = self.inner.clone();
         on_runtime(async move { inner.stop_guest_share().await }).await
+    }
+
+    /// End one person's link (a [`GuestShare::guests`] id); the share ends
+    /// with its last.
+    pub async fn remove_guest(&self, guest_id: String) -> CoreResult<()> {
+        let inner = self.inner.clone();
+        on_runtime(async move { inner.remove_guest(&guest_id).await }).await
     }
 
     /// Send one of the guest's waiting messages to the agent, or dismiss it.

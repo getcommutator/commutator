@@ -7,11 +7,12 @@ import UIKit
 /// session; beside it on iPad and the unfolded iPhone Duo, the inspector.
 final class CompanionsViewController: UIViewController, UICollectionViewDelegate {
     enum Section: Int, CaseIterable {
-        case review, agents, background, sideChats, terminals
+        case review, guests, agents, background, sideChats, terminals
 
         var title: String {
             switch self {
             case .review: "Review"
+            case .guests: "Guests"
             case .agents: "Agents"
             case .background: "Running in the background"
             case .sideChats: "Side chats"
@@ -29,6 +30,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         case agent(String)
         case background(String)
         case sideChat(String)
+        case guest(String)
         case terminal(ObjectIdentifier)
         case action(Action)
         case review
@@ -54,6 +56,8 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     /// the process gone.
     private var stopping = Set<String>()
     private var sides: [String: SessionRowVM] = [:]
+    /// The people this chat is shared with (a guest link each), by id.
+    private var guests: [String: SharedGuest] = [:]
     private var terminals: [ObjectIdentifier: TerminalTab] = [:]
     private var tokens: [AnyObject] = []
     private var ticker: Timer?
@@ -116,6 +120,10 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             guard let self, let tab = self.terminals[id] else { return }
             cell.configure(terminal: tab, host: self.app.deviceName(tab.ref.deviceId))
         }
+        let guest = UICollectionView.CellRegistration<CompanionCell, String> { [weak self] cell, _, id in
+            guard let row = self?.guests[id] else { return }
+            cell.configure(guest: row)
+        }
         let action = UICollectionView.CellRegistration<CompanionCell, Action> { [weak self] cell, _, action in
             cell.configure(action: action, busy: action == .fork && self?.forking == true)
         }
@@ -126,7 +134,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         let empty = UICollectionView.CellRegistration<UICollectionViewListCell, Section> { cell, _, section in
             var c = UIListContentConfiguration.cell()
             c.text = switch section {
-            case .review: nil
+            case .review, .guests: nil
             case .agents: "No subagents yet"
             case .background: "Nothing running"
             case .sideChats: "Ask something on the side without derailing the main thread."
@@ -146,6 +154,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             case let .agent(id): cv.dequeueConfiguredReusableCell(using: agent, for: path, item: id)
             case let .background(id): cv.dequeueConfiguredReusableCell(using: process, for: path, item: id)
             case let .sideChat(id): cv.dequeueConfiguredReusableCell(using: side, for: path, item: id)
+            case let .guest(id): cv.dequeueConfiguredReusableCell(using: guest, for: path, item: id)
             case let .terminal(id): cv.dequeueConfiguredReusableCell(using: terminal, for: path, item: id)
             case let .action(a): cv.dequeueConfiguredReusableCell(using: action, for: path, item: a)
             case .review: cv.dequeueConfiguredReusableCell(using: review, for: path, item: item)
@@ -226,7 +235,14 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             c.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
             return c
         }())
-        if section == .sideChats {
+        if section == .guests {
+            // Another person, another link: copied and offered to the share sheet.
+            button.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                self.shareWithGuest(self.chatId, app: self.app)
+            }, for: .touchUpInside)
+            button.accessibilityLabel = "Invite another guest"
+        } else if section == .sideChats {
             button.menu = UIMenu(children: [
                 UIAction(title: "New Side Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak self] _ in self?.perform(.newSideChat) },
                 UIAction(title: "Fork This Chat", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in self?.perform(.fork) },
@@ -265,6 +281,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         }.map(\.element)
         let processRows = app.sessionBackground(chatId)
         let sideRows = app.sideChats(of: chatId)
+        let guestRows = app.sessionGuests(chatId)
         let tabs = app.terminals.tabs(for: chatId)
         var changed: [Item] = []
         let oldAgents = agents
@@ -278,6 +295,9 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         let oldSides = sides
         sides = Dictionary(sideRows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         changed += sides.filter { oldSides[$0.key] != $0.value }.map { .sideChat($0.key) }
+        let oldGuests = guests
+        guests = Dictionary(guestRows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        changed += guests.filter { oldGuests[$0.key] != $0.value }.map { .guest($0.key) }
         terminals = Dictionary(tabs.map { (ObjectIdentifier($0), $0) }, uniquingKeysWith: { a, _ in a })
         changed += tabs.map { .terminal(ObjectIdentifier($0)) }
 
@@ -290,6 +310,10 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
                 reviewKey = branch
                 changed.append(.review)
             }
+        }
+        if !guestRows.isEmpty {
+            s.appendSections([.guests])
+            s.appendItems([.header(.guests)] + guestRows.map { .guest($0.id) }, toSection: .guests)
         }
         if !ordered.isEmpty {
             s.appendSections([.agents])
@@ -340,6 +364,8 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             open?(BackgroundOutputViewController(app: app, chatId: chatId, task: row))
         case let .sideChat(id):
             openSideChat?(id)
+        case let .guest(id):
+            confirmRemoveGuest(id)
         case let .terminal(id):
             guard let tab = terminals[id] else { return }
             open?(TerminalViewController(app: app, chatId: chatId, tab: tab))
@@ -410,8 +436,42 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         }
     }
 
+    /// Asked first: their link ends for good, and a new one is another person's.
+    private func confirmRemoveGuest(_ id: String) {
+        let name = guests[id]?.name
+        let sheet = UIAlertController(
+            title: name.map { "Remove \($0)?" } ?? "Remove this link?",
+            message: name == nil ? "Nobody has opened it yet. It stops working." : "Their link stops working. Messages they sent stay.",
+            preferredStyle: .actionSheet
+        )
+        sheet.addAction(UIAlertAction(title: "Remove", style: .destructive) { [weak self] _ in self?.removeGuest(id) })
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        if let popover = sheet.popoverPresentationController, let path = dataSource.indexPath(for: .guest(id)) {
+            popover.sourceView = collectionView.cellForItem(at: path)
+        }
+        present(sheet, animated: true)
+    }
+
+    private func removeGuest(_ id: String) {
+        Task { @MainActor in
+            do {
+                try await app.removeGuest(chatId, id: id)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            } catch {
+                Toast.show("Couldn't remove that guest", in: view.window)
+            }
+        }
+    }
+
     private func trailingSwipe(_ path: IndexPath) -> UISwipeActionsConfiguration? {
         switch dataSource.itemIdentifier(for: path) {
+        case let .guest(id):
+            let remove = UIContextualAction(style: .destructive, title: "Remove") { [weak self] _, _, done in
+                self?.removeGuest(id)
+                done(true)
+            }
+            remove.image = UIImage(systemName: "person.crop.circle.badge.xmark")
+            return UISwipeActionsConfiguration(actions: [remove])
         case let .background(id):
             guard !stopping.contains(id) else { return nil }
             let stop = UIContextualAction(style: .destructive, title: "Stop") { [weak self] _, _, done in
@@ -491,6 +551,7 @@ final class CompanionCell: UICollectionViewListCell {
 
     private func styleText(titleColor: UIColor = Palette.text) {
         contentView.alpha = 1
+        accessibilityHint = nil
         pill.isHidden = true
         title.font = Fonts.ui(.sansMedium, TypeScale.size(16))
         title.textColor = titleColor
@@ -553,6 +614,26 @@ final class CompanionCell: UICollectionViewListCell {
         chevron.isHidden = false
         accessibilityIdentifier = "companion-background"
         accessibilityLabel = "\(title.text ?? ""), \(stopping ? "stopping" : "running \(trailing.text ?? "")")"
+        setNeedsLayout()
+    }
+
+    /// One person's guest link: who opened it (or that nobody has) and until when.
+    func configure(guest row: SharedGuest) {
+        accent = false
+        styleText(titleColor: row.name == nil ? Palette.secondary : Palette.text)
+        tile.backgroundColor = Palette.chip
+        icon.image = UIImage(systemName: row.name == nil ? "link" : "person.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        icon.tintColor = Palette.secondary
+        icon.isHidden = false
+        glyph.isHidden = true
+        title.text = row.name ?? "Link not opened yet"
+        let until = GuestPanel.untilLabel(Date(timeIntervalSince1970: TimeInterval(row.expiresAtMs) / 1000), now: Date())
+        detail.text = "Until \(until)"
+        trailing.text = nil
+        chevron.isHidden = true
+        accessibilityIdentifier = "companion-guest"
+        accessibilityLabel = "\(title.text ?? ""), until \(until)"
+        accessibilityHint = "Removes this guest"
         setNeedsLayout()
     }
 

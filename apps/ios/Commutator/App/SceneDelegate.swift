@@ -77,6 +77,17 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 if route == "more" { router.showSettings() }
                 if route == "search" { router.showSearch() }
             }
+            // `-companions` over a routed chat: its sheet, as Android's `--es companion companions` (screenshots).
+            if route.hasPrefix("chat:"), args.contains("-companions") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    func session(in vc: UIViewController?) -> SessionViewController? {
+                        guard let vc else { return nil }
+                        if let s = vc as? SessionViewController { return s }
+                        return vc.children.lazy.compactMap { session(in: $0) }.first
+                    }
+                    session(in: window.rootViewController)?.showCompanions(section: nil)
+                }
+            }
         }
     }
 
