@@ -116,6 +116,8 @@ pub(super) struct FilePreviewState {
     comment_draft: Option<EditorCommentDraft>,
     active_comment: Option<String>,
     typography_generation: u32,
+    /// The breadcrumb folder under the pointer; the crumbs after it dim.
+    hovered_crumb: Option<usize>,
 }
 
 impl FilePreviewState {
@@ -144,6 +146,7 @@ impl FilePreviewState {
             comment_draft: None,
             active_comment: None,
             typography_generation: 0,
+            hovered_crumb: None,
         }
     }
 
@@ -2379,26 +2382,66 @@ impl FilesSurface {
             .flex()
             .items_center()
             .overflow_hidden();
+        // A local file's folders open in the system file manager; hovering
+        // one dims the crumbs after it.
+        let local = system_path.is_some();
+        let hovered = self
+            .preview
+            .hovered_crumb
+            .filter(|&ix| local && ix + 1 < parts.len());
         for (index, part) in parts.iter().enumerate() {
+            let dimmed = hovered.is_some_and(|ix| index > ix);
             if index > 0 {
                 crumbs = crumbs.child(
                     div()
                         .mx(px(4.0))
                         .text_size(px(11.0))
                         .text_color(theme.text_faint.opacity(0.65))
+                        .when(dimmed, |el| el.opacity(0.5))
                         .child("›"),
                 );
             }
+            let folder = (local && index + 1 < parts.len())
+                .then(|| {
+                    let rel = parts[..=index].join("/");
+                    self.system_open_path(&if path.starts_with('/') {
+                        format!("/{rel}")
+                    } else {
+                        rel
+                    })
+                })
+                .flatten();
             crumbs = crumbs.child(
                 div()
+                    .id(("files-breadcrumb-part", index))
                     .min_w_0()
                     .truncate()
                     .font_family(theme.font_sans.clone())
                     .text_size(px(11.0))
-                    .text_color(if index + 1 == parts.len() {
+                    .text_color(if hovered == Some(index) {
+                        theme.text
+                    } else if index + 1 == parts.len() {
                         theme.text_muted
                     } else {
                         theme.text_faint
+                    })
+                    .when(dimmed, |el| el.opacity(0.5))
+                    .when_some(folder, |el, folder| {
+                        el.cursor_pointer()
+                            .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                                let next = if *hovering {
+                                    Some(index)
+                                } else if this.preview.hovered_crumb == Some(index) {
+                                    None
+                                } else {
+                                    return;
+                                };
+                                if this.preview.hovered_crumb != next {
+                                    this.preview.hovered_crumb = next;
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(move |_, _, cx| cx.open_with_system(&folder))
                     })
                     .child((*part).to_string()),
             );
