@@ -9129,9 +9129,12 @@ impl Shell {
                                 .flex_none()
                                 .tooltip(crate::tooltip::text_tooltip("Shared with guests"))
                                 .child(
+                                    // Coloured, so shared with outsiders is seen at a glance. ponytail: the
+                                    // theme's function blue (indigo by default); the accent is grey by default,
+                                    // and amber already marks queued chats here.
                                     icon(icons::LUCIDE_USERS)
                                         .size(px(SIDEBAR_ACTIVE_HARNESS_ICON_SIZE))
-                                        .text_color(subline),
+                                        .text_color(theme.syntax.function),
                                 ),
                         )
                     })
