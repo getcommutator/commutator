@@ -5693,8 +5693,9 @@ impl Shell {
         self.track_chat_submenu_bounds(card, cx)
     }
 
-    /// Ask the engine whether Guest links is on, at most every few seconds
-    /// while a chat menu is open; the row shows once it answers.
+    /// Ask the engine whether Guest links is on and which of its chats are
+    /// shared, at most every few seconds: the chat menu's rows and the
+    /// sidebar's mark show once it answers.
     fn refresh_guest_links_lab(&mut self, cx: &mut Context<Self>) {
         if self.guest_links_lab.1.is_some_and(|at| at.elapsed() < Duration::from_secs(3)) {
             return;
@@ -9120,6 +9121,19 @@ impl Shell {
                                 .child(popover::search_highlight(title, search_query, theme)),
                         )
                         .into_any_element(),
+                    })
+                    .when(self.guest_shared.contains(&id), |el| {
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!("{row_id}-guests")))
+                                .flex_none()
+                                .tooltip(crate::tooltip::text_tooltip("Shared with guests"))
+                                .child(
+                                    icon(icons::LUCIDE_USERS)
+                                        .size(px(SIDEBAR_ACTIVE_HARNESS_ICON_SIZE))
+                                        .text_color(subline),
+                                ),
+                        )
                     })
                     .when(!compact && !show_label && remote, |el| {
                         el.child(
@@ -13183,6 +13197,9 @@ fn header_icon_button_with(
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The sidebar marks shared chats. ponytail: re-read with repaints, at
+        // most every 3s; a watch of the engine's shares if that lags.
+        self.refresh_guest_links_lab(cx);
         // Every repaint (state frame, input, or the clock firing) reschedules
         // the next clock-driven one; the sidebar and transcript follow this
         // view's notifications.
