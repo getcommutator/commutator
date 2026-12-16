@@ -1818,6 +1818,11 @@ pub struct Changes {
     focus_path: Option<String>,
     /// The file last ticked or unticked Viewed, which a shift-click extends from.
     last_viewed: Option<usize>,
+    /// `diff-view-{entity}|`: the prefix of this pane's text-selection keys.
+    selection_scope: String,
+    /// Taken on a press in the diff, so ⌘C reaches the copy handler (a
+    /// selection leaves no input focused).
+    selection_focus: FocusHandle,
     _observe: Subscription,
 }
 
@@ -1929,6 +1934,8 @@ impl Changes {
             turns_scroll: Default::default(),
             focus_path: None,
             last_viewed: None,
+            selection_scope: format!("diff-view-{}|", cx.entity_id()),
+            selection_focus: cx.focus_handle(),
             _observe: observe,
         }
     }
@@ -3842,6 +3849,7 @@ impl Changes {
                     return gpui::Empty.into_any_element();
                 };
                 let emphasis = line_emphasis(lines, line as usize);
+                let select = selection_key(&self.selection_scope, file, hunk, line, "u");
                 let Some(line) = lines.get(line as usize) else {
                     return gpui::Empty.into_any_element();
                 };
@@ -3858,6 +3866,7 @@ impl Changes {
                     gutter_px,
                     code_width,
                     Some(code_scroll.slot("unified")),
+                    Some(select),
                 );
                 let Some((side, line_no)) = line_anchor(line) else {
                     return row;
@@ -3903,6 +3912,8 @@ impl Changes {
                 // Same slot on both sides = a context row: one line, drawn in
                 // both columns.
                 let mirrored = left.is_some() && left == right;
+                let slots = (left, right);
+                let scope = self.selection_scope.clone();
                 let left = left.and_then(|slot| lines.get(slot as usize));
                 let right = right.and_then(|slot| lines.get(slot as usize));
                 // `\ No newline at end of file` is not code on one side — it
@@ -3952,6 +3963,9 @@ impl Changes {
                             gutter_px,
                             code_width,
                             Some(code_scroll.slot(if old { "old" } else { "new" })),
+                            if old { slots.0 } else { slots.1 }.map(|slot| {
+                                selection_key(&scope, file, hunk, slot, if old { "o" } else { "n" })
+                            }),
                         )
                     })
                 };
@@ -5460,6 +5474,12 @@ pub(crate) fn hunk_header_row(header: &str, unchanged: Option<u32>, theme: &Them
         .into_any_element()
 }
 
+/// A diff line's text-selection key: unique within the pane and stable while
+/// rows fold and scroll. `scope` is the pane's `diff-view-{entity}|` prefix.
+fn selection_key(scope: &str, file: u32, hunk: u32, line: u32, side: &str) -> std::sync::Arc<str> {
+    format!("{scope}{file}:{hunk}:{line}:{side}").into()
+}
+
 /// The only part of a diff row allowed to exceed its viewport. The outer
 /// element keeps row chrome fixed; the inner element owns the intrinsic code
 /// width and is the only plane moved by the file's horizontal scroll handle.
@@ -5471,7 +5491,19 @@ fn code_text_viewport(
     content_width: Option<f32>,
     wrapped: bool,
     scroll: Option<DiffCodeScroll>,
+    select: Option<std::sync::Arc<str>>,
 ) -> AnyElement {
+    let text: AnyElement = match select {
+        // Selectable like the transcript's code blocks: a drag spans lines,
+        // ⌘C (the pane's key handler) copies.
+        Some(key) => render::selectable_text_element(
+            key,
+            text.into(),
+            runs,
+            render::selection_wash(theme),
+        ),
+        None => gpui::StyledText::new(text).with_runs(runs).into_any_element(),
+    };
     let content = div()
         .when(wrapped, |el| el.w_full().min_w_0())
         .when_some(content_width, |el, width| {
@@ -5491,7 +5523,7 @@ fn code_text_viewport(
                 el.whitespace_nowrap()
             }
         })
-        .child(gpui::StyledText::new(text).with_runs(runs));
+        .child(text);
     let viewport = div()
         .flex_1()
         .min_w_0()
@@ -5549,6 +5581,7 @@ pub(crate) fn readonly_diff_line(
         gutter_px,
         DiffCodeWidth::Clipped,
         None,
+        None,
     )
 }
 
@@ -5579,6 +5612,7 @@ pub(crate) fn readonly_scrolled_diff_line(
             handle: scroll.clone(),
             id: format!("pr-code-{row}").into(),
         }),
+        None,
     )
 }
 
@@ -5624,6 +5658,7 @@ pub(crate) fn readonly_split_line(
                         handle: scroll.clone(),
                         id: format!("pr-split-code-{row}-{old}").into(),
                     }),
+                    None,
                 )
             })
             .unwrap_or_else(split_filler);
@@ -5645,6 +5680,7 @@ fn diff_line_row(
     gutter_px: f32,
     code_width: DiffCodeWidth,
     scroll: Option<DiffCodeScroll>,
+    select: Option<std::sync::Arc<str>>,
 ) -> AnyElement {
     if line.kind == LineKind::Meta {
         return meta_line_row(
@@ -5753,6 +5789,7 @@ fn diff_line_row(
             content_width,
             wrapped,
             scroll,
+            select,
         ))
         .into_any_element()
 }
@@ -5807,6 +5844,7 @@ fn split_line_cell(
     gutter_px: f32,
     code_width: DiffCodeWidth,
     scroll: Option<DiffCodeScroll>,
+    select: Option<std::sync::Arc<str>>,
 ) -> gpui::Div {
     let add_bg = add_color(theme).opacity(ADD_WASH);
     let del_bg = del_color(theme).opacity(DEL_WASH);
@@ -5869,6 +5907,7 @@ fn split_line_cell(
             content_width,
             wrapped,
             scroll,
+            select,
         ))
 }
 
@@ -5998,6 +6037,7 @@ pub(crate) fn render_file_body_with_syntax(
                 gutter_px,
                 DiffCodeWidth::Clipped,
                 None,
+                None,
             ));
         }
     }
@@ -6063,6 +6103,7 @@ fn render_file_body_upto(
                             scroll
                                 .as_ref()
                                 .map(|scroll| scroll.slot(format_args!("{hunk_ix}-{line_ix}"))),
+                            None,
                         ));
                         y += diff_line_height(theme);
                     }
@@ -6095,6 +6136,7 @@ fn render_file_body_upto(
                                         if old { "old" } else { "new" }
                                     ))
                                 }),
+                                None,
                             )
                             .into_any_element(),
                             None => split_filler().into_any_element(),
@@ -6236,6 +6278,34 @@ impl Render for Changes {
                                     .flex_1()
                                     .min_h_0()
                                     .overflow_hidden()
+                                    .track_focus(&self.selection_focus)
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| {
+                                            window.focus(&this.selection_focus, cx)
+                                        }),
+                                    )
+                                    .on_key_down(|event: &gpui::KeyDownEvent, _, cx| {
+                                        let keystroke = &event.keystroke;
+                                        if keystroke.key == "c"
+                                            && (keystroke.modifiers.platform
+                                                || keystroke.modifiers.control)
+                                            && !keystroke.modifiers.shift
+                                            && !keystroke.modifiers.alt
+                                            && let Some(text) =
+                                                crate::markdown::selection::selected_text()
+                                        {
+                                            cx.write_to_clipboard(
+                                                gpui::ClipboardItem::new_string(text),
+                                            );
+                                            cx.stop_propagation();
+                                        }
+                                    })
+                                    // Painted first: this frame's diff lines
+                                    // re-register in document order after it.
+                                    .child(render::selection_surface_reset(
+                                        self.selection_scope.clone(),
+                                    ))
                                     .child(
                                         list(self.list.clone(), cx.processor(Self::render_row))
                                             .size_full()

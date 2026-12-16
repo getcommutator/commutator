@@ -1847,7 +1847,7 @@ fn code_wash_rect(
 }
 
 /// Selection tint shared with native inputs and the composer.
-fn selection_wash(theme: &Theme) -> Hsla {
+pub(crate) fn selection_wash(theme: &Theme) -> Hsla {
     theme.selection
 }
 
@@ -2130,7 +2130,9 @@ pub fn selection_frame_reset_for(surface: u64) -> impl IntoElement {
 }
 
 fn selection_scope(key: &str) -> &str {
-    if key.starts_with("md-preview-") {
+    // Panes beside the transcript keep their own entries, cleared by their
+    // own `selection_surface_reset`, not by a transcript's frame reset.
+    if key.starts_with("md-preview-") || key.starts_with("diff-view-") {
         key.split_once('|').map_or("", |(scope, _)| scope)
     } else {
         ""
