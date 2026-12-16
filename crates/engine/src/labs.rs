@@ -12,7 +12,8 @@ use crate::EngineError;
 pub struct Labs {
     path: PathBuf,
     settings: Mutex<LabsSettings>,
-    /// The guest_links Lab's shares (`guest-links.json` beside these).
+    /// Guest links' shares (`guest-links.json` beside these). ponytail: kept
+    /// here since it left Labs; its own engine field if Labs ever goes.
     guest_links: crate::guest_links::GuestLinks,
 }
 
@@ -51,9 +52,6 @@ impl Labs {
         temp.persist(&self.path)
             .map_err(|error| EngineError::Other(error.to_string()))?;
         *current = next.clone();
-        drop(current);
-        // Guest watches end while the Lab is off (and see it come back).
-        self.guest_links.bump();
         Ok(next)
     }
 }
@@ -67,7 +65,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let labs = Labs::open(dir.path());
         assert_eq!(labs.get(), LabsSettings::default());
-        let on = LabsSettings { request_secret: true, ..Default::default() };
+        let on = LabsSettings { pull_request_watch: true, ..Default::default() };
         assert_eq!(labs.set(on.clone()).unwrap(), on);
         assert_eq!(labs.get(), on);
         assert_eq!(Labs::open(dir.path()).get(), on);

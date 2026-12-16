@@ -1,4 +1,4 @@
-//! Guest links (Settings → Labs): one chat shared with people in their
+//! Guest links: one chat shared with people in their
 //! browsers, no account, each by a link of their own for 24 hours. The page
 //! is the Commutator server's (`/g/{device}#{secret}`); its socket reaches
 //! this engine as [`commutator_rpc::device_room::GUEST_KIND`] frames, served
@@ -8,8 +8,7 @@
 //! here as a request until the owner sends it (a queued message, so a normal
 //! turn in the chat's own config) or dismisses it. Each link is one person's:
 //! the first browser to join keeps it, and inviting someone else makes another
-//! link in the same share. Turning the Lab off pauses every link: guest calls
-//! are refused and their watches end, until it's back on.
+//! link in the same share.
 //!
 //! Kept in `guest-links.json` beside the Labs settings; the secrets and the
 //! guests' sessions only as SHA-256.
@@ -237,8 +236,8 @@ impl GuestLinks {
         self.changes.subscribe()
     }
 
-    /// Something a watcher should look at again (a Labs change, too).
-    pub fn bump(&self) {
+    /// Something a watcher should look at again.
+    fn bump(&self) {
         self.changes.send_modify(|n| *n += 1);
     }
 
@@ -548,8 +547,6 @@ struct Params {
     limit: Option<usize>,
 }
 
-const PAUSED: &str = "Guest links are paused on the host's computer.";
-
 /// The engine's upload id for a guest's file: the session's and the page's
 /// own id, so two guests' files never share one.
 fn guest_upload_id(session: &str, upload: &str) -> Result<String, RpcError> {
@@ -564,9 +561,6 @@ fn guest_upload_id(session: &str, upload: &str) -> Result<String, RpcError> {
 #[async_trait::async_trait]
 impl RpcService for GuestService {
     async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
-        if !self.labs.get().guest_links {
-            return Err(failed(PAUSED));
-        }
         let p: Params = serde_json::from_value(params).map_err(|e| RpcError::BadParams(e.to_string()))?;
         let links = self.labs.guest_links();
         match method {
@@ -762,9 +756,6 @@ impl GuestService {
                     }
                 }
                 break;
-            }
-            if !state.labs.get().guest_links {
-                return None;
             }
             let (share, guest) = state.labs.guest_links().by_session(&state.session, now_ms()).ok()?;
             let (mut view, mut images) = guest_view(&share, &guest, &state.entries, &mut state.sent);

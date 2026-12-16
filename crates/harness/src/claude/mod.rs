@@ -2827,7 +2827,7 @@ mod tests {
             ..request(true)
         };
         assert!(launches_alike(&with_labs(None), &with_labs(None)));
-        assert!(!launches_alike(&with_labs(None), &with_labs(Some("request_secret"))));
+        assert!(!launches_alike(&with_labs(None), &with_labs(Some("pull_request_watch"))));
     }
 
     #[test]

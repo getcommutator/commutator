@@ -2123,10 +2123,9 @@ pub struct Shell {
     chat_copy_intent: popover::HoverIntent<u8>,
     chat_copy_bounds: Option<gpui::Bounds<Pixels>>,
     chat_copy_left: bool,
-    /// Whether this device's Guest links Lab is on (offers Share with guest),
-    /// and when that was last asked: on a chat menu's opening.
-    guest_links_lab: (bool, Option<std::time::Instant>),
-    /// This device's chats with a guest link, as last read with the Lab.
+    /// When this device's chats with a guest link were last asked for.
+    guest_shared_read: Option<std::time::Instant>,
+    /// This device's chats with a guest link, as last read.
     guest_shared: std::collections::HashSet<String>,
     /// The chat title being edited in place on its row.
     chat_rename: Option<ChatRename>,
@@ -2657,7 +2656,7 @@ impl Shell {
             chat_copy_intent: Default::default(),
             chat_copy_bounds: None,
             chat_copy_left: false,
-            guest_links_lab: (false, None),
+            guest_shared_read: None,
             guest_shared: Default::default(),
             chat_rename: None,
             delete_confirm: None,
@@ -5695,39 +5694,27 @@ impl Shell {
         self.track_chat_submenu_bounds(card, cx)
     }
 
-    /// Ask the engine whether Guest links is on and which of its chats are
-    /// shared, at most every few seconds: the chat menu's rows and the
-    /// sidebar's mark show once it answers.
-    fn refresh_guest_links_lab(&mut self, cx: &mut Context<Self>) {
-        if self.guest_links_lab.1.is_some_and(|at| at.elapsed() < Duration::from_secs(3)) {
+    /// Ask the engine which of its chats are shared with guests, at most
+    /// every few seconds: the chat menu's row and the sidebar's mark show
+    /// once it answers.
+    fn refresh_guest_shared(&mut self, cx: &mut Context<Self>) {
+        if self.guest_shared_read.is_some_and(|at| at.elapsed() < Duration::from_secs(3)) {
             return;
         }
-        self.guest_links_lab.1 = Some(std::time::Instant::now());
+        self.guest_shared_read = Some(std::time::Instant::now());
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
         cx.spawn(async move |this, cx| {
-            let on = engine
+            let shared: std::collections::HashSet<String> = engine
                 .client()
-                .call(methods::GET_LABS_SETTINGS, serde_json::json!({}))
+                .call(methods::LIST_GUEST_SHARES, serde_json::json!({}))
                 .await
                 .ok()
-                .and_then(|value| serde_json::from_value::<commutator_proto::LabsSettings>(value).ok())
-                .is_some_and(|labs| labs.guest_links);
-            let shared: std::collections::HashSet<String> = if on {
-                engine
-                    .client()
-                    .call(methods::LIST_GUEST_SHARES, serde_json::json!({}))
-                    .await
-                    .ok()
-                    .and_then(|reply| serde_json::from_value(reply["chatIds"].clone()).ok())
-                    .unwrap_or_default()
-            } else {
-                Default::default()
-            };
+                .and_then(|reply| serde_json::from_value(reply["chatIds"].clone()).ok())
+                .unwrap_or_default();
             this.update(cx, |this, cx| {
-                if this.guest_links_lab.0 != on || this.guest_shared != shared {
-                    this.guest_links_lab.0 = on;
+                if this.guest_shared != shared {
                     this.guest_shared = shared;
                     cx.notify();
                 }
@@ -11074,8 +11061,8 @@ impl Shell {
                             .child(SharedString::from("Open in New Window"));
                     let sleep = self.render_chat_sleep_row(&chat_id, sleep_open, &theme, cx);
                     let copy = self.render_chat_copy_trigger(&chat_id, copy_open, &theme, cx);
-                    self.refresh_guest_links_lab(cx);
-                    let guest = self.guest_links_lab.0.then(|| {
+                    self.refresh_guest_shared(cx);
+                    let guest = {
                         let guest_id = chat_id.clone();
                         let row = popover::menu_row(&theme, false, format!("chat-menu-guest-{chat_id}"))
                             .id("chat-menu-guest")
@@ -11102,13 +11089,13 @@ impl Shell {
                         // Stop only for a chat shared now.
                         let stop = shared.then(|| self.chat_menu_hover_row(CHAT_MENU_ROW_GUEST_STOP, stop, cx));
                         std::iter::once(self.chat_menu_hover_row(CHAT_MENU_ROW_GUEST, row, cx)).chain(stop)
-                    });
+                    };
                     menu.child(self.chat_menu_hover_row(CHAT_MENU_ROW_PIN, pin, cx))
                         .child(self.chat_menu_hover_row(CHAT_MENU_ROW_WINDOW, new_window, cx))
                         .child(self.chat_menu_hover_row(CHAT_MENU_ROW_SLEEP, sleep, cx))
                         .child(self.chat_menu_hover_row(CHAT_MENU_ROW_ARCHIVE, archive, cx))
                         .child(self.chat_menu_hover_row(CHAT_MENU_ROW_COPY, copy, cx))
-                        .children(guest.into_iter().flatten())
+                        .children(guest)
                 };
                 let delete = popover::menu_row(&theme, false, format!("chat-menu-delete-{chat_id}"))
                     .id("chat-menu-delete")
@@ -13248,7 +13235,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The sidebar marks shared chats. ponytail: re-read with repaints, at
         // most every 3s; a watch of the engine's shares if that lags.
-        self.refresh_guest_links_lab(cx);
+        self.refresh_guest_shared(cx);
         // Every repaint (state frame, input, or the clock firing) reschedules
         // the next clock-driven one; the sidebar and transcript follow this
         // view's notifications.

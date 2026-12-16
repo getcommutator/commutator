@@ -1662,11 +1662,6 @@ impl EngineRpc {
         let links = labs.guest_links();
         match method {
             methods::SHARE_CHAT_WITH_GUEST => {
-                if !labs.get().guest_links {
-                    return Err(RpcError::Failed(
-                        "Turn on Guest links in Settings → Labs on the chat's computer first".into(),
-                    ));
-                }
                 let chat = self
                     .workspace
                     .chat(&chat_id)

@@ -976,7 +976,7 @@ impl Tools {
                 // Settings → Labs: off until the person turns them on.
                 name if pull_requests::IN_CHAT.contains(&name) => in_chat && labs.pull_request_watch,
                 name if schedules::NAMES.contains(&name) => in_chat,
-                name if secrets::NAMES.contains(&name) => in_chat && labs.request_secret,
+                name if secrets::NAMES.contains(&name) => in_chat,
                 _ => true,
             })
             .collect()
@@ -2777,11 +2777,7 @@ mod tests {
             labs,
             ..Default::default()
         };
-        let lab_tools = [
-            "request_secret",
-            "pull_request_watch",
-            "pull_request_unwatch",
-        ];
+        let lab_tools = ["pull_request_watch", "pull_request_unwatch"];
         let off = tools(world.clone(), chat(commutator_proto::LabsSettings::default()));
         for name in lab_tools {
             assert!(!off.has(name), "{name}");
@@ -2798,14 +2794,10 @@ mod tests {
             );
         }
         assert!(off.has("pull_request_read") && off.has("pull_request_respond"));
-
-        let secrets = tools(
-            world.clone(),
-            chat(commutator_proto::LabsSettings { request_secret: true, ..Default::default() }),
-        );
-        assert!(secrets.has("request_secret") && !secrets.has("pull_request_watch"));
+        // Secret requests left Labs: every chat has them.
+        assert!(off.has("request_secret"));
         let listed = serde_json::to_value(ListedTool::from(
-            secrets
+            off
                 .list()
                 .into_iter()
                 .find(|t| t.name == "request_secret")
@@ -2813,7 +2805,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(listed["_meta"]["anthropic/alwaysLoad"], true);
-        let other = secrets
+        let other = off
             .list()
             .into_iter()
             .find(|t| t.name == "list_chats")
@@ -2826,18 +2818,19 @@ mod tests {
         );
         let both = tools(
             world.clone(),
-            chat(commutator_proto::LabsSettings { request_secret: true, pull_request_watch: true, ..Default::default() }),
+            chat(commutator_proto::LabsSettings { pull_request_watch: true, ..Default::default() }),
         );
         assert!(lab_tools.iter().all(|name| both.has(name)));
         // Outside a chat they stay hidden, whatever Labs says.
         let outside = tools(
             world,
             Origin {
-                labs: commutator_proto::LabsSettings { request_secret: true, pull_request_watch: true, ..Default::default() },
+                labs: commutator_proto::LabsSettings { pull_request_watch: true, ..Default::default() },
                 ..Default::default()
             },
         );
         assert!(lab_tools.iter().all(|name| !outside.has(name)));
+        assert!(!outside.has("request_secret"));
     }
 
     #[tokio::test]

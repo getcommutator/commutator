@@ -1,5 +1,5 @@
-//! Guest chips: who wrote a message that came through a guest link
-//! (Settings → Labs). The transcript keeps `[name](commutator-guest:guest)`
+//! Guest chips: who wrote a message that came through a guest link.
+//! The transcript keeps `[name](commutator-guest:guest)`
 //! at the start of the message and shows it as a chip; the agent receives
 //! `name (guest):` in its place, so it knows who asked.
 use std::ops::Range;

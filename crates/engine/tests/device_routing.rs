@@ -969,14 +969,11 @@ async fn target_device_id_routes_over_the_relay() {
     let labs_on = client
         .call(
             methods::SET_LABS_SETTINGS,
-            serde_json::json!({ "targetDeviceId": "device-b", "requestSecret": true }),
+            serde_json::json!({ "targetDeviceId": "device-b", "pullRequestWatch": true }),
         )
         .await
         .expect("turn a Lab on on B");
-    assert_eq!(
-        labs_on,
-        serde_json::json!({ "requestSecret": true, "pullRequestWatch": false })
-    );
+    assert_eq!(labs_on["pullRequestWatch"], true);
     let labs_read = client
         .call(
             methods::GET_LABS_SETTINGS,

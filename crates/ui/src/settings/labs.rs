@@ -20,14 +20,7 @@ struct Lab {
     flip: fn(&mut LabsSettings),
 }
 
-const LABS: [Lab; 4] = [
-    Lab {
-        key: "request-secret",
-        title: "Secret requests",
-        description: "Agents can ask you for a secret (an API key, a password) with a card in the chat. The value goes only to this device.",
-        on: |s| s.request_secret,
-        flip: |s| s.request_secret = !s.request_secret,
-    },
+const LABS: [Lab; 2] = [
     Lab {
         key: "pull-request-watch",
         title: "Pull request watching",
@@ -41,13 +34,6 @@ const LABS: [Lab; 4] = [
         description: "A new chat in a project checked out on several devices starts on the one with the most free CPU and memory, weighted by your preference for each device below. Agents starting chats without naming a device do the same.",
         on: |s| s.auto_device,
         flip: |s| s.auto_device = !s.auto_device,
-    },
-    Lab {
-        key: "guest-links",
-        title: "Guest links",
-        description: "Share a chat on this computer with one person through a browser link, no account needed, for 24 hours. What they write waits at the end of the chat until you send or dismiss it. Turning this off pauses every link.",
-        on: |s| s.guest_links,
-        flip: |s| s.guest_links = !s.guest_links,
     },
 ];
 
