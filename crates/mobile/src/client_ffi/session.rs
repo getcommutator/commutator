@@ -485,7 +485,13 @@ impl From<&zc::ComposerState> for ComposerState {
                     .iter()
                     .map(|r| GuestRequest {
                         id: r.id.clone(),
-                        text: r.text.clone(),
+                        // ponytail: with several guests the author leads the
+                        // line; a field of its own when the phones' trays list guests.
+                        text: if g.guests.len() > 1 && !r.name.is_empty() {
+                            format!("{}: {}", r.name, r.text)
+                        } else {
+                            r.text.clone()
+                        },
                         files: r.attachments.iter().map(|f| f.name.clone()).collect(),
                     })
                     .collect(),
@@ -826,8 +832,8 @@ impl SessionHandle {
         }))
     }
 
-    /// Open a guest link for this chat: one browser, 24 hours; a new link
-    /// ends the old one. Fails with the host's reason (Labs off, not signed
+    /// Open a guest link for this chat: one browser, 24 hours; each new link
+    /// is for one more person. Fails with the host's reason (Labs off, not signed
     /// in to a server).
     pub async fn share_with_guest(&self) -> CoreResult<GuestLink> {
         let inner = self.inner.clone();

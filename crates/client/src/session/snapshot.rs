@@ -380,13 +380,24 @@ pub struct ComposerState {
 #[derive(Debug, Clone, PartialEq, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GuestShare {
-    /// `None` until someone opens the link.
+    /// `None` until someone opens a link; with several guests, all who did.
     pub guest_name: Option<String>,
     pub expires_at: i64,
     #[serde(default)]
     pub auto_send: bool,
     #[serde(default)]
     pub requests: Vec<GuestRequest>,
+    /// One per person's link (empty from an engine with one guest a link).
+    #[serde(default)]
+    pub guests: Vec<GuestLink>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestLink {
+    pub id: String,
+    pub name: Option<String>,
+    pub expires_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
@@ -395,6 +406,9 @@ pub struct GuestRequest {
     pub text: String,
     #[serde(default)]
     pub attachments: Vec<GuestFile>,
+    /// Who wrote it (empty from an engine with one guest a link).
+    #[serde(default)]
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]

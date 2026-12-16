@@ -1030,7 +1030,7 @@ final class AppModel {
     }
 
     /// A new guest link for the chat, made on its host: one browser, 24
-    /// hours; a new link ends the old one. Throws with the host's reason.
+    /// hours; each new link is for one more person. Throws with the host's reason.
     func shareWithGuest(_ chatId: String) async throws -> GuestLink {
         guard let client else { throw CoreError.Closed }
         return try await client.openSession(chatId: chatId).shareWithGuest()

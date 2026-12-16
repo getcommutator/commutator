@@ -1,17 +1,18 @@
-//! Guest links (Settings → Labs): one chat shared with one person in their
-//! browser, no account, for 24 hours. The page is the Commutator server's
-//! (`/g/{device}#{secret}`); its socket reaches this engine as
-//! [`commutator_rpc::device_room::GUEST_KIND`] frames, served by
-//! [`GuestService`] and nothing else.
+//! Guest links (Settings → Labs): one chat shared with people in their
+//! browsers, no account, each by a link of their own for 24 hours. The page
+//! is the Commutator server's (`/g/{device}#{secret}`); its socket reaches
+//! this engine as [`commutator_rpc::device_room::GUEST_KIND`] frames, served
+//! by [`GuestService`] and nothing else.
 //!
-//! The guest sees the transcript as text and can write; what they write waits
+//! A guest sees the transcript as text and can write; what they write waits
 //! here as a request until the owner sends it (a queued message, so a normal
-//! turn in the chat's own config) or dismisses it. The first browser to join
-//! keeps the link. Turning the Lab off pauses every link: guest calls are
-//! refused and their watches end, until it's back on.
+//! turn in the chat's own config) or dismisses it. Each link is one person's:
+//! the first browser to join keeps it, and inviting someone else makes another
+//! link in the same share. Turning the Lab off pauses every link: guest calls
+//! are refused and their watches end, until it's back on.
 //!
-//! Kept in `guest-links.json` beside the Labs settings; the secret and the
-//! guest's session only as SHA-256.
+//! Kept in `guest-links.json` beside the Labs settings; the secrets and the
+//! guests' sessions only as SHA-256.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,8 @@ pub const TTL_MS: i64 = 24 * 60 * 60 * 1000;
 const MAX_TEXT: usize = 8 * 1024;
 const MAX_PENDING: usize = 10;
 const MAX_NAME_CHARS: usize = 40;
+/// People one chat may be shared with at once, opened or not.
+const MAX_GUESTS: usize = 10;
 /// Files a guest may have uploaded and not sent yet, and attach to one message.
 const MAX_FILES: usize = 10;
 /// Transcript entries a guest sees.
@@ -47,18 +50,39 @@ pub struct Share {
     pub id: String,
     pub chat_id: String,
     pub title: String,
+    /// One per link, oldest first; the share ends with its last.
+    #[serde(default)]
+    pub guests: Vec<Guest>,
+    #[serde(default)]
+    pub requests: Vec<GuestRequest>,
+    /// The guests' messages go to the agent without the owner's Send.
+    #[serde(default)]
+    pub auto_send: bool,
+    /// A file from before guests were a list kept its one guest here
+    /// ([`Share::migrate`]).
+    #[serde(default, skip_serializing)]
+    secret_sha: Option<String>,
+    #[serde(default, skip_serializing)]
+    session_sha: Option<String>,
+    #[serde(default, skip_serializing)]
+    guest_name: Option<String>,
+    #[serde(default, skip_serializing)]
+    expires_at: Option<i64>,
+}
+
+/// One person's link into a share.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Guest {
+    pub id: String,
     secret_sha: String,
     #[serde(default)]
     session_sha: Option<String>,
+    /// `None` until someone opens the link.
     #[serde(default)]
-    pub guest_name: Option<String>,
+    pub name: Option<String>,
     /// Epoch millis.
     pub expires_at: i64,
-    #[serde(default)]
-    pub requests: Vec<GuestRequest>,
-    /// The guest's messages go to the agent without the owner's Send.
-    #[serde(default)]
-    pub auto_send: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69,6 +93,12 @@ pub struct GuestRequest {
     pub at: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<GuestAttachment>,
+    /// Who wrote it: their [`Guest::id`], and their name then, which stays
+    /// when the owner removes them.
+    #[serde(default)]
+    pub guest: String,
+    #[serde(default)]
+    pub name: String,
 }
 
 /// A file a guest uploaded: where it landed on this device, and its name.
@@ -87,27 +117,63 @@ impl GuestRequest {
 }
 
 impl Share {
+    /// When the last of its links ends.
+    pub fn expires_at(&self) -> i64 {
+        self.guests.iter().map(|g| g.expires_at).max().unwrap_or(0)
+    }
+
+    /// A share saved with one guest of its own becomes one with a list.
+    fn migrate(&mut self) {
+        if let Some(secret_sha) = self.secret_sha.take() {
+            for request in self.requests.iter_mut().filter(|r| r.guest.is_empty()) {
+                request.guest.clone_from(&self.id);
+                request.name = self.guest_name.clone().unwrap_or_default();
+            }
+            self.guests.push(Guest {
+                id: self.id.clone(),
+                secret_sha,
+                session_sha: self.session_sha.take(),
+                name: self.guest_name.take(),
+                expires_at: self.expires_at.take().unwrap_or(0),
+            });
+        }
+    }
+
     /// What the owner's app shows.
     pub fn owner_view(&self) -> Value {
+        let names: Vec<&str> = self.guests.iter().filter_map(|g| g.name.as_deref()).collect();
+        let guests: Vec<Value> = self
+            .guests
+            .iter()
+            .map(|g| json!({ "id": g.id, "name": g.name, "expiresAt": g.expires_at }))
+            .collect();
         json!({
             "shareId": self.id,
-            "guestName": self.guest_name,
-            "expiresAt": self.expires_at,
+            // An app from before `guests` shows one name: everyone who joined.
+            "guestName": (!names.is_empty()).then(|| names.join(", ")),
+            "expiresAt": self.expires_at(),
+            "guests": guests,
             "requests": self.requests,
             "autoSend": self.auto_send,
         })
     }
 
-    /// A guest's message as the chat gets it, so the agent knows who asked.
-    pub fn guest_text(&self, text: &str) -> String {
-        commutator_proto::guest_mentions::guest_message(self.guest_name.as_deref().unwrap_or("Guest"), text)
-    }
-
-    /// `QueueMessage`'s params for one of the guest's messages, files and all.
+    /// `QueueMessage`'s params for one of the guests' messages, files and
+    /// all, named after who wrote it so the agent knows who asked.
     pub fn queue_params(&self, request: &GuestRequest) -> Value {
         let paths: Vec<&str> = request.attachments.iter().map(|a| a.path.as_str()).collect();
-        json!({ "chatId": self.chat_id, "text": self.guest_text(&request.text), "attachments": paths })
+        let name = if request.name.is_empty() { "Guest" } else { &request.name };
+        let text = commutator_proto::guest_mentions::guest_message(name, &request.text);
+        json!({ "chatId": self.chat_id, "text": text, "attachments": paths })
     }
+}
+
+/// Where the guest with `session_sha` is: their share's index and theirs in it.
+fn seat(shares: &[Share], session_sha: &str) -> Option<(usize, usize)> {
+    shares.iter().enumerate().find_map(|(s, share)| {
+        let g = share.guests.iter().position(|g| g.session_sha.as_deref() == Some(session_sha))?;
+        Some((s, g))
+    })
 }
 
 pub struct GuestLinks {
@@ -143,10 +209,11 @@ fn failed(message: &str) -> RpcError {
 impl GuestLinks {
     pub fn open(dir: &Path) -> Self {
         let path = dir.join("guest-links.json");
-        let shares = std::fs::read(&path)
+        let mut shares: Vec<Share> = std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        shares.iter_mut().for_each(Share::migrate);
         Self {
             path,
             shares: Mutex::new(shares),
@@ -175,10 +242,12 @@ impl GuestLinks {
         self.changes.send_modify(|n| *n += 1);
     }
 
-    /// Change the shares, drop the expired, save, tell the watchers.
+    /// Change the shares, drop the expired links (and shares left without
+    /// one), save, tell the watchers.
     fn update<T>(&self, now: i64, f: impl FnOnce(&mut Vec<Share>) -> Result<T, RpcError>) -> Result<T, RpcError> {
         let mut shares = self.shares.lock().unwrap_or_else(PoisonError::into_inner);
-        shares.retain(|share| share.expires_at > now);
+        shares.iter_mut().for_each(|share| share.guests.retain(|g| g.expires_at > now));
+        shares.retain(|share| !share.guests.is_empty());
         let out = f(&mut shares)?;
         // ponytail: a failed save keeps the change in memory; links then end with the engine.
         if let Err(error) = save(&self.path, &shares) {
@@ -193,26 +262,60 @@ impl GuestLinks {
         f(&self.shares.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// A new link for `chat_id` (ending its old one): the share and its secret.
-    pub fn create(&self, chat_id: &str, title: &str, now: i64) -> Result<(Share, String), RpcError> {
+    /// A new link for one more person in `chat_id`'s share (made with the
+    /// first): the share, the link's guest and its secret.
+    pub fn create(&self, chat_id: &str, title: &str, now: i64) -> Result<(Share, Guest, String), RpcError> {
         let secret = token();
-        let share = Share {
-            id: token(),
-            chat_id: chat_id.into(),
-            title: title.into(),
-            secret_sha: sha(&secret),
-            session_sha: None,
-            guest_name: None,
-            expires_at: now + TTL_MS,
-            requests: Vec::new(),
-            auto_send: false,
-        };
-        self.update(now, |shares| {
-            shares.retain(|s| s.chat_id != chat_id);
-            shares.push(share.clone());
-            Ok(())
+        let guest =
+            Guest { id: token(), secret_sha: sha(&secret), session_sha: None, name: None, expires_at: now + TTL_MS };
+        let share = self.update(now, |shares| {
+            let at = match shares.iter().position(|s| s.chat_id == chat_id) {
+                Some(at) => at,
+                None => {
+                    shares.push(Share {
+                        id: token(),
+                        chat_id: chat_id.into(),
+                        title: title.into(),
+                        guests: Vec::new(),
+                        requests: Vec::new(),
+                        auto_send: false,
+                        secret_sha: None,
+                        session_sha: None,
+                        guest_name: None,
+                        expires_at: None,
+                    });
+                    shares.len() - 1
+                }
+            };
+            let share = &mut shares[at];
+            if share.guests.len() >= MAX_GUESTS {
+                return Err(failed("This chat has 10 guest links already. Remove one first."));
+            }
+            share.title = title.into();
+            share.guests.push(guest.clone());
+            Ok(share.clone())
         })?;
-        Ok((share, secret))
+        Ok((share, guest, secret))
+    }
+
+    /// End one person's link; the share ends with its last. Their waiting
+    /// messages stay for the owner to send or dismiss.
+    pub fn remove_guest(&self, chat_id: &str, guest_id: &str, now: i64) -> Result<bool, RpcError> {
+        let removed = self.update(now, |shares| {
+            let Some(share) = shares.iter_mut().find(|s| s.chat_id == chat_id) else {
+                return Ok(None);
+            };
+            let Some(at) = share.guests.iter().position(|g| g.id == guest_id) else {
+                return Ok(None);
+            };
+            let guest = share.guests.remove(at);
+            shares.retain(|share| !share.guests.is_empty());
+            Ok(Some(guest))
+        })?;
+        if let Some(session_sha) = removed.as_ref().and_then(|g| g.session_sha.as_ref()) {
+            self.staged.lock().unwrap_or_else(PoisonError::into_inner).remove(session_sha);
+        }
+        Ok(removed.is_some())
     }
 
     /// The link to `share` with `secret`, once this engine hosts a room.
@@ -230,11 +333,11 @@ impl GuestLinks {
 
     /// The chats with a link now.
     pub fn chat_ids(&self, now: i64) -> Vec<String> {
-        self.read(|shares| shares.iter().filter(|s| s.expires_at > now).map(|s| s.chat_id.clone()).collect())
+        self.read(|shares| shares.iter().filter(|s| s.expires_at() > now).map(|s| s.chat_id.clone()).collect())
     }
 
     pub fn for_chat(&self, chat_id: &str, now: i64) -> Option<Share> {
-        self.read(|shares| shares.iter().find(|s| s.chat_id == chat_id && s.expires_at > now).cloned())
+        self.read(|shares| shares.iter().find(|s| s.chat_id == chat_id && s.expires_at() > now).cloned())
     }
 
     /// The first browser with the secret gets a session; the link is then its.
@@ -248,24 +351,25 @@ impl GuestLinks {
         self.update(now, |shares| {
             let share = shares
                 .iter_mut()
-                .find(|s| s.secret_sha == secret_sha)
+                .find(|s| s.guests.iter().any(|g| g.secret_sha == secret_sha))
                 .ok_or_else(|| failed("This link has ended."))?;
-            if share.session_sha.is_some() {
+            let guest = share.guests.iter_mut().find(|g| g.secret_sha == secret_sha).expect("found above");
+            if guest.session_sha.is_some() {
                 return Err(failed("This link was already opened in another browser."));
             }
-            share.session_sha = Some(sha(&session));
-            share.guest_name = Some(name.to_owned());
+            guest.session_sha = Some(sha(&session));
+            guest.name = Some(name.to_owned());
             Ok((session, share.clone()))
         })
     }
 
-    pub fn by_session(&self, session: &str, now: i64) -> Result<Share, RpcError> {
+    /// The share a guest's session is in, and that guest.
+    pub fn by_session(&self, session: &str, now: i64) -> Result<(Share, Guest), RpcError> {
         let session_sha = sha(session);
         self.read(|shares| {
-            shares
-                .iter()
-                .find(|s| s.session_sha.as_deref() == Some(session_sha.as_str()) && s.expires_at > now)
-                .cloned()
+            let (s, g) = seat(shares, &session_sha)?;
+            let guest = &shares[s].guests[g];
+            (guest.expires_at > now).then(|| (shares[s].clone(), guest.clone()))
         })
         .ok_or_else(|| failed("This link has ended."))
     }
@@ -280,30 +384,35 @@ impl GuestLinks {
         }
         let session_sha = sha(session);
         self.update(now, |shares| {
-            let share = shares
-                .iter_mut()
-                .find(|s| s.session_sha.as_deref() == Some(session_sha.as_str()))
-                .ok_or_else(|| failed("This link has ended."))?;
-            if share.requests.len() >= MAX_PENDING {
+            let (s, g) = seat(shares, &session_sha).ok_or_else(|| failed("This link has ended."))?;
+            let share = &mut shares[s];
+            let guest = share.guests[g].clone();
+            if share.requests.iter().filter(|r| r.guest == guest.id).count() >= MAX_PENDING {
                 return Err(failed("Wait for the host to answer your earlier messages."));
             }
             let attachments = self.take_staged(&session_sha, uploads)?;
-            let request = GuestRequest { id: token(), text: text.to_owned(), at: now, attachments };
+            let request = GuestRequest {
+                id: token(),
+                text: text.to_owned(),
+                at: now,
+                attachments,
+                guest: guest.id,
+                name: guest.name.unwrap_or_default(),
+            };
             share.requests.push(request.clone());
             Ok(request)
         })
     }
 
-    /// The guest takes back one of its messages the host hasn't sent.
+    /// The guest takes back one of its own messages the host hasn't sent.
     pub fn cancel(&self, session: &str, id: &str, now: i64) -> Result<bool, RpcError> {
         let session_sha = sha(session);
         self.update(now, |shares| {
-            let share = shares
-                .iter_mut()
-                .find(|s| s.session_sha.as_deref() == Some(session_sha.as_str()))
-                .ok_or_else(|| failed("This link has ended."))?;
+            let (s, g) = seat(shares, &session_sha).ok_or_else(|| failed("This link has ended."))?;
+            let share = &mut shares[s];
+            let guest = share.guests[g].id.clone();
             let before = share.requests.len();
-            share.requests.retain(|r| r.id != id);
+            share.requests.retain(|r| r.id != id || r.guest != guest);
             Ok(share.requests.len() != before)
         })
     }
@@ -467,7 +576,7 @@ impl RpcService for GuestService {
             }
             "GuestSend" => {
                 let request = links.submit(&p.session, &p.text, &p.attachments, now_ms())?;
-                let share = links.by_session(&p.session, now_ms())?;
+                let (share, _) = links.by_session(&p.session, now_ms())?;
                 let mut sent = false;
                 if share.auto_send && links.take(&share.chat_id, &request.id, now_ms())?.is_some() {
                     let queued = self.rpc.handle(methods::QUEUE_MESSAGE, share.queue_params(&request)).await;
@@ -523,7 +632,7 @@ impl RpcService for GuestService {
             }
             // One chunk of a picture the guest's view shows, read as this device.
             "GuestImage" => {
-                let share = links.by_session(&p.session, now_ms())?;
+                let (share, _) = links.by_session(&p.session, now_ms())?;
                 let path = links
                     .image_path(&share.chat_id, &p.image)
                     .ok_or_else(|| failed("That picture isn't in the chat."))?;
@@ -541,7 +650,7 @@ impl GuestService {
     /// ends or pauses.
     async fn watch(&self, session: String, window: usize) -> Result<RpcReply, RpcError> {
         let links = self.labs.guest_links();
-        let share = links.by_session(&session, now_ms())?;
+        let (share, _) = links.by_session(&session, now_ms())?;
         let reply = self
             .rpc
             .handle(
@@ -654,8 +763,8 @@ impl GuestService {
             if !state.labs.get().guest_links {
                 return None;
             }
-            let share = state.labs.guest_links().by_session(&state.session, now_ms()).ok()?;
-            let (mut view, images) = guest_view(&share, &state.entries, &mut state.sent);
+            let (share, guest) = state.labs.guest_links().by_session(&state.session, now_ms()).ok()?;
+            let (mut view, images) = guest_view(&share, &guest, &state.entries, &mut state.sent);
             view["queue"] = json!(state.queue);
             view["older"] = json!(state.older);
             view["context"] = state.context.clone();
@@ -673,11 +782,12 @@ impl GuestService {
     }
 }
 
-/// The share as its guest sees it: the chat as text (tools as one-liners, no
+/// The share as `guest` sees it: the chat as text (tools as one-liners, no
 /// reasoning), its pictures, and their own messages still waiting for the
 /// host. Also the pictures' paths by the key the view names them with.
 pub fn guest_view(
     share: &Share,
+    guest: &Guest,
     entries: &[commutator_doc::SessionMessageEntry],
     sent: &mut Sent,
 ) -> (Value, HashMap<String, String>) {
@@ -733,11 +843,11 @@ pub fn guest_view(
     }
     let mut view = json!({
         "title": share.title,
-        "guestName": share.guest_name,
-        "expiresAt": share.expires_at,
+        "guestName": guest.name,
+        "expiresAt": guest.expires_at,
         "autoSend": share.auto_send,
         "messages": changed,
-        "requests": share.requests.iter().map(GuestRequest::guest_view).collect::<Vec<_>>(),
+        "requests": share.requests.iter().filter(|r| r.guest == guest.id).map(GuestRequest::guest_view).collect::<Vec<_>>(),
         "flavour": flavour_seed(&share.chat_id),
     });
     if full {
@@ -970,27 +1080,27 @@ mod tests {
     fn a_change_sends_only_the_messages_it_changed() {
         let dir = tempfile::tempdir().unwrap();
         let links = GuestLinks::open(dir.path());
-        let (share, _) = links.create("chat-1", "Fix the build", 1_000).unwrap();
+        let (share, guest, _) = links.create("chat-1", "Fix the build", 1_000).unwrap();
         let ids = |view: &Value| -> Vec<String> {
             view["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect()
         };
         let mut sent = Sent::default();
-        let (first, _) = guest_view(&share, &[said("a", "one"), said("b", "two")], &mut sent);
+        let (first, _) = guest_view(&share, &guest, &[said("a", "one"), said("b", "two")], &mut sent);
         assert_eq!(first["reset"], json!(true));
         assert_eq!(ids(&first), ["a", "b"]);
         assert!(first["messages"][0]["html"].as_str().unwrap().contains("one"));
 
-        let (same, _) = guest_view(&share, &[said("a", "one"), said("b", "two")], &mut sent);
+        let (same, _) = guest_view(&share, &guest, &[said("a", "one"), said("b", "two")], &mut sent);
         assert_eq!(same.get("reset"), None);
         assert!(ids(&same).is_empty(), "{same}");
 
         // The reply streams on, a new message comes, the oldest leaves the window.
-        let (next, _) = guest_view(&share, &[said("b", "two, three"), said("c", "four")], &mut sent);
+        let (next, _) = guest_view(&share, &guest, &[said("b", "two, three"), said("c", "four")], &mut sent);
         assert_eq!(ids(&next), ["b", "c"]);
         assert_eq!(next["remove"], json!(["a"]));
         assert_eq!(next.get("order"), None, "the page's own order, the new one appended");
 
-        let (moved, _) = guest_view(&share, &[said("c", "four"), said("b", "two, three")], &mut sent);
+        let (moved, _) = guest_view(&share, &guest, &[said("c", "four"), said("b", "two, three")], &mut sent);
         assert!(ids(&moved).is_empty());
         assert_eq!(moved["order"], json!(["c", "b"]));
     }
@@ -1001,17 +1111,17 @@ mod tests {
         let links = GuestLinks::open(dir.path());
         assert_eq!(links.url("s"), None, "no room hosted yet, no link");
         links.set_server("https://example.test/", "laptop");
-        let (share, secret) = links.create("chat-1", "Fix the build", 1_000).unwrap();
+        let (_, guest, secret) = links.create("chat-1", "Fix the build", 1_000).unwrap();
         assert_eq!(links.url(&secret).unwrap(), format!("https://example.test/g/laptop#{secret}"));
         assert!(links.join("wrong", "Ann", 1_001).is_err());
         assert!(links.join(&secret, "  ", 1_001).is_err());
         let (session, joined) = links.join(&secret, "Ann", 1_001).unwrap();
-        assert_eq!(joined.guest_name.as_deref(), Some("Ann"));
+        assert_eq!(joined.guests[0].name.as_deref(), Some("Ann"));
         // One browser: the link is spent.
         assert!(links.join(&secret, "Bob", 1_002).is_err());
 
         let request = links.submit(&session, " please run the tests ", &[], 1_003).unwrap();
-        assert_eq!(request.text, "please run the tests");
+        assert_eq!((request.text.as_str(), request.name.as_str()), ("please run the tests", "Ann"));
         assert!(links.submit("not-a-session", "hi", &[], 1_003).is_err());
         assert!(links.submit(&session, "", &[], 1_003).is_err());
         assert!(links.submit(&session, &"x".repeat(MAX_TEXT + 1), &[], 1_003).is_err());
@@ -1020,7 +1130,7 @@ mod tests {
         let saved = std::fs::read_to_string(dir.path().join("guest-links.json")).unwrap();
         assert!(!saved.contains(&secret) && !saved.contains(&session));
         let reopened = GuestLinks::open(dir.path());
-        assert_eq!(reopened.by_session(&session, 1_004).unwrap().requests.len(), 1);
+        assert_eq!(reopened.by_session(&session, 1_004).unwrap().0.requests.len(), 1);
 
         assert_eq!(links.take("chat-1", &request.id, 1_005).unwrap(), Some(request.clone()));
         assert_eq!(links.take("chat-1", &request.id, 1_005).unwrap(), None);
@@ -1028,28 +1138,87 @@ mod tests {
         // Auto-send hands back what waited and is kept; the agent sees who asked.
         let waiting = links.submit(&session, "and the Linux job", &[], 1_006).unwrap();
         let (share_now, drained) = links.set_auto_send("chat-1", true, 1_007).unwrap();
-        assert_eq!(drained, vec![waiting]);
+        assert_eq!(drained, vec![waiting.clone()]);
         assert!(share_now.auto_send && share_now.requests.is_empty());
         assert_eq!(
-            commutator_proto::guest_mentions::guest_mention_prompt(&share_now.guest_text("hi")),
-            "Ann (guest): hi"
+            commutator_proto::guest_mentions::guest_mention_prompt(
+                share_now.queue_params(&waiting)["text"].as_str().unwrap()
+            ),
+            "Ann (guest): and the Linux job"
         );
         assert!(GuestLinks::open(dir.path()).for_chat("chat-1", 1_008).unwrap().auto_send);
         assert!(links.set_auto_send("no-such-chat", true, 1_008).is_err());
-        // A file from before auto-send still loads.
-        let old: Share = serde_json::from_value(json!({
-            "id": "s", "chatId": "c", "title": "t", "secretSha": "x", "expiresAt": 1
-        }))
-        .unwrap();
-        assert!(!old.auto_send);
 
-        // Expiry, then a new link ends the old one.
-        assert!(links.by_session(&session, share.expires_at).is_err());
-        let (_, secret2) = links.create("chat-1", "Fix the build", 2_000).unwrap();
-        assert!(links.by_session(&session, 2_001).is_err());
-        let (session2, _) = links.join(&secret2, "Ann", 2_001).unwrap();
-        assert!(links.stop("chat-1", 2_002).unwrap());
-        assert!(links.by_session(&session2, 2_003).is_err());
+        // Expiry ends the link and its share; Stop ends every link.
+        assert!(links.by_session(&session, guest.expires_at).is_err());
+        let (_, _, secret2) = links.create("chat-1", "Fix the build", guest.expires_at + 1).unwrap();
+        assert_eq!(links.for_chat("chat-1", guest.expires_at + 1).unwrap().guests.len(), 1);
+        let (session2, _) = links.join(&secret2, "Ann", guest.expires_at + 2).unwrap();
+        assert!(links.stop("chat-1", guest.expires_at + 3).unwrap());
+        assert!(links.by_session(&session2, guest.expires_at + 4).is_err());
+    }
+
+    #[test]
+    fn each_guest_has_a_link_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let links = GuestLinks::open(dir.path());
+        let (_, ann, ann_secret) = links.create("chat-1", "Fix the build", 1_000).unwrap();
+        let (share, bob, bob_secret) = links.create("chat-1", "Fix the build", 2_000).unwrap();
+        assert_eq!(share.guests.len(), 2, "a second invite joins the first, not replaces it");
+        let (ann_session, _) = links.join(&ann_secret, "Ann", 2_001).unwrap();
+        let (bob_session, _) = links.join(&bob_secret, "Bob", 2_002).unwrap();
+
+        let from_ann = links.submit(&ann_session, "run the tests", &[], 2_003).unwrap();
+        let from_bob = links.submit(&bob_session, "and lint", &[], 2_004).unwrap();
+        assert_eq!((from_ann.name.as_str(), from_bob.name.as_str()), ("Ann", "Bob"));
+        let (share, bob_now) = links.by_session(&bob_session, 2_005).unwrap();
+        assert!(share.queue_params(&from_bob)["text"].as_str().unwrap().starts_with("[Bob]"));
+        // Each sees their own name and only their own waiting messages.
+        let (view, _) = guest_view(&share, &bob_now, &[], &mut Sent::default());
+        assert_eq!(view["guestName"], json!("Bob"));
+        assert_eq!(view["requests"].as_array().unwrap().len(), 1);
+        assert_eq!(view["requests"][0]["text"], json!("and lint"));
+        // Nor can they take back someone else's.
+        assert!(!links.cancel(&bob_session, &from_ann.id, 2_006).unwrap());
+
+        let owner = share.owner_view();
+        assert_eq!(owner["guestName"], json!("Ann, Bob"));
+        assert_eq!(owner["guests"][1]["id"], json!(bob.id));
+        assert_eq!(owner["expiresAt"], json!(bob.expires_at));
+
+        // Removing one leaves the other, and what they wrote waits on.
+        assert!(links.remove_guest("chat-1", &ann.id, 2_007).unwrap());
+        assert!(links.by_session(&ann_session, 2_008).is_err());
+        let (share, _) = links.by_session(&bob_session, 2_008).unwrap();
+        assert_eq!(share.requests.len(), 2);
+        // Ann's link ran out with her first day; Bob's goes on.
+        assert!(links.remove_guest("chat-1", &bob.id, 2_009).unwrap());
+        assert!(links.for_chat("chat-1", 2_010).is_none(), "the share ends with its last guest");
+
+        for _ in 0..MAX_GUESTS {
+            links.create("chat-2", "t", 3_000).unwrap();
+        }
+        assert!(links.create("chat-2", "t", 3_000).is_err());
+    }
+
+    #[test]
+    fn a_share_saved_with_one_guest_loads_as_a_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = "s3cret";
+        let old = json!([{
+            "id": "s", "chatId": "c", "title": "t", "secretSha": sha(secret), "sessionSha": null,
+            "guestName": null, "expiresAt": 9_000,
+            "requests": [{ "id": "r", "text": "hi", "at": 1 }],
+        }]);
+        std::fs::write(dir.path().join("guest-links.json"), old.to_string()).unwrap();
+        let links = GuestLinks::open(dir.path());
+        let (session, share) = links.join(secret, "Ann", 1_000).unwrap();
+        assert_eq!(share.expires_at(), 9_000);
+        assert!(!share.auto_send);
+        // Its waiting message is the one guest's: theirs to see and take back.
+        assert!(links.cancel(&session, "r", 1_001).unwrap());
+        let saved = std::fs::read_to_string(dir.path().join("guest-links.json")).unwrap();
+        assert!(saved.contains(r#""guests""#), "{saved}");
     }
 
     #[test]
@@ -1066,7 +1235,7 @@ mod tests {
     fn a_guest_attaches_only_its_own_uploads_and_never_sees_a_path() {
         let dir = tempfile::tempdir().unwrap();
         let links = GuestLinks::open(dir.path());
-        let (_, secret) = links.create("chat-1", "Fix the build", 1_000).unwrap();
+        let (_, _, secret) = links.create("chat-1", "Fix the build", 1_000).unwrap();
         let (session, _) = links.join(&secret, "Ann", 1_001).unwrap();
         let file = |name: &str| GuestAttachment { name: name.into(), path: format!("/host/uploads/{name}") };
         links.stage(&session, "up1", file("shot.png")).unwrap();
@@ -1076,16 +1245,16 @@ mod tests {
         assert_eq!(request.attachments, vec![file("shot.png")]);
         assert!(links.submit(&session, "again", &["up1".into()], 1_003).is_err(), "sent once");
 
-        let share = links.by_session(&session, 1_004).unwrap();
+        let (share, guest) = links.by_session(&session, 1_004).unwrap();
         let queued = share.queue_params(&request);
         assert_eq!(queued["attachments"], json!(["/host/uploads/shot.png"]));
         assert!(queued["text"].as_str().unwrap().starts_with("[Ann](commutator-guest:guest)"));
-        let (view, _) = guest_view(&share, &[], &mut Sent::default());
+        let (view, _) = guest_view(&share, &guest, &[], &mut Sent::default());
         assert_eq!(view["requests"][0]["attachments"], json!(["shot.png"]));
         assert!(!view.to_string().contains("/host/"), "{view}");
 
         assert!(links.cancel(&session, &request.id, 1_005).unwrap());
-        assert!(links.by_session(&session, 1_005).unwrap().requests.is_empty());
+        assert!(links.by_session(&session, 1_005).unwrap().0.requests.is_empty());
         assert!(guest_upload_id(&session, "../x").is_err());
         assert!(guest_upload_id(&session, "up1").unwrap().len() <= 64);
     }

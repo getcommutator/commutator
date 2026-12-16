@@ -5753,7 +5753,7 @@ impl Shell {
                     }
                     this.show_notice(
                         crate::toast::ToastKind::Success,
-                        "Guest link copied: one browser, 24 hours. A new link ends the old one.",
+                        "Guest link copied: one browser, 24 hours. Each new link is for one more person.",
                         cx,
                     );
                 }
@@ -11062,7 +11062,11 @@ impl Shell {
                                 this.share_chat_with_guest(guest_id.clone(), cx)
                             }))
                             .child(icon(icons::LUCIDE_USERS).size(px(16.0)).text_color(theme.text_muted))
-                            .child(SharedString::from("Share with guest"));
+                            .child(SharedString::from(if self.guest_shared.contains(&chat_id) {
+                                "Invite another guest"
+                            } else {
+                                "Share with guest"
+                            }));
                         let shared = self.guest_shared.contains(&chat_id);
                         let stop_id = chat_id.clone();
                         let stop = popover::menu_row(&theme, false, format!("chat-menu-guest-stop-{chat_id}"))
@@ -11073,7 +11077,7 @@ impl Shell {
                             .child(
                                 icon(icons::LUCIDE_USER_ROUND_X).size(px(16.0)).text_color(theme.text_muted),
                             )
-                            .child(SharedString::from("Stop sharing with guest"));
+                            .child(SharedString::from("Stop sharing with guests"));
                         // Stop only for a chat shared now.
                         let stop = shared.then(|| self.chat_menu_hover_row(CHAT_MENU_ROW_GUEST_STOP, stop, cx));
                         std::iter::once(self.chat_menu_hover_row(CHAT_MENU_ROW_GUEST, row, cx)).chain(stop)

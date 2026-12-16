@@ -949,7 +949,7 @@ extension UIViewController {
                 }
                 // Said once the sheet is gone: a toast under it goes unseen.
                 sheet.completionWithItemsHandler = { [weak self] _, _, _, _ in
-                    Toast.show("Guest link copied: one browser, 24 hours. A new link ends the old one.", in: self?.view.window)
+                    Toast.show("Guest link copied: one browser, 24 hours. Each new link is for one more person.", in: self?.view.window)
                 }
                 self.present(sheet, animated: true)
             } catch {

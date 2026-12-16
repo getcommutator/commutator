@@ -1680,14 +1680,21 @@ impl EngineRpc {
                     ));
                 }
                 let title = chat.title.unwrap_or_else(|| "Chat".into());
-                let (share, secret) = links.create(&chat_id, &title, now_ms())?;
+                let (_, guest, secret) = links.create(&chat_id, &title, now_ms())?;
                 RpcReply::value(&serde_json::json!({
                     "url": links.url(&secret),
-                    "expiresAt": share.expires_at,
+                    "expiresAt": guest.expires_at,
+                    "guestId": guest.id,
                 }))
             }
             methods::STOP_GUEST_SHARE => {
                 RpcReply::value(&serde_json::json!({ "stopped": links.stop(&chat_id, now_ms())? }))
+            }
+            methods::REMOVE_GUEST => {
+                let guest_id = params["guestId"]
+                    .as_str()
+                    .ok_or_else(|| RpcError::BadParams("guestId is required".into()))?;
+                RpcReply::value(&serde_json::json!({ "removed": links.remove_guest(&chat_id, guest_id, now_ms())? }))
             }
             methods::WATCH_GUEST_SHARE => {
                 let labs = labs.clone();
@@ -2535,6 +2542,7 @@ fn peer_routed(method: &str) -> bool {
             | methods::RESOLVE_CHANGE_REQUEST_THREAD
             | methods::SHARE_CHAT_WITH_GUEST
             | methods::STOP_GUEST_SHARE
+            | methods::REMOVE_GUEST
             | methods::WATCH_GUEST_SHARE
             | methods::RESOLVE_GUEST_REQUEST
             | methods::SET_GUEST_AUTO_SEND
@@ -3254,6 +3262,7 @@ impl RpcService for EngineRpc {
             method,
             methods::SHARE_CHAT_WITH_GUEST
                 | methods::STOP_GUEST_SHARE
+                | methods::REMOVE_GUEST
                 | methods::WATCH_GUEST_SHARE
                 | methods::RESOLVE_GUEST_REQUEST
                 | methods::SET_GUEST_AUTO_SEND

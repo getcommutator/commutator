@@ -253,13 +253,16 @@ pub mod methods {
     /// Settings → Labs on a device ([`commutator_proto::LabsSettings`]); never an agent's.
     pub const GET_LABS_SETTINGS: &str = "GetLabsSettings";
     pub const SET_LABS_SETTINGS: &str = "SetLabsSettings";
-    /// Guest links (Labs), on the chat's host: `{chatId}` → `{url, expiresAt}`,
-    /// a new link for one browser (ending the chat's old one).
+    /// Guest links (Labs), on the chat's host: `{chatId}` →
+    /// `{url, expiresAt, guestId}`, a link for one more person (one browser),
+    /// alongside the chat's other guests'.
     pub const SHARE_CHAT_WITH_GUEST: &str = "ShareChatWithGuest";
-    /// `{chatId}` → `{stopped}`: end the chat's link now.
+    /// `{chatId}` → `{stopped}`: end every link of the chat now.
     pub const STOP_GUEST_SHARE: &str = "StopGuestShare";
-    /// `{chatId}`: the chat's link (`{shareId, guestName, expiresAt, requests}`)
-    /// or `null`, first as it stands, then on every change.
+    /// `{chatId, guestId}` → `{removed}`: end one person's link.
+    pub const REMOVE_GUEST: &str = "RemoveGuest";
+    /// `{chatId}`: the chat's share (`{shareId, guests, guestName, expiresAt,
+    /// requests}`) or `null`, first as it stands, then on every change.
     pub const WATCH_GUEST_SHARE: &str = "WatchGuestShare";
     /// `{chatId, id, send}` → `{sent}`: send a guest's message as a queued
     /// message of the chat, or (`send: false`) dismiss it.

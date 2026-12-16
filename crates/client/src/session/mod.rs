@@ -1536,7 +1536,7 @@ impl SessionHandle {
     }
 
     /// Open a guest link for this chat (its host's Labs must allow it): one
-    /// browser, 24 hours; a new link ends the old one. Returns the link.
+    /// browser, 24 hours; each new link is for one more person. Returns the link.
     pub async fn share_with_guest(&self) -> Result<GuestLink> {
         let reply = self
             .queue_rpc(
