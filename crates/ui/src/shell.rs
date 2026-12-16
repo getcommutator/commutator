@@ -12356,7 +12356,7 @@ impl Shell {
                     // Git surfaces only where there IS git — the pane itself
                     // no longer gates on it (terminals work anywhere).
                     .when(self.space_git_detected(cx), |el| {
-                        el.child(row("surface-card-diffs", icons::LIST, "Diffs").on_click(
+                        el.child(row("surface-card-diffs", icons::LIST, "Changes").on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.add_diff_surface(window, cx);
                             }),
@@ -12797,7 +12797,7 @@ impl Shell {
                                             .size(px(13.0))
                                             .text_color(theme.text_muted),
                                     )
-                                    .child(SharedString::from("Diffs")),
+                                    .child(SharedString::from("Changes")),
                             )
                             .child(
                                 popover::menu_row(&theme, false, "right-plus-history")
