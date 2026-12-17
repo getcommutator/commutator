@@ -199,8 +199,8 @@ fn catalog() -> Vec<ToolDef> {
                     "project": { "type": "string", "description": "Project id, path, or name. Belongs to a specific device; when device is supplied, search only there. Optional." },
                     "device": { "type": "string", "description": "Host device (id or name). With project, it must own that project. Without either, use the local engine. Omitted with a project checked out on several devices (and no cwd, branch or worktree): when the person has turned on automatic device choice (Labs), the chat starts on the least loaded of them (weighted by the person's preference for each device), and the reply's autoDevice says so." },
                     "parent": { "type": "string", "description": "Parent chat to record (id, prefix, or title). Defaults to the chat you are speaking from." },
-                    "harness": { "type": "string", "description": "Harness id (see list_harnesses with the chosen device). Prefers a connected provider, claude-code first." },
-                    "model": { "type": "string", "description": "Model id from list_models on the chosen device. Omit to use your own chat's model (and reasoning) when it runs on the same harness, else the harness default." },
+                    "harness": { "type": "string", "description": "Harness id (see list_harnesses with the chosen device). Omit to run on the harness of the chat you are speaking from when this device can run it; otherwise a connected provider, claude-code first." },
+                    "model": { "type": "string", "description": "Model id from list_models on the chosen device. Omit to use your own chat's model (and reasoning); the child runs on your harness by default, so this usually applies — otherwise the harness default." },
                     "reasoning": { "type": "string", "description": "Reasoning level the model supports (e.g. low, medium, high, max)." },
                     "sandbox": { "type": "string", "enum": ["read-only", "workspace-write", "danger-full-access"], "default": "workspace-write", "description": "Never wider than the sandbox of the chat you are speaking from: more is lowered to it (accessCapped)." },
                     "access": { "type": "string", "enum": ["supervised", "auto-accept-edits", "auto", "full-access"], "description": "What the agent may do without asking: supervised asks before commands and file changes, auto-accept-edits applies edits and asks before the rest, auto lets the agent's own reviewer (Claude Code's auto mode, Codex's auto-review) approve safe actions and ask about the rest, full-access asks nothing. Questions go to the person in the chat. Must be one of the harness's accessModes (list_harnesses). Defaults to the access of the chat you are speaking from, and never exceeds it: more is lowered to it (the reply's accessCapped says so)." },
@@ -1601,7 +1601,18 @@ impl Tools {
                 );
                 id
             }
-            None => default_harness(&harnesses).with_context(|| format!("device {device_id}"))?,
+            // No harness asked: the calling chat's own, when this device can
+            // run it, so the child continues the provider it was delegated
+            // from and its model inherits with it. Otherwise the device's
+            // default (claude-code first).
+            None => match origin_config
+                .as_ref()
+                .map(|c| c.harness)
+                .filter(|h| harnesses.iter().any(|x| x.id == *h && x.available()))
+            {
+                Some(harness) => harness,
+                None => default_harness(&harnesses).with_context(|| format!("device {device_id}"))?,
+            },
         };
         // No model asked: the calling chat's own, when it runs on this harness
         // and the target device offers it. Otherwise the CLI's default, which
@@ -2427,6 +2438,9 @@ mod tests {
         /// `dev-remote` is unreachable: every read addressed to it fails.
         remote_dark: bool,
         extra_chats: Vec<Value>,
+        /// Harnesses appended to the local `ListHarnesses` reply, so a test can
+        /// offer a provider beyond the fixture's claude-code/codex pair.
+        extra_harnesses: Vec<Value>,
         catalog_error: Option<&'static str>,
         reads: Mutex<Vec<(String, Value)>>,
         /// `DeviceStats` reply; absent = an engine without the method.
@@ -2536,13 +2550,20 @@ mod tests {
                     {"id":"codex", "name":"Remote Codex", "installed":true},
                     {"id":"cursor", "name":"Disabled Cursor", "installed":true, "enabled":false}
                 ])),
-                methods::LIST_HARNESSES => RpcReply::Value(json!([
-                    { "id": "claude-code", "name": "Claude Code", "supportsSteering": true,
-                      "steeringMode": "step-boundary", "reasoningLevels": [], "installed": true, "enabled": true,
-                      "accessModes": ["supervised", "auto-accept-edits", "full-access"], "supportsPlan": true },
-                    { "id": "codex", "name": "Codex", "supportsSteering": true,
-                      "steeringMode": "turn-boundary", "reasoningLevels": [], "installed": false, "enabled": true }
-                ])),
+                methods::LIST_HARNESSES => {
+                    let mut harnesses = json!([
+                        { "id": "claude-code", "name": "Claude Code", "supportsSteering": true,
+                          "steeringMode": "step-boundary", "reasoningLevels": [], "installed": true, "enabled": true,
+                          "accessModes": ["supervised", "auto-accept-edits", "full-access"], "supportsPlan": true },
+                        { "id": "codex", "name": "Codex", "supportsSteering": true,
+                          "steeringMode": "turn-boundary", "reasoningLevels": [], "installed": false, "enabled": true }
+                    ]);
+                    harnesses
+                        .as_array_mut()
+                        .unwrap()
+                        .extend(self.extra_harnesses.clone());
+                    RpcReply::Value(harnesses)
+                }
                 methods::LIST_MODELS if remote => RpcReply::Value(json!([
                     {"id":"remote-model", "label":"Remote model"}
                 ])),
@@ -3126,6 +3147,40 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(created["model"], "sonnet");
+    }
+
+    #[tokio::test]
+    async fn create_chat_inherits_the_callers_harness_and_model() {
+        let mut world = World::default();
+        // A provider beyond the fixture's claude-code/codex pair, available here.
+        world.extra_harnesses.push(json!({
+            "id": "opencode", "name": "OpenCode", "installed": true, "enabled": true,
+            "accessModes": ["supervised", "auto-accept-edits", "full-access"], "supportsPlan": false
+        }));
+        // The calling chat runs on it, with a model and reasoning to inherit.
+        world.extra_chats.push(json!({
+            "id": "chat-epsilon-5", "deviceId": "dev-local", "title": "Epsilon",
+            "archived": false, "spaceId": "space-1",
+            "config": { "harness": "opencode", "model": "opus", "reasoning": "high", "sandbox": "workspace-write" },
+            "createdAt": "2026-09-04T00:00:00Z"
+        }));
+        let world = Arc::new(world);
+        let tools = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-epsilon-5".into()),
+                ..Default::default()
+            },
+        );
+        let created = tools
+            .call("create_chat", json!({ "project": "space-1" }))
+            .await
+            .unwrap();
+        // The child stays on the caller's provider instead of falling back to
+        // the device default (claude-code), and takes its model and reasoning.
+        assert_eq!(created["harness"], "opencode");
+        assert_eq!(created["model"], "opus");
+        assert_eq!(created["reasoning"], "high");
     }
 
     #[tokio::test]
