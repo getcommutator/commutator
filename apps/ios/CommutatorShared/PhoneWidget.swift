@@ -72,18 +72,23 @@ struct PhoneWidgetContent: View {
     let widget: PhoneWidget
     var small = false
 
+    // Taller than the widget: the title stays, the bottom is cut off (a
+    // plain frame would grow and centre it, cutting the title).
+    // ponytail: cuts mid-element; drop whole elements if that reads badly.
     var body: some View {
-        VStack(alignment: .leading, spacing: small ? 4 : 6) {
-            Text(widget.title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            ForEach(Array(widget.elements.enumerated()), id: \.offset) { _, element in
-                view(element)
+        Color.clear
+            .overlay(alignment: .topLeading) {
+                VStack(alignment: .leading, spacing: small ? 4 : 6) {
+                    Text(widget.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    ForEach(Array(widget.elements.enumerated()), id: \.offset) { _, element in
+                        view(element)
+                    }
+                }
             }
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .clipped()
     }
 
     @ViewBuilder
