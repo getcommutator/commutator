@@ -248,6 +248,8 @@ pub enum ClientEvent {
     ConnectivityChanged {
         connectivity: Connectivity,
     },
+    /// `phone_widgets_json()` changed.
+    PhoneWidgetsChanged,
 }
 
 impl From<zc::ClientEvent> for ClientEvent {
@@ -265,6 +267,7 @@ impl From<zc::ClientEvent> for ClientEvent {
             zc::ClientEvent::ConnectivityChanged(c) => ClientEvent::ConnectivityChanged {
                 connectivity: c.into(),
             },
+            zc::ClientEvent::PhoneWidgetsChanged => ClientEvent::PhoneWidgetsChanged,
         }
     }
 }

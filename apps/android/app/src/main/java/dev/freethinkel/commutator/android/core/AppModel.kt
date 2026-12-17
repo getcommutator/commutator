@@ -1,6 +1,7 @@
 package dev.freethinkel.commutator.android.core
 
 import android.app.Application
+import dev.freethinkel.commutator.android.widget.PhoneWidgets
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -93,6 +94,10 @@ class AppModel(private val app: Application) {
     /** Transcript math: rendered or source, its face and size (Settings → Chat). */
     val math = MathSettings(app.getSharedPreferences("settings", 0))
     val push = Push(app, this)
+
+    init {
+        PhoneWidgets.init(app)
+    }
 
     private val _client = MutableStateFlow<CoreClient?>(null)
     val client: StateFlow<CoreClient?> = _client.asStateFlow()
@@ -476,6 +481,10 @@ class AppModel(private val app: Application) {
             is ClientEvent.SessionChanged -> _sessionEvents.tryEmit(event.chatId)
             is ClientEvent.ComposerChanged -> _sessionEvents.tryEmit(event.chatId)
             is ClientEvent.ConnectivityChanged -> _connectivity.value = event.connectivity
+            ClientEvent.PhoneWidgetsChanged -> _client.value?.let { client ->
+                val json = client.phoneWidgetsJson()
+                scope.launch { PhoneWidgets.update(app, json) }
+            }
         }
     }
 

@@ -722,6 +722,14 @@ impl WorkspaceHost {
         merged_view(self.watch_chats(), self.inner.peers_tx.subscribe(), |p| &p.chats, |c| &c.device_id)
     }
 
+    /// What clients see of the phone widgets: `own` and the other machines'.
+    pub fn phone_widgets_view(
+        &self,
+        own: watch::Receiver<Vec<commutator_proto::PhoneWidget>>,
+    ) -> watch::Receiver<Vec<commutator_proto::PhoneWidget>> {
+        merged_view(own, self.inner.peers_tx.subscribe(), |p| &p.phone_widgets, |w| &w.device_id)
+    }
+
     /// What clients see of the projects: this registry's and the other machines'.
     pub fn watch_spaces_view(&self) -> watch::Receiver<Vec<Space>> {
         merged_view(self.watch_spaces(), self.inner.peers_tx.subscribe(), |p| &p.spaces, |s| &s.device_id)
@@ -1795,6 +1803,8 @@ pub struct PeerRows {
     pub spaces: Vec<Space>,
     pub chats: Vec<Chat>,
     pub sessions: Vec<Session>,
+    /// Its phone Home Screen widgets (Labs).
+    pub phone_widgets: Vec<commutator_proto::PhoneWidget>,
 }
 
 /// A client's view of one kind of row: `local`'s, but those of a mirrored

@@ -20,7 +20,7 @@ struct Lab {
     flip: fn(&mut LabsSettings),
 }
 
-const LABS: [Lab; 2] = [
+const LABS: [Lab; 3] = [
     Lab {
         key: "pull-request-watch",
         title: "Pull request watching",
@@ -34,6 +34,13 @@ const LABS: [Lab; 2] = [
         description: "A new chat in a project checked out on several devices starts on the one with the most free CPU and memory, weighted by your preference for each device below. Agents starting chats without naming a device do the same.",
         on: |s| s.auto_device,
         flip: |s| s.auto_device = !s.auto_device,
+    },
+    Lab {
+        key: "phone-widgets",
+        title: "Phone widgets",
+        description: "Agents can make widgets for your iPhone or Android Home Screen: text, gauges and lists they keep up to date. Add one from its card in the chat, in the Commutator app on your phone.",
+        on: |s| s.phone_widgets,
+        flip: |s| s.phone_widgets = !s.phone_widgets,
     },
 ];
 

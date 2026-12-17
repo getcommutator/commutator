@@ -245,6 +245,7 @@ final class RowView: UIView {
         case .image: "row-image"
         case .working: "row-working"
         case .visual: "row-visual"
+        case .phoneWidget: "row-phone-widget"
         }
         element.accessibilityTraits = .staticText
         element.accessibilityFrameInContainerSpace = bounds
@@ -413,6 +414,8 @@ final class RowView: UIView {
             case let .visual(id):
                 view = delegate?.rowView(self, visualFor: id) ?? UIView()
                 (view as? VisualView)?.active = !isHidden
+            case let .phoneWidget(widgetId, title):
+                view = PhoneWidgetCardView(widgetId: widgetId, title: title)
             }
             view.frame = rect
             host.addSubview(view)

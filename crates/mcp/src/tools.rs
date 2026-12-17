@@ -28,6 +28,7 @@ use crate::commutator::{
 mod browser;
 mod commands;
 mod mcp_servers;
+mod phone_widgets;
 mod pull_requests;
 mod schedules;
 mod secrets;
@@ -359,6 +360,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(mcp_servers::catalog());
     tools.extend(pull_requests::catalog());
     tools.extend(schedules::catalog());
+    tools.extend(phone_widgets::catalog());
     tools.extend(secrets::catalog());
     tools
 }
@@ -975,6 +977,7 @@ impl Tools {
                 WAIT_ON_BACKGROUND => waits,
                 // Settings → Labs: off until the person turns them on.
                 name if pull_requests::IN_CHAT.contains(&name) => in_chat && labs.pull_request_watch,
+                name if phone_widgets::NAMES.contains(&name) => in_chat && labs.phone_widgets,
                 name if schedules::NAMES.contains(&name) => in_chat,
                 name if secrets::NAMES.contains(&name) => in_chat,
                 _ => true,
@@ -1030,6 +1033,9 @@ impl Tools {
             }
             tool if schedules::NAMES.contains(&tool) => {
                 return self.schedules_boxed(tool, args).await;
+            }
+            tool if phone_widgets::NAMES.contains(&tool) => {
+                return self.phone_widgets_boxed(tool, args).await;
             }
             tool if secrets::NAMES.contains(&tool) => {
                 return self.secrets_boxed(tool, args).await;
@@ -2777,7 +2783,13 @@ mod tests {
             labs,
             ..Default::default()
         };
-        let lab_tools = ["pull_request_watch", "pull_request_unwatch"];
+        let lab_tools = [
+            "pull_request_watch",
+            "pull_request_unwatch",
+            "set_phone_widget",
+            "list_phone_widgets",
+            "delete_phone_widget",
+        ];
         let off = tools(world.clone(), chat(commutator_proto::LabsSettings::default()));
         for name in lab_tools {
             assert!(!off.has(name), "{name}");
@@ -2818,7 +2830,11 @@ mod tests {
         );
         let both = tools(
             world.clone(),
-            chat(commutator_proto::LabsSettings { pull_request_watch: true, ..Default::default() }),
+            chat(commutator_proto::LabsSettings {
+                pull_request_watch: true,
+                phone_widgets: true,
+                ..Default::default()
+            }),
         );
         assert!(lab_tools.iter().all(|name| both.has(name)));
         // Outside a chat they stay hidden, whatever Labs says.

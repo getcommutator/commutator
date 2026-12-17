@@ -865,6 +865,9 @@ pub struct LabsSettings {
     /// A new chat in a project checked out on several devices starts on the
     /// least loaded one ([`crate::placement`]), in the app and in `create_chat`.
     pub auto_device: bool,
+    /// `set_phone_widget` & co.: agents make widgets for the phones' Home
+    /// Screens ([`crate::PhoneWidget`]).
+    pub phone_widgets: bool,
     /// How much auto_device prefers each device (by id), 0–100: one of
     /// [`DEVICE_WEIGHTS`]. A device not listed is Normal; 0 is never picked.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -878,12 +881,14 @@ pub const DEVICE_WEIGHTS: [(u8, &str); 4] =
 impl LabsSettings {
     const PULL_REQUEST_WATCH: &'static str = "pull_request_watch";
     const AUTO_DEVICE: &'static str = "auto_device";
+    const PHONE_WIDGETS: &'static str = "phone_widgets";
 
     /// The ones on, comma-separated (empty for none): the env value.
     pub fn to_env(&self) -> String {
         [
             (self.pull_request_watch, Self::PULL_REQUEST_WATCH),
             (self.auto_device, Self::AUTO_DEVICE),
+            (self.phone_widgets, Self::PHONE_WIDGETS),
         ]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))
@@ -902,6 +907,7 @@ impl LabsSettings {
         Self {
             pull_request_watch: on(Self::PULL_REQUEST_WATCH),
             auto_device: on(Self::AUTO_DEVICE),
+            phone_widgets: on(Self::PHONE_WIDGETS),
             // Weights stay on the device; agents read them with GetLabsSettings.
             device_weights: Default::default(),
         }
@@ -2296,9 +2302,10 @@ mod tests {
         let both = LabsSettings {
             pull_request_watch: true,
             auto_device: true,
+            phone_widgets: true,
             ..Default::default()
         };
-        assert_eq!(both.to_env(), "pull_request_watch,auto_device");
+        assert_eq!(both.to_env(), "pull_request_watch,auto_device,phone_widgets");
         assert_eq!(LabsSettings::from_env(&both.to_env()), both);
         assert_eq!(
             LabsSettings::from_env(" pull_request_watch , someday"),

@@ -29,6 +29,8 @@ pub enum ClientEvent {
     ComposerChanged { chat_id: String, revision: u64 },
     /// Graced connectivity posture changed.
     ConnectivityChanged(Connectivity),
+    /// The host's phone widgets changed: read [`crate::Client::phone_widgets_json`].
+    PhoneWidgetsChanged,
 }
 
 pub trait ClientListener: Send + Sync + 'static {

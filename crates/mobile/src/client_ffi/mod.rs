@@ -214,6 +214,13 @@ impl CoreClient {
         self.client.connectivity().into()
     }
 
+    /// The host's phone Home Screen widgets: `[PhoneWidget]` JSON as the
+    /// engine sends it (camelCase; elements tagged by `type`, skip unknown
+    /// ones), or empty until it has answered. `PhoneWidgetsChanged` says when.
+    pub fn phone_widgets_json(&self) -> String {
+        self.client.phone_widgets_json()
+    }
+
     // ── workspace writes ───────────────────────────────────────────────────
 
     /// Mint a chat row (born on chat2). Returns the new chat id.

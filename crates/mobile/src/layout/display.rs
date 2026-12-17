@@ -333,6 +333,9 @@ pub enum WidgetKind {
     Shimmer,
     /// An agent visual; `TranscriptView::visual(id)` is its live session.
     Visual { id: String },
+    /// A phone Home Screen widget's card, with Add to Home Screen: its
+    /// content is `CoreClient::phone_widgets_json()`'s, by `widget_id`.
+    PhoneWidget { widget_id: String, title: String },
     /// A button the app acts on: `action` names what (`sign-in`), `label`
     /// is its title (an error card's "Log in").
     Action { action: String, label: String },

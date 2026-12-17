@@ -116,6 +116,8 @@ async fn follow(workspace: &WorkspaceHost, links: &Arc<LinkCache>, id: &str) -> 
     let mut spaces = watch(methods::WATCH_SPACES).await?;
     let mut chats = watch(methods::WATCH_CHATS).await?;
     let mut sessions = watch(methods::WATCH_SESSIONS).await?;
+    // An engine older than phone widgets ends this one at once: the others go on.
+    let mut phone_widgets = watch(methods::WATCH_PHONE_WIDGETS).await.ok();
     let mut seen = tokio::time::interval(SEEN_EVERY);
     // Rows of the machine itself only: an older one answers its whole view.
     let own_rows = |value: serde_json::Value, device_of: fn(&serde_json::Value) -> Option<&str>| -> Vec<serde_json::Value> {
@@ -145,6 +147,14 @@ async fn follow(workspace: &WorkspaceHost, links: &Arc<LinkCache>, id: &str) -> 
             frame = sessions.recv() => {
                 let rows: Vec<Session> = parse(own_rows(frame.ok_or("its sessions watch ended")?, by_device));
                 workspace.set_peer(id, |peer| peer.sessions = rows);
+            }
+            frame = async { phone_widgets.as_mut().expect("checked").recv().await }, if phone_widgets.is_some() => {
+                let Some(frame) = frame else {
+                    phone_widgets = None;
+                    continue;
+                };
+                let rows: Vec<commutator_proto::PhoneWidget> = parse(own_rows(frame, by_device));
+                workspace.set_peer(id, |peer| peer.phone_widgets = rows);
             }
             _ = seen.tick() => {
                 workspace.set_peer(id, |peer| {

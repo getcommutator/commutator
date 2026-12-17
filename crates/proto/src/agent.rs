@@ -1323,6 +1323,15 @@ pub enum AgentEvent {
         path: String,
         title: String,
     },
+    /// The agent set a phone Home Screen widget (`set_phone_widget`): the
+    /// chat shows it with Add to Home Screen. Its content is the engine's
+    /// ([`crate::PhoneWidget`], `WatchPhoneWidgets`), by `widget_id`.
+    #[serde(rename_all = "camelCase")]
+    PhoneWidget {
+        id: String,
+        widget_id: String,
+        title: String,
+    },
     ReasoningDelta {
         text: String,
     },

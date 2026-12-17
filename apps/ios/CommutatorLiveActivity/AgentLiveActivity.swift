@@ -6,6 +6,7 @@ import WidgetKit
 struct CommutatorLiveActivityBundle: WidgetBundle {
     var body: some Widget {
         AgentLiveActivity()
+        AgentPhoneWidget()
     }
 }
 

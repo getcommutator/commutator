@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The agents' Home Screen widget (Labs): placed from a chat's card already showing its widget;
+     from the launcher's list it shows the newest, and its settings choose another. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="110dp"
+    android:minHeight="110dp"
+    android:targetCellWidth="3"
+    android:targetCellHeight="2"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen"
+    android:updatePeriodMillis="0"
+    android:description="@string/phone_widget_description"
+    android:initialLayout="@layout/glance_default_loading_layout"
+    android:configure="dev.freethinkel.commutator.android.widget.PhoneWidgetConfigureActivity"
+    android:widgetFeatures="reconfigurable|configuration_optional" />

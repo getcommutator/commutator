@@ -616,6 +616,8 @@ final class AppModel {
         case let .connectivityChanged(c):
             connectivity = c
             observers.values.forEach { $0() }
+        case .phoneWidgetsChanged:
+            if let json = client?.phoneWidgetsJson() { PhoneWidgets.shared.update(json: json) }
         }
     }
 

@@ -4082,6 +4082,7 @@ fn turn_tail(events: impl Iterator<Item = AgentEvent>, closed: bool) -> TurnTail
             | AgentEvent::ToolResult { .. }
             | AgentEvent::GeneratedImage { .. }
             | AgentEvent::Visual { .. }
+            | AgentEvent::PhoneWidget { .. }
             | AgentEvent::AssistantMessageCompleted { .. }
             | AgentEvent::Steered { .. } => tail.reached_provider = true,
             _ => {}

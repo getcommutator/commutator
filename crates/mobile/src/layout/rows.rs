@@ -35,6 +35,7 @@ pub enum RowKind {
     Image,
     Working,
     Visual,
+    PhoneWidget,
 }
 
 /// A user message awaiting its host echo (client-minted id = the echo's id).
@@ -123,6 +124,8 @@ pub(crate) enum Content {
     Working { since_ms: Option<i64>, streaming: bool },
     /// An agent visual: its height comes from its worker.
     Visual(Arc<crate::visual::VisualSlot>),
+    /// A phone Home Screen widget the agent set: the app's card.
+    PhoneWidget { widget_id: String, title: String },
     /// The settled turn's "N changed files" card.
     Changes(Changes),
 }
@@ -192,6 +195,8 @@ pub(crate) mod geom {
     pub const IMAGE: f32 = 260.0;
     pub const WORKING: f32 = 36.0;
     pub const VISUAL_LOADING: f32 = 18.0;
+    /// A phone widget's card: a medium widget's preview and its button.
+    pub const PHONE_WIDGET: f32 = 236.0;
 }
 
 impl Gap {
@@ -513,6 +518,18 @@ impl RowBuilder {
                                 kind: RowKind::Visual,
                                 entry_id: Arc::from(entry.id.as_str()),
                                 content: Content::Visual(slot),
+                                copy_text: title.clone(),
+                            });
+                            rows.push(Placed { core, gap });
+                        }
+                        MessagePart::PhoneWidget { id, widget_id, title } => {
+                            let gap = gap_for(&rows, false);
+                            let core = Arc::new(RowCore {
+                                key: row_key(&format!("{}#{}", entry.id, id)),
+                                version: next_version(),
+                                kind: RowKind::PhoneWidget,
+                                entry_id: Arc::from(entry.id.as_str()),
+                                content: Content::PhoneWidget { widget_id: widget_id.clone(), title: title.clone() },
                                 copy_text: title.clone(),
                             });
                             rows.push(Placed { core, gap });
@@ -1273,6 +1290,14 @@ pub(crate) fn place_row(
             }
             h
         }
+        Content::PhoneWidget { widget_id, title } => {
+            let h = px.v(PHONE_WIDGET);
+            if let Some(out) = out {
+                let kind = WidgetKind::PhoneWidget { widget_id: widget_id.clone(), title: title.clone() };
+                out.widget(kind, (x, top, cw, h), None);
+            }
+            h
+        }
         Content::Working { since_ms, streaming } => {
             let h = px.v(WORKING);
             if let Some(out) = out {
@@ -1450,6 +1475,7 @@ pub(crate) fn content_heap_bytes(content: &Content) -> usize {
         Content::Caption { text, .. } => text.p.heap_bytes(),
         Content::Notice(n) => n.text.p.heap_bytes(),
         Content::Image { reference } => reference.len(),
+        Content::PhoneWidget { widget_id, title } => widget_id.len() + title.len(),
         Content::Working { .. } | Content::Visual(_) => 0,
     }
 }

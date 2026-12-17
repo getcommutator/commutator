@@ -225,6 +225,45 @@ impl LocalHost {
                 true
             });
         }
+        self.watch_phone_widgets();
+    }
+
+    /// The host's phone widgets into [`crate::Client::phone_widgets_json`].
+    /// Checked, unlike `spawn_watch`: an engine without the method answers
+    /// once per connection instead of every retry.
+    fn watch_phone_widgets(self: &Arc<Self>) {
+        let host = Arc::downgrade(self);
+        let mut connected = self.rpc.subscribe();
+        let cancel = self.cancel.clone();
+        crate::runtime::shared().spawn(async move {
+            loop {
+                let rpc = connected.borrow_and_update().clone();
+                let next_connection = match rpc {
+                    None => true,
+                    Some(rpc) => match rpc.subscribe_checked(methods::WATCH_PHONE_WIDGETS, json!({})).await {
+                        Ok(mut stream) => {
+                            while let Some(item) = tokio::select! {
+                                _ = cancel.cancelled() => return,
+                                item = stream.recv() => item,
+                            } {
+                                let Some(host) = host.upgrade() else { return };
+                                let Some(client) = host.client.upgrade() else { return };
+                                *lock(&client.phone_widgets) = item.to_string();
+                                client.events.ordered(crate::ClientEvent::PhoneWidgetsChanged);
+                            }
+                            false
+                        }
+                        Err(RpcError::UnknownMethod(_)) => true,
+                        Err(_) => false,
+                    },
+                };
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    changed = connected.changed(), if next_connection => if changed.is_err() { return },
+                    _ = tokio::time::sleep(RETRY_BASE), if !next_connection => {}
+                }
+            }
+        });
     }
 
     pub(crate) fn stop(&self) {

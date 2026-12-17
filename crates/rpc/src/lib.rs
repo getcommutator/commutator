@@ -443,6 +443,18 @@ pub mod methods {
     /// Store an image file an agent shows and fold it into that chat's live
     /// turn as an image part (`show_image`). Local only, like `PublishVisual`.
     pub const PUBLISH_IMAGE: &str = "PublishImage";
+    /// Phone Home Screen widgets (Labs), kept by the engine of the device
+    /// the agent runs on. `{chatId, id?, title, elements}` → the saved
+    /// `PhoneWidget`, shown in that chat's live turn: a new one without
+    /// `id`, else that one's content replaced.
+    pub const SET_PHONE_WIDGET: &str = "SetPhoneWidget";
+    /// `{id}` → `{id}`.
+    pub const DELETE_PHONE_WIDGET: &str = "DeletePhoneWidget";
+    /// `{}` → this device's `[PhoneWidget]`.
+    pub const LIST_PHONE_WIDGETS: &str = "ListPhoneWidgets";
+    /// `{ownOnly?}` → a stream of `[PhoneWidget]`: this device's and (unless
+    /// `ownOnly`) the account's other machines' it mirrors.
+    pub const WATCH_PHONE_WIDGETS: &str = "WatchPhoneWidgets";
     /// An agent asks the person for a credential in its chat's live turn
     /// (`request_secret`): `{chatId, label, reason, url?, fields?,
     /// timeoutSecs?}` → `{id}`. The answer, sealed to this device, comes
@@ -581,6 +593,10 @@ pub fn agent_allowed(method: &str) -> bool {
             // Showing the person something in the calling chat.
             | methods::PUBLISH_VISUAL
             | methods::PUBLISH_IMAGE
+            // Phone Home Screen widgets (Labs): set from the calling chat.
+            | methods::SET_PHONE_WIDGET
+            | methods::DELETE_PHONE_WIDGET
+            | methods::LIST_PHONE_WIDGETS
             // Driving the calling chat's browser tabs in the app.
             | methods::BROWSER_CALL
             // Saying what the calling chat's agent waits on.

@@ -1114,6 +1114,8 @@ pub enum RowKind {
         /// No longer pending.
         settled: bool,
     },
+    /// A phone Home Screen widget the agent set, by its title.
+    PhoneWidgetChip { title: SharedString },
     ErrorChip {
         message: SharedString,
     },
@@ -1770,6 +1772,21 @@ pub fn rows_for_entry(
                             version: fnv1a(text.as_bytes()) << 1 | settled as u64,
                             turn_start: false,
                             kind: RowKind::SecretChip { text, settled },
+                            entry_id: entry_id.clone(),
+                            timestamp: None,
+                            copy_text: None,
+                            compact_fold: None,
+                        });
+                    }
+                    MessagePart::PhoneWidget {
+                        id: part_id, title, ..
+                    } => {
+                        let title: SharedString = single_line(title).into();
+                        rows.push(Row {
+                            id: format!("{}#{}", entry.id, part_id).into(),
+                            version: fnv1a(title.as_bytes()),
+                            turn_start: false,
+                            kind: RowKind::PhoneWidgetChip { title },
                             entry_id: entry_id.clone(),
                             timestamp: None,
                             copy_text: None,
@@ -8721,6 +8738,7 @@ impl Transcript {
                 input_chip(header.clone(), *resolved, &theme)
             }
             RowKind::SecretChip { text, settled } => secret_chip(text.clone(), *settled, &theme),
+            RowKind::PhoneWidgetChip { title } => phone_widget_chip(title.clone(), &theme),
             RowKind::GeneratedImage {
                 owner,
                 path,
@@ -10560,6 +10578,22 @@ fn switch_marker(
 /// outcome line. Values never reach the transcript, so there is nothing more
 /// to show; the waiting line reads a step quieter than a settled one.
 fn secret_chip(text: SharedString, settled: bool, theme: &Theme) -> AnyElement {
+    label_chip(crate::icons::KEY_MINIMALISTIC, "Secret", text, settled, theme)
+}
+
+/// A phone Home Screen widget the agent set: only the phones place it, so
+/// here it is one line, like [`secret_chip`].
+fn phone_widget_chip(title: SharedString, theme: &Theme) -> AnyElement {
+    label_chip(crate::icons::SMARTPHONE, "Phone widget", title, true, theme)
+}
+
+fn label_chip(
+    icon: &'static str,
+    label: &'static str,
+    text: SharedString,
+    settled: bool,
+    theme: &Theme,
+) -> AnyElement {
     div()
         .py(px(4.0))
         .w_full()
@@ -10587,7 +10621,7 @@ fn secret_chip(text: SharedString, settled: bool, theme: &Theme) -> AnyElement {
                         .items_center()
                         .justify_center()
                         .child(
-                            crate::icons::icon(crate::icons::KEY_MINIMALISTIC)
+                            crate::icons::icon(icon)
                                 .size(px(12.0))
                                 .text_color(theme.text_muted),
                         ),
@@ -10597,7 +10631,7 @@ fn secret_chip(text: SharedString, settled: bool, theme: &Theme) -> AnyElement {
                         .flex_none()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme.text_muted)
-                        .child(SharedString::from("Secret")),
+                        .child(SharedString::from(label)),
                 )
                 .child(
                     div()

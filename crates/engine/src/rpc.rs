@@ -738,6 +738,16 @@ fn secret_error(err: crate::secrets::SecretError) -> RpcError {
     }
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetPhoneWidgetParams {
+    chat_id: String,
+    #[serde(default)]
+    id: Option<String>,
+    title: String,
+    elements: Vec<commutator_proto::PhoneWidgetElement>,
+}
+
 fn no_turn_for_visual() -> RpcError {
     no_turn_for("show_visual")
 }
@@ -955,6 +965,8 @@ pub struct EngineRpc {
     automations: Option<crate::automations::AutomationsStore>,
     /// Absent in bare test assemblies.
     pr_watches: Option<crate::pr_watch::PrWatches>,
+    /// Absent in bare test assemblies.
+    phone_widgets: Option<crate::phone_widgets::PhoneWidgets>,
     previews: Option<commutator_preview::PreviewService>,
     change_requests: CheckoutChangeRequests,
     github: GitHubCli,
@@ -1021,6 +1033,7 @@ impl EngineRpc {
             project_actions,
             automations: None,
             pr_watches: None,
+            phone_widgets: None,
             previews: None,
             change_requests,
             github,
@@ -1047,6 +1060,17 @@ impl EngineRpc {
     pub fn with_pr_watches(mut self, pr_watches: crate::pr_watch::PrWatches) -> Self {
         self.pr_watches = Some(pr_watches);
         self
+    }
+
+    pub fn with_phone_widgets(mut self, phone_widgets: crate::phone_widgets::PhoneWidgets) -> Self {
+        self.phone_widgets = Some(phone_widgets);
+        self
+    }
+
+    fn phone_widgets(&self) -> Result<&crate::phone_widgets::PhoneWidgets, RpcError> {
+        self.phone_widgets
+            .as_ref()
+            .ok_or_else(|| RpcError::Failed("this engine keeps no phone widgets".into()))
     }
 
     /// Attach the managed external MCP servers service.
@@ -4260,6 +4284,13 @@ impl RpcService for EngineRpc {
                 }
                 Ok(RpcReply::Stream(watch_stream(chats)))
             }
+            methods::WATCH_PHONE_WIDGETS => {
+                let own = self.phone_widgets()?.watch();
+                Ok(RpcReply::Stream(match own_only(&params) {
+                    true => watch_stream(own),
+                    false => watch_stream(self.workspace.phone_widgets_view(own)),
+                }))
+            }
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),
             ))),
@@ -6144,6 +6175,29 @@ impl RpcService for EngineRpc {
                     "printed": report.logs,
                 }))
             }
+            methods::SET_PHONE_WIDGET => {
+                let p: SetPhoneWidgetParams = parse_params(params)?;
+                let widget = self
+                    .phone_widgets()?
+                    .set(p.id.as_deref(), &p.title, p.elements, Some(p.chat_id.clone()))
+                    .map_err(RpcError::BadParams)?;
+                // The chat's card; the widget is saved either way.
+                self.sessions.inject_event(
+                    &p.chat_id,
+                    AgentEvent::PhoneWidget {
+                        id: format!("pw:{}", crate::new_id()),
+                        widget_id: widget.id.clone(),
+                        title: widget.title.clone(),
+                    },
+                );
+                RpcReply::value(&widget)
+            }
+            methods::DELETE_PHONE_WIDGET => {
+                let id = params.get("id").and_then(|v| v.as_str()).unwrap_or_default();
+                self.phone_widgets()?.delete(id).map_err(RpcError::BadParams)?;
+                RpcReply::value(&serde_json::json!({ "id": id }))
+            }
+            methods::LIST_PHONE_WIDGETS => RpcReply::value(&self.phone_widgets()?.list()),
             methods::REQUEST_SECRET => {
                 let p: RequestSecretParams = parse_params(params)?;
                 if !self.sessions.turn_in_flight(&p.chat_id) {

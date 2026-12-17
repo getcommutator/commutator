@@ -276,6 +276,14 @@ pub enum MessagePart {
         path: String,
         title: String,
     },
+    /// A phone Home Screen widget the agent set (`set_phone_widget`), by the
+    /// engine's widget id: phones show it with Add to Home Screen. Older
+    /// builds degrade as for `Visual`.
+    PhoneWidget {
+        id: String,
+        widget_id: String,
+        title: String,
+    },
     /// Model thinking. Carries its body in a dedicated doc field (`reasoning`,
     /// never `text`) so pre-reasoning desktop builds — whose unknown-kind
     /// fallback renders `text` as prose — degrade to an invisible empty text
@@ -442,6 +450,7 @@ impl MessagePart {
             MessagePart::Text { id, .. }
             | MessagePart::Image { id, .. }
             | MessagePart::Visual { id, .. }
+            | MessagePart::PhoneWidget { id, .. }
             | MessagePart::Reasoning { id, .. }
             | MessagePart::Tool { id, .. }
             | MessagePart::Input { id, .. }
@@ -503,6 +512,7 @@ impl MessagePart {
                 mime_type,
             } => id.len() + path.len() + name.len() + mime_type.len(),
             MessagePart::Visual { id, path, title } => id.len() + path.len() + title.len(),
+            MessagePart::PhoneWidget { id, widget_id, title } => id.len() + widget_id.len() + title.len(),
             MessagePart::Error { message, .. } => message.len(),
             MessagePart::Fork {
                 source_chat_id,
@@ -574,6 +584,18 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                 *existing = visual;
             } else {
                 out.push(visual);
+            }
+        }
+        AgentEvent::PhoneWidget { id, widget_id, title } => {
+            let widget = MessagePart::PhoneWidget {
+                id: id.clone(),
+                widget_id: widget_id.clone(),
+                title: title.clone(),
+            };
+            if let Some(existing) = out.iter_mut().find(|p| p.id() == id) {
+                *existing = widget;
+            } else {
+                out.push(widget);
             }
         }
         AgentEvent::ReasoningDelta { text } => {

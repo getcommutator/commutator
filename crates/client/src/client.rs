@@ -87,6 +87,8 @@ pub(crate) struct ClientInner {
     pub(crate) terminals_wake: Arc<tokio::sync::Notify>,
     /// Remote mode: WebRTC to the account's devices, once started ([`crate::direct`]).
     pub(crate) direct: Mutex<Option<commutator_preview::viewer::ViewerPeers>>,
+    /// The host's newest `WatchPhoneWidgets` frame, as JSON; empty until one.
+    pub(crate) phone_widgets: Mutex<String>,
 }
 
 impl Drop for ClientInner {
@@ -520,6 +522,7 @@ impl Client {
             remote_terminals: Default::default(),
             terminals_wake: Arc::new(tokio::sync::Notify::new()),
             direct: Mutex::new(None),
+            phone_widgets: Mutex::new(String::new()),
             credentials: credentials.clone(),
             config,
         });
@@ -636,6 +639,14 @@ impl Client {
 
     pub fn connectivity(&self) -> Connectivity {
         self.inner.connectivity()
+    }
+
+    /// The host's phone Home Screen widgets (`[PhoneWidget]` as JSON, its
+    /// and the machines it mirrors); empty until the host has answered.
+    /// Passed through as the engine sent it, so phones newer than this core
+    /// still get element types it doesn't know.
+    pub fn phone_widgets_json(&self) -> String {
+        lock(&self.inner.phone_widgets).clone()
     }
 
     /// The chat's run configuration (harness/model/effort/options/sandbox).

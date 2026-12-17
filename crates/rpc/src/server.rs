@@ -241,8 +241,9 @@ pub(crate) struct AgentGuard {
 
 /// Methods that act on the calling chat, named by `chatId`: for a pinned
 /// agent ([`agent_service`]), only its own.
-const CALLING_CHAT_METHODS: [&str; 5] = [
+const CALLING_CHAT_METHODS: [&str; 6] = [
     crate::methods::PUBLISH_VISUAL,
+    crate::methods::SET_PHONE_WIDGET,
     crate::methods::PUBLISH_IMAGE,
     crate::methods::AWAIT_BACKGROUND,
     crate::methods::REQUEST_SECRET,

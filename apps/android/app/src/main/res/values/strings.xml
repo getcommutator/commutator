@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Commutator</string>
+    <string name="phone_widget_label">Agent Widget</string>
+    <string name="phone_widget_description">A widget an agent made for you in Commutator.</string>
 </resources>

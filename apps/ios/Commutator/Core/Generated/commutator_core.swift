@@ -1020,6 +1020,13 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func orgId()  -> String
     
+    /**
+     * The host's phone Home Screen widgets: `[PhoneWidget]` JSON as the
+     * engine sends it (camelCase; elements tagged by `type`, skip unknown
+     * ones), or empty until it has answered. `PhoneWidgetsChanged` says when.
+     */
+    func phoneWidgetsJson()  -> String
+    
     func pinSession(chatId: String) throws 
     
     /**
@@ -1728,6 +1735,20 @@ open func orgId() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_commutator_mobile_fn_method_coreclient_org_id(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The host's phone Home Screen widgets: `[PhoneWidget]` JSON as the
+     * engine sends it (camelCase; elements tagged by `type`, skip unknown
+     * ones), or empty until it has answered. `PhoneWidgetsChanged` says when.
+     */
+open func phoneWidgetsJson() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_commutator_mobile_fn_method_coreclient_phone_widgets_json(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -16105,6 +16126,10 @@ public enum ClientEvent: Equatable, Hashable {
     )
     case connectivityChanged(connectivity: Connectivity
     )
+    /**
+     * `phone_widgets_json()` changed.
+     */
+    case phoneWidgetsChanged
 
 
 
@@ -16138,6 +16163,8 @@ public struct FfiConverterTypeClientEvent: FfiConverterRustBuffer {
         case 4: return .connectivityChanged(connectivity: try FfiConverterTypeConnectivity.read(from: &buf)
         )
         
+        case 5: return .phoneWidgetsChanged
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -16167,6 +16194,10 @@ public struct FfiConverterTypeClientEvent: FfiConverterRustBuffer {
             writeInt(&buf, Int32(4))
             FfiConverterTypeConnectivity.write(connectivity, into: &buf)
             
+        
+        case .phoneWidgetsChanged:
+            writeInt(&buf, Int32(5))
+        
         }
     }
 }
@@ -19584,6 +19615,7 @@ public enum RowKind: Equatable, Hashable {
     case image
     case working
     case visual
+    case phoneWidget
 
 
 
@@ -19620,6 +19652,8 @@ public struct FfiConverterTypeRowKind: FfiConverterRustBuffer {
         case 7: return .working
         
         case 8: return .visual
+        
+        case 9: return .phoneWidget
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -19659,6 +19693,10 @@ public struct FfiConverterTypeRowKind: FfiConverterRustBuffer {
         
         case .visual:
             writeInt(&buf, Int32(8))
+        
+        
+        case .phoneWidget:
+            writeInt(&buf, Int32(9))
         
         }
     }
@@ -21119,6 +21157,12 @@ public enum WidgetKind: Equatable, Hashable {
     case visual(id: String
     )
     /**
+     * A phone Home Screen widget's card, with Add to Home Screen: its
+     * content is `CoreClient::phone_widgets_json()`'s, by `widget_id`.
+     */
+    case phoneWidget(widgetId: String, title: String
+    )
+    /**
      * A button the app acts on: `action` names what (`sign-in`), `label`
      * is its title (an error card's "Log in").
      */
@@ -21187,10 +21231,13 @@ public struct FfiConverterTypeWidgetKind: FfiConverterRustBuffer {
         case 13: return .visual(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 14: return .action(action: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf)
+        case 14: return .phoneWidget(widgetId: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
         )
         
-        case 15: return .subagent(docId: try FfiConverterOptionString.read(from: &buf), title: try FfiConverterString.read(from: &buf), running: try FfiConverterBool.read(from: &buf), failed: try FfiConverterBool.read(from: &buf)
+        case 15: return .action(action: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 16: return .subagent(docId: try FfiConverterOptionString.read(from: &buf), title: try FfiConverterString.read(from: &buf), running: try FfiConverterBool.read(from: &buf), failed: try FfiConverterBool.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -21272,14 +21319,20 @@ public struct FfiConverterTypeWidgetKind: FfiConverterRustBuffer {
             FfiConverterString.write(id, into: &buf)
             
         
-        case let .action(action,label):
+        case let .phoneWidget(widgetId,title):
             writeInt(&buf, Int32(14))
+            FfiConverterString.write(widgetId, into: &buf)
+            FfiConverterString.write(title, into: &buf)
+            
+        
+        case let .action(action,label):
+            writeInt(&buf, Int32(15))
             FfiConverterString.write(action, into: &buf)
             FfiConverterString.write(label, into: &buf)
             
         
         case let .subagent(docId,title,running,failed):
-            writeInt(&buf, Int32(15))
+            writeInt(&buf, Int32(16))
             FfiConverterOptionString.write(docId, into: &buf)
             FfiConverterString.write(title, into: &buf)
             FfiConverterBool.write(running, into: &buf)
@@ -24573,6 +24626,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_org_id() != 63808) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_phone_widgets_json() != 24442) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_pin_session() != 18990) {

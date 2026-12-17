@@ -131,6 +131,7 @@ private fun Widget(state: TranscriptState, model: RowModel, w: Widget, palette: 
         }
         WidgetKind.Shimmer -> Shimmer(state, model, w, palette)
         is WidgetKind.Visual -> VisualWidget(state, model, kind.id, actions.openUrl)
+        is WidgetKind.PhoneWidget -> PhoneWidgetCard(kind.widgetId, kind.title, palette)
         is WidgetKind.Subagent -> SubagentCard(kind, palette) { doc ->
             haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
             actions.openSubagent(doc, kind.title, kind.running)

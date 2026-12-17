@@ -193,6 +193,14 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             name: Some(title.clone()),
             ..Default::default()
         },
+        // The widget id and title ride `path` and `name`, as a visual's.
+        MessagePart::PhoneWidget { id, widget_id, title } => DocPartJson {
+            id: id.clone(),
+            kind: "phoneWidget".into(),
+            path: Some(widget_id.clone()),
+            name: Some(title.clone()),
+            ..Default::default()
+        },
         MessagePart::Text { id, text } => DocPartJson {
             id: id.clone(),
             kind: "text".into(),
@@ -347,6 +355,11 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
                 id: p.id,
                 message: "Visual unavailable".into(),
             },
+        },
+        "phoneWidget" => MessagePart::PhoneWidget {
+            id: p.id,
+            widget_id: p.path.unwrap_or_default(),
+            title: p.name.unwrap_or_default(),
         },
         "tool" => match p.call.and_then(|c| serde_json::from_value(c).ok()) {
             Some(call) => MessagePart::Tool {
@@ -3095,6 +3108,26 @@ mod tests {
             ),
             MessagePart::Visual { .. }
         ));
+    }
+
+    #[test]
+    fn phone_widget_round_trips() {
+        let doc = SessionDoc::init("phone-widgets").unwrap();
+        let mut writer = SegmentWriter::begin(&doc, "a", "owner", 1).unwrap();
+        let mut parts = vec![];
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::PhoneWidget {
+                id: "pw:1".into(),
+                widget_id: "w1".into(),
+                title: "Open PRs".into(),
+            },
+        );
+        writer.sync(&parts).unwrap();
+        let imported = LoroDoc::new();
+        imported.import(&doc.export_snapshot().unwrap()).unwrap();
+        let loaded = SessionDoc::from_doc(imported);
+        assert_eq!(loaded.read_entries().unwrap()[0].parts, parts);
     }
 
     fn user_entry(id: &str, text: &str) -> SessionMessageEntry {

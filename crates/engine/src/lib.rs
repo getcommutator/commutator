@@ -63,6 +63,7 @@ pub mod heap;
 pub mod managed;
 pub mod mcp_servers;
 pub mod peer_mirror;
+pub mod phone_widgets;
 mod model_catalogs;
 pub mod profile;
 pub mod project_actions;
@@ -181,6 +182,8 @@ pub struct EngineCore {
     pub automations: automations::AutomationsStore,
     /// Pull requests chats asked to be woken about (`pull_request_watch`).
     pub pr_watches: pr_watch::PrWatches,
+    /// Phone Home Screen widgets agents made here (Labs).
+    pub phone_widgets: phone_widgets::PhoneWidgets,
     pub previews: commutator_preview::PreviewService,
     pub change_requests: CheckoutChangeRequests,
     pub diff_sync: CheckoutDiffSync,
@@ -321,6 +324,7 @@ impl EngineCore {
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
         let automations = automations::AutomationsStore::open(profile.store_root())?;
         let pr_watches = pr_watch::PrWatches::open(profile.store_root())?;
+        let phone_widgets = phone_widgets::PhoneWidgets::open(profile.store_root(), &device_id);
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
         let previews = commutator_preview::PreviewService::new(
             profile.store_root().join("previews.json"),
@@ -399,6 +403,7 @@ impl EngineCore {
             project_actions,
             automations,
             pr_watches,
+            phone_widgets,
             previews,
             change_requests,
             diff_sync,
@@ -570,7 +575,8 @@ impl EngineCore {
         .with_checkpoints(self.checkpoints.clone())
         .with_mcp_servers(self.mcp_servers.clone())
         .with_automations(self.automations.clone())
-        .with_pr_watches(self.pr_watches.clone());
+        .with_pr_watches(self.pr_watches.clone())
+        .with_phone_widgets(self.phone_widgets.clone());
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
         }
