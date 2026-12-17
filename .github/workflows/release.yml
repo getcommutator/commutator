@@ -151,10 +151,11 @@ jobs:
   windows:
     uses: ./.github/workflows/windows.yml
 
-  # The Android, Linux and Windows builds onto the release the macOS job creates (gh release create), once it exists.
+  # The Android and Linux builds onto the release the macOS job creates (gh release create), once it exists.
+  # Windows comes later in its own job (its build is the slowest), so the phones and servers don't wait for it.
   publish:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [build, android, linux, windows]
+    needs: [build, android, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -165,11 +166,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "$GITHUB_REF_NAME" commutator-*-android-*.apk commutator-*-linux-*.tar.gz \
-            Commutator-*-windows.zip Commutator-*-windows-setup.exe commutator-*-windows-*.exe --repo "$GITHUB_REPOSITORY"
-          # The updaters install only a file manifest.json lists with its sha256: add the Windows exe and
-          # the Linux tarballs (`commutator update` on a server) to the macOS job's manifest, after they're up.
+            --repo "$GITHUB_REPOSITORY"
+          # The updaters install only a file manifest.json lists with its sha256: add the Linux tarballs
+          # (`commutator update` on a server) to the macOS job's manifest, after they're up.
           gh release download "$GITHUB_REF_NAME" -p manifest.json --repo "$GITHUB_REPOSITORY"
-          for f in commutator-*-windows-*.exe commutator-*-linux-*.tar.gz; do
+          for f in commutator-*-linux-*.tar.gz; do
+            jq --arg f "$f" --arg s "$(sha256sum "$f" | cut -d' ' -f1)" '.files[$f] = {sha256: $s}' manifest.json > m.json
+            mv m.json manifest.json
+          done
+          gh release upload "$GITHUB_REF_NAME" manifest.json --clobber --repo "$GITHUB_REPOSITORY"
+
+  # After publish, not beside it: both rewrite manifest.json, and parallel rewrites would drop one's entries.
+  publish-windows:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [publish, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Commutator-windows*
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" Commutator-*-windows.zip Commutator-*-windows-setup.exe \
+            commutator-*-windows-*.exe --repo "$GITHUB_REPOSITORY"
+          gh release download "$GITHUB_REF_NAME" -p manifest.json --repo "$GITHUB_REPOSITORY"
+          for f in commutator-*-windows-*.exe; do
             jq --arg f "$f" --arg s "$(sha256sum "$f" | cut -d' ' -f1)" '.files[$f] = {sha256: $s}' manifest.json > m.json
             mv m.json manifest.json
           done
