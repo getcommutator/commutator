@@ -14,6 +14,9 @@ set -eu
 STAGED=$1
 OUT=$2
 
+# An explicit -size: left to size the image from the folder itself, hdiutil
+# (macOS 26 on) makes it too small and fails "No space left on device".
+MB=$(du -sm "$STAGED" | cut -f1)
 hdiutil create -ov -volname Commutator -srcfolder "$STAGED" -format UDZO \
-    -imagekey zlib-level=9 "$OUT" >/dev/null
+    -imagekey zlib-level=9 -size "$((MB * 12 / 10 + 32))m" "$OUT" >/dev/null
 echo "→ $OUT"

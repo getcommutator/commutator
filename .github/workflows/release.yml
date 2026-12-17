@@ -20,14 +20,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # v0.5.15 ran out of disk making the dmg after the 35 min build. The image's Android SDK
-      # (ponytail: the first big thing this job never uses; simulator runtimes are next if it fills again).
-      - name: Free disk
-        run: |
-          df -h /
-          rm -rf "${ANDROID_HOME:-$HOME/Library/Android/sdk}"
-          df -h /
-
       - name: Import Developer ID certificate
         env:
           MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
