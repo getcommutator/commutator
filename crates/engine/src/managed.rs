@@ -154,23 +154,7 @@ impl RpcService for ManagedRpc {
                     working,
                 })
             }
-            methods::ENGINE_RESTART_CHECK => {
-                let working = match self.sessions().await {
-                    Some(sessions) => sessions.chats_with_work().len(),
-                    None => 0,
-                };
-                let terminals = self
-                    .runtime
-                    .lock()
-                    .await
-                    .as_ref()
-                    .map_or(0, |runtime| runtime.core().terminals.open_count());
-                RpcReply::value(&serde_json::json!({
-                    "stale": binary_replaced(),
-                    "working": working,
-                    "terminals": terminals,
-                }))
-            }
+            methods::ENGINE_RESTART_CHECK => RpcReply::value(&restart_check(&self.runtime).await),
             methods::APP_QUITTING => {
                 let stop_work = params
                     .get("stopWork")
@@ -202,6 +186,84 @@ impl RpcService for ManagedRpc {
                 RpcReply::value(&serde_json::json!({ "ok": true, "stopped": stopped }))
             }
             _ => self.inner.handle(method, params).await,
+        }
+    }
+}
+
+/// What a restart now would interrupt, and whether a newer engine waits for
+/// one (`EngineRestartCheck`, and the menu bar item's status).
+async fn restart_check(runtime: &tokio::sync::Mutex<Option<crate::EngineRuntime>>) -> serde_json::Value {
+    let (working, terminals) = runtime.lock().await.as_ref().map_or((0, 0), |runtime| {
+        let core = runtime.core();
+        (core.sessions.chats_with_work().len(), core.terminals.open_count())
+    });
+    serde_json::json!({
+        "stale": binary_replaced(),
+        "working": working,
+        "terminals": terminals,
+    })
+}
+
+/// macOS: the engine's menu bar item, drawn by `commutator-menu` from the
+/// app's `Contents/Helpers`. Not this process, nor a helper in
+/// `Contents/MacOS`: either would check in with LaunchServices as the app,
+/// and `open -a` (a banner's click, Open Commutator) would find it instead of
+/// starting the app. The helper reads the status as a JSON line on its stdin
+/// whenever it changes and answers `stop` on its stdout; its stdin closing
+/// (this engine gone, or exec'd into an update) ends it.
+#[cfg(target_os = "macos")]
+async fn menu_bar(
+    runtime: Arc<tokio::sync::Mutex<Option<crate::EngineRuntime>>>,
+    stop_tx: tokio::sync::mpsc::UnboundedSender<()>,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let Some(exe) = std::env::current_exe().ok() else { return };
+    let Some(macos) = exe.parent() else { return };
+    // Bundled: Contents/Helpers. A development build: beside the engine.
+    let Some(helper) = [macos.join("../Helpers/commutator-menu"), macos.join("commutator-menu")]
+        .into_iter()
+        .find(|path| path.exists())
+    else {
+        return;
+    };
+    let mut child = match tokio::process::Command::new(&helper)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(err) => {
+            tracing::warn!(error = %err, "couldn't start the menu bar item");
+            return;
+        }
+    };
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return };
+    let mut said = tokio::io::BufReader::new(stdout).lines();
+    let mut tick = tokio::time::interval(Duration::from_secs(3));
+    let mut shown = serde_json::Value::Null;
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                let mut status = restart_check(&runtime).await;
+                status["version"] = commutator_update::current_version().into();
+                if status != shown {
+                    let line = format!("{status}\n");
+                    if stdin.write_all(line.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    shown = status;
+                }
+            }
+            line = said.next_line() => match line {
+                Ok(Some(line)) if line == "stop" => {
+                    tracing::info!("stop asked from the menu bar");
+                    let _ = stop_tx.send(());
+                }
+                Ok(Some(_)) => {}
+                // It quit or crashed: no item until the next start.
+                _ => return,
+            }
         }
     }
 }
@@ -478,6 +540,8 @@ impl Engine {
             }
         };
 
+        #[cfg(target_os = "macos")]
+        let menu_bar = tokio::spawn(menu_bar(engine.runtime.clone(), stop_tx.clone()));
         let restart_stop = stop_tx.clone();
         let stopped_for_update = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // macOS: the new version is only ever started by the app (see
@@ -531,6 +595,8 @@ impl Engine {
         tracing::info!("background engine shutting down");
         server.abort();
         boot.abort();
+        #[cfg(target_os = "macos")]
+        menu_bar.abort();
         let runtime = engine.runtime.lock().await.take();
         // The app signs out, then stops the engine: the StopEngine may land
         // before the auth watcher does, so the runtime's shutdown decides

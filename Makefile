@@ -12,14 +12,18 @@ CODESIGN = codesign --force --options runtime --timestamp --entitlements dist/ma
 .PHONY: build app run dmg notarize release clean
 
 # $(call bundle,<app>,<binaries dir>,<codesign command>)
+# commutator-menu (the engine's menu bar item) goes in Contents/Helpers: from
+# Contents/MacOS, LaunchServices would take it for the app.
 define bundle
 	rm -rf $(1)
-	mkdir -p $(1)/Contents/MacOS $(1)/Contents/Resources
+	mkdir -p $(1)/Contents/MacOS $(1)/Contents/Helpers $(1)/Contents/Resources
 	sed 's/__VERSION__/$(VERSION)/g' dist/macos/Info.plist > $(1)/Contents/Info.plist
 	cp $(2)/commutator $(1)/Contents/MacOS/commutator
 	cp $(2)/commutator-engine "$(1)/Contents/MacOS/Commutator Engine"
+	cp $(2)/commutator-menu $(1)/Contents/Helpers/commutator-menu
 	cp $(ICNS) $(ICONDIR)/Assets.car $(1)/Contents/Resources/
 	$(3) "$(1)/Contents/MacOS/Commutator Engine"
+	$(3) $(1)/Contents/Helpers/commutator-menu
 	$(3) $(1)
 endef
 

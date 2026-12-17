@@ -18,6 +18,11 @@ path = "src/main.rs"
 name = "commutator-engine"
 path = "src/bin/commutator-engine.rs"
 
+# The background engine's menu bar item (macOS; the engine starts it).
+[[bin]]
+name = "commutator-menu"
+path = "src/bin/commutator-menu.rs"
+
 # `ui`: the desktop window. A server's build leaves it out (`--no-default-features`):
 # no GPUI, so no X11/Wayland libraries to build with or to run.
 [features]
@@ -53,6 +58,10 @@ mimalloc.workspace = true
 # The same libmimalloc-sys mimalloc links (v2 comes from the workspace's
 # mimalloc feature).
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
+# commutator-menu, the engine's menu bar item.
+objc2 = "0.6"
+objc2-app-kit = "0.3.2"
+objc2-foundation = "0.3.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
