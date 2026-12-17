@@ -40,11 +40,14 @@ pub(super) enum EditorContextAction {
     SelectAll,
 }
 
-/// Creates a stable editor entity for an open workspace document.
+/// Creates a stable editor entity for an open workspace document. A read-only
+/// document (a file outside the chat's folder) keeps the same component, so
+/// its gutter and scrolling behave exactly like an editable file's.
 pub(super) fn new_file_editor(
     text: impl Into<SharedString>,
     path: &str,
     soft_wrap: bool,
+    read_only: bool,
     theme: &Theme,
     window: &mut Window,
     cx: &mut Context<FilesSurface>,
@@ -61,7 +64,7 @@ pub(super) fn new_file_editor(
     let menu_editor = editor.downgrade();
     editor.update(cx, |state, cx| {
         state.set_editor_style(super::editor_adapter::editor_style(theme));
-        state.set_readonly(false, cx);
+        state.set_readonly(read_only, cx);
         state.on_context_menu(Rc::new(move |_, capabilities, position, _, cx| {
             let clipboard_has_text = cx
                 .read_from_clipboard()
@@ -225,7 +228,8 @@ mod lifetime_tests {
         let weak = window
             .update(cx, |_, window, cx| {
                 let theme = Theme::of(cx).clone();
-                let editor = new_file_editor("unsaved text", "test.rs", false, &theme, window, cx);
+                let editor =
+                    new_file_editor("unsaved text", "test.rs", false, false, &theme, window, cx);
                 editor.downgrade()
             })
             .unwrap();

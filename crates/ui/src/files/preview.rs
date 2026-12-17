@@ -2799,7 +2799,7 @@ impl FilesSurface {
                 state.set_editor_style(super::editor_adapter::editor_style(theme));
             });
             let overlays = self.render_editor_comment_overlays(path, &editor, theme, cx);
-            return div()
+            let body = div()
                 .id("files-editor-body")
                 .flex_1()
                 .min_w_0()
@@ -2814,6 +2814,18 @@ impl FilesSurface {
                 .child(super::editor::editor_element(&editor))
                 .children(overlays)
                 .into_any_element();
+            return if outside {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(outside_read_only_row(theme))
+                    .child(body)
+                    .into_any_element()
+            } else {
+                body
+            };
         }
         let Some(file) = document.file.as_ref() else {
             return centered_state("This file cannot be previewed.", theme.text_muted);
@@ -3193,13 +3205,26 @@ impl FilesSurface {
         if let Some(editor) = document.editor.clone() {
             return Some(editor);
         }
-        if !document.is_editable() {
-            return None;
-        }
+        // A file outside the chat's folder is read-only, but it still opens
+        // in the editor: the same component as a file inside the project,
+        // with its line numbers fixed beside the text instead of scrolling
+        // with it. Every other read-only document keeps the plain list.
+        let read_only = match document.phase {
+            DocumentPhase::ReadOnly(WorkspaceReadOnlyReason::OutsideWorkspace) => true,
+            _ if document.is_editable() => false,
+            _ => return None,
+        };
         let text = document.file.as_ref()?.text.clone()?;
         let focus_editor = !document.show_markdown;
-        let editor =
-            super::editor::new_file_editor(text, path, self.preview.word_wrap, theme, window, cx);
+        let editor = super::editor::new_file_editor(
+            text,
+            path,
+            self.preview.word_wrap,
+            read_only,
+            theme,
+            window,
+            cx,
+        );
         let event_path = path.to_string();
         let editor_events = super::editor::subscribe_to_changes(&editor, event_path, cx);
         let editor_observer = cx.observe(&editor, |_, _, cx| cx.notify());
@@ -3446,6 +3471,7 @@ mod tests {
                 "# Original",
                 "note.md",
                 false,
+                false,
                 &theme,
                 window,
                 cx,
@@ -3527,6 +3553,7 @@ mod tests {
             let editor = super::super::editor::new_file_editor(
                 "let value = 1;",
                 "note.txt",
+                false,
                 false,
                 &theme,
                 window,
@@ -4512,6 +4539,66 @@ mod markdown_buffer_tests {
             .unwrap();
     }
 
+    /// A file outside the chat's folder opens in the same editor component as
+    /// a file inside the project — read-only, with its line numbers fixed
+    /// beside the text — while other read-only documents keep the plain list.
+    #[gpui::test]
+    fn outside_files_open_in_the_read_only_editor(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+        });
+        let path = "/tmp/outside.txt";
+        let source = "line one\nline two\n";
+        let window = cx.add_window(|_, cx| {
+            let state = cx.new(|_| crate::state::AppState::new());
+            FilesSurface::new(state, "chat".into(), false, 1000, 13.0, false, false, cx)
+        });
+        window
+            .update(cx, |surface, window, cx| {
+                let theme = Theme::of(cx).clone();
+                let mut document = FileDocument::loading(DocumentKey {
+                    chat_id: "chat".into(),
+                    checkout_id: Some("checkout".into()),
+                    path: path.into(),
+                });
+                document.set_loaded(commutator_proto::WorkspaceFileText {
+                    checkout_id: String::new(),
+                    path: path.into(),
+                    text: Some(source.into()),
+                    content_hash: Some("hash".into()),
+                    size: source.len() as u64,
+                    modified_at: None,
+                    encoding: commutator_proto::WorkspaceTextEncoding::Utf8,
+                    line_ending: Some(commutator_proto::WorkspaceLineEnding::Lf),
+                    read_only_reason: Some(WorkspaceReadOnlyReason::OutsideWorkspace),
+                    truncated: false,
+                });
+                surface.preview.active = Some(path.into());
+                surface.preview.documents.insert(path.into(), document);
+                let editor = surface
+                    .ensure_editor(path, &theme, window, cx)
+                    .expect("an outside file opens in the editor");
+                assert!(editor.read(cx).context_menu_capabilities().is_readonly());
+                assert_eq!(editor.read(cx).value().as_ref(), source);
+                assert!(surface.preview.documents[path].editor.is_some());
+            })
+            .unwrap();
+        for _ in 0..3 {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.refresh();
+                let _ = window.draw(cx);
+                window.simulate_next_frame(cx);
+            })
+            .unwrap();
+        }
+        window
+            .update(cx, |surface, _, _| {
+                assert!(surface.preview.documents[path].editor.is_some());
+            })
+            .unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn markdown_inline_comments_use_file_review_workflow() {
@@ -4606,6 +4693,7 @@ mod markdown_buffer_tests {
                             document.editor = Some(super::super::editor::new_file_editor(
                                 source,
                                 "README.md",
+                                false,
                                 false,
                                 &theme,
                                 window,
@@ -4837,6 +4925,7 @@ mod markdown_buffer_tests {
                     "first\nsecond\nthird\n",
                     "a.rs",
                     false,
+                    false,
                     &theme,
                     window,
                     cx,
@@ -5004,6 +5093,7 @@ mod markdown_buffer_tests {
                 let editor = super::super::editor::new_file_editor(
                     "unsaved text",
                     "drawing.txt",
+                    false,
                     false,
                     &theme,
                     window,
@@ -5213,6 +5303,7 @@ mod markdown_buffer_tests {
                 document.editor = Some(super::super::editor::new_file_editor(
                     "# Unsaved",
                     "README.md",
+                    false,
                     false,
                     &theme,
                     window,

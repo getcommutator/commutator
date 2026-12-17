@@ -468,6 +468,7 @@ mod tests {
                     "unsaved text",
                     "folder/a.txt",
                     false,
+                    false,
                     &theme,
                     window,
                     cx,
