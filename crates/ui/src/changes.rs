@@ -1809,6 +1809,11 @@ pub struct Changes {
     /// after a beat, so a diagonal path to the submenu's lower rows can
     /// cross the rows below without swapping the submenu out.
     scope_sub_switch: Option<(Option<ScopeSub>, Task<()>)>,
+    /// The pointer is over the open submenu. It hangs outside the menu card,
+    /// so a press on its rows reads as "outside" there; closing on it swapped
+    /// the menu into its exit animation (a new element id) before mouse-up,
+    /// and the row's click never fired.
+    scope_sub_hovered: bool,
     commits_scroll: crate::settings::widgets::PageScroll,
     /// Pinned turn for a [`DiffScope::Turn`] pane.
     checkpoint: Option<CheckpointPin>,
@@ -1957,6 +1962,7 @@ impl Changes {
             menu_commits_task: None,
             scope_sub: None,
             scope_sub_switch: None,
+            scope_sub_hovered: false,
             commits_scroll: Default::default(),
             checkpoint: None,
             picked_turn: None,
@@ -5181,6 +5187,7 @@ impl Changes {
                 } else {
                     this.scope_menu.open(());
                     this.scope_sub = None;
+                    this.scope_sub_hovered = false;
                     this.load_menu_commits(cx);
                     this.load_menu_turns(cx);
                     this.commits_scroll.reset();
@@ -5340,7 +5347,11 @@ impl Changes {
         let current = self.scope;
         popover::popover_card(theme)
             .w(px(180.0))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_scope_menu(cx)))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if !this.scope_sub_hovered {
+                    this.close_scope_menu(cx);
+                }
+            }))
             .child(
                 // The 2px row gap every other menu carries — rows straight on
                 // the card abutted, adjacent washes read as one slab (user
@@ -5439,6 +5450,10 @@ impl Changes {
             };
             // The pointer reaching the open submenu keeps it.
             let menu = div()
+                .id(SharedString::from(format!("{id}-hover")))
+                .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                    this.scope_sub_hovered = *hovered;
+                }))
                 .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, _| {
                     this.scope_sub_switch = None;
                 }))
