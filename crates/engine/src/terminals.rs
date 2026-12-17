@@ -754,7 +754,12 @@ impl Terminals {
     /// Any live PTY (the reaper prunes exited ones) — restarts kill shells, so
     /// the auto-updater waits for none.
     pub fn any_open(&self) -> bool {
-        !lock(&self.inner.sessions).is_empty()
+        self.open_count() > 0
+    }
+
+    /// Live PTYs: what a restart would close.
+    pub fn open_count(&self) -> usize {
+        lock(&self.inner.sessions).len()
     }
 
     /// Engine shutdown: kill every live shell.

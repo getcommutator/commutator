@@ -159,9 +159,16 @@ impl RpcService for ManagedRpc {
                     Some(sessions) => sessions.chats_with_work().len(),
                     None => 0,
                 };
+                let terminals = self
+                    .runtime
+                    .lock()
+                    .await
+                    .as_ref()
+                    .map_or(0, |runtime| runtime.core().terminals.open_count());
                 RpcReply::value(&serde_json::json!({
                     "stale": binary_replaced(),
                     "working": working,
+                    "terminals": terminals,
                 }))
             }
             methods::APP_QUITTING => {

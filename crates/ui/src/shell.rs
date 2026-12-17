@@ -1603,6 +1603,33 @@ enum ChatRenameSurface {
     SessionCard,
 }
 
+/// What restarting this device's engine now would interrupt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EngineReload {
+    /// Chats with a turn or background work running.
+    working: usize,
+    /// Open terminals: their shells close.
+    terminals: usize,
+}
+
+/// The "Restart now?" dialog's copy for what a restart interrupts.
+fn engine_reload_consequences(reload: EngineReload) -> String {
+    let chats = match reload.working {
+        0 => None,
+        1 => Some("1 working chat stops and picks up again after the restart.".to_string()),
+        n => Some(format!("{n} working chats stop and pick up again after the restart.")),
+    };
+    let terminals = match reload.terminals {
+        0 => None,
+        1 => Some("1 open terminal closes.".to_string()),
+        n => Some(format!("{n} open terminals close.")),
+    };
+    match (chats, terminals) {
+        (None, None) => "Nothing runs here now: no chat or terminal is interrupted.".into(),
+        (chats, terminals) => [chats, terminals].into_iter().flatten().collect::<Vec<_>>().join(" "),
+    }
+}
+
 /// A chat title edited in place on its row (double-click, or Rename in the
 /// chat menu). Enter or blur commits, Escape cancels.
 struct ChatRename {
@@ -2127,6 +2154,14 @@ pub struct Shell {
     guest_shared_read: Option<std::time::Instant>,
     /// This device's chats with a guest link, as last read.
     guest_shared: std::collections::HashSet<String>,
+    /// When this device's engine was last asked whether a newer one is
+    /// installed ([`Self::refresh_engine_reload`]).
+    engine_reload_read: Option<std::time::Instant>,
+    /// A newer engine is installed and waits for this one to stop: what a
+    /// restart now would interrupt. Shown as the sidebar's engine strip.
+    engine_reload: Option<EngineReload>,
+    /// The engine strip's "Restart now?" dialog is open.
+    engine_reload_confirm: bool,
     /// The chat title being edited in place on its row.
     chat_rename: Option<ChatRename>,
     /// Chat id awaiting delete confirmation.
@@ -2656,6 +2691,9 @@ impl Shell {
             chat_copy_intent: Default::default(),
             chat_copy_bounds: None,
             chat_copy_left: false,
+            engine_reload_read: None,
+            engine_reload: None,
+            engine_reload_confirm: false,
             guest_shared_read: None,
             guest_shared: Default::default(),
             chat_rename: None,
@@ -5720,6 +5758,83 @@ impl Shell {
                 }
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Whether this device's engine waits to restart into a newer installed
+    /// one, and what a restart now would interrupt. Re-read with repaints, at
+    /// most every 30s. Engines that don't answer (remote, headless, older)
+    /// never show the strip. `COMMUTATOR_DEMO_ENGINE_RELOAD="<chats>,<terminals>"`
+    /// fakes the answer, for the demo.
+    fn refresh_engine_reload(&mut self, cx: &mut Context<Self>) {
+        if self.engine_reload_read.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+            return;
+        }
+        self.engine_reload_read = Some(std::time::Instant::now());
+        if let Ok(demo) = std::env::var("COMMUTATOR_DEMO_ENGINE_RELOAD") {
+            let mut counts = demo.split(',').map(|n| n.trim().parse().unwrap_or(0));
+            self.engine_reload = Some(EngineReload {
+                working: counts.next().unwrap_or(0),
+                terminals: counts.next().unwrap_or(0),
+            });
+            return;
+        }
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let reload = engine
+                .client()
+                .call(methods::ENGINE_RESTART_CHECK, serde_json::json!({}))
+                .await
+                .ok()
+                .filter(|reply| reply["stale"].as_bool() == Some(true))
+                .map(|reply| EngineReload {
+                    working: reply["working"].as_u64().unwrap_or(0) as usize,
+                    terminals: reply["terminals"].as_u64().unwrap_or(0) as usize,
+                });
+            this.update(cx, |this, cx| {
+                if this.engine_reload != reload {
+                    this.engine_reload = reload;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Stop this device's engine now: the app reconnects and starts the
+    /// installed one, as Settings › Devices › Engine › Reload does.
+    fn restart_engine_now(&mut self, cx: &mut Context<Self>) {
+        self.engine_reload_confirm = false;
+        self.engine_reload = None;
+        // The next read waits for the new engine to be up.
+        self.engine_reload_read = Some(std::time::Instant::now());
+        cx.notify();
+        if std::env::var_os("COMMUTATOR_DEMO_ENGINE_RELOAD").is_some() {
+            // The demo's engine stays; its strip comes back after a while.
+            return;
+        }
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = engine
+                .client()
+                .call(methods::STOP_ENGINE, serde_json::json!({}))
+                .await
+            {
+                this.update(cx, |this, cx| {
+                    this.show_notice(
+                        crate::toast::ToastKind::Error,
+                        format!("Couldn't restart the engine: {err}"),
+                        cx,
+                    );
+                })
+                .ok();
+            }
         })
         .detach();
     }
@@ -10003,7 +10118,9 @@ impl Shell {
         .fade_overflow_y(&self.sidebar_scroll);
 
         let agents_panel = self.render_agents_panel(theme, cx);
-        let update_strip = self.render_update_strip(theme, cx);
+        let update_strip = self
+            .render_update_strip(theme, cx)
+            .or_else(|| self.render_engine_reload_strip(theme, cx));
         // Stacked above the update strip, the banner needs its own gap; alone
         // it leans on the user-menu block's padding like the strip does.
         let github_star_banner = self.render_github_star_banner(update_strip.is_some(), theme, cx);
@@ -10164,6 +10281,41 @@ impl Shell {
                 );
         }
         Some(strip.into_any_element())
+    }
+
+    /// Engine strip, in the update strip's place: a newer engine is installed
+    /// (the app updated) and this one waits for no chat to work and no
+    /// terminal to be open. A click asks before restarting it now.
+    fn render_engine_reload_strip(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.refresh_engine_reload(cx);
+        self.engine_reload?;
+        let hover = theme.accent.opacity(0.16);
+        Some(
+            div()
+                .id("engine-reload-strip")
+                .mx(px(Theme::SPACE_SM))
+                .px(px(Theme::SPACE_SM))
+                .py(px(6.0))
+                .rounded(px(Theme::CONTROL_RADIUS))
+                .bg(theme.accent_wash)
+                .flex()
+                .flex_row()
+                .items_center()
+                .text_size(crate::typography::ui_rems(11.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.accent)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .tooltip(crate::settings::widgets::text_tooltip(
+                    "The engine restarts on its own once no chat works and no terminal is open",
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.engine_reload_confirm = true;
+                    cx.notify();
+                }))
+                .child(div().flex_1().min_w_0().child("New engine installed — restart now"))
+                .into_any_element(),
+        )
     }
 
     /// Download → the background stage; Restart → swap + relaunch; Explain →
@@ -10823,6 +10975,11 @@ impl Shell {
             cx.notify();
             return true;
         }
+        if self.engine_reload_confirm {
+            self.engine_reload_confirm = false;
+            cx.notify();
+            return true;
+        }
         if let Some(update) = crate::app_update::AppUpdate::global(cx)
             && update.read(cx).prompt().is_some()
         {
@@ -11277,6 +11434,48 @@ impl Shell {
                 viewport,
                 card,
             ));
+        }
+
+        if let Some(reload) = self.engine_reload.filter(|_| self.engine_reload_confirm) {
+            let interrupts = reload.working + reload.terminals > 0;
+            let confirm = if interrupts {
+                popover::btn_danger(&theme, "Restart now")
+            } else {
+                popover::btn_primary(&theme, "Restart now")
+            };
+            let card = popover::dialog_card(&theme)
+                .child(popover::dialog_title(&theme, "Restart the engine?"))
+                .child(div().mt(px(6.0)).child(popover::dialog_body(
+                    &theme,
+                    "A newer engine came with the app update. This one restarts into it on its own once no chat works and no terminal is open.",
+                )))
+                .child(div().mt(px(8.0)).child(
+                    popover::dialog_body(&theme, engine_reload_consequences(reload))
+                        .when(interrupts, |el| el.text_color(theme.warning)),
+                ))
+                .child(
+                    div()
+                        .mt(px(16.0))
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            popover::btn_ghost(&theme, "Cancel", "engine-reload-cancel")
+                                .id("engine-reload-cancel")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.engine_reload_confirm = false;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            confirm
+                                .id("engine-reload-confirm")
+                                .on_click(cx.listener(|this, _, _, cx| this.restart_engine_now(cx))),
+                        ),
+                )
+                .into_any_element();
+            overlays.push(popover::modal("engine-reload-dialog", viewport, card));
         }
 
         if let Some(sync) = self.render_sync_overlay(viewport, cx) {
@@ -14685,6 +14884,17 @@ mod tests {
             ),
             ShellEscapeOutcome::Ignored
         );
+    }
+
+    #[test]
+    fn engine_restart_says_what_it_interrupts() {
+        let say = |working, terminals| engine_reload_consequences(EngineReload { working, terminals });
+        assert!(say(0, 0).starts_with("Nothing runs"));
+        assert_eq!(
+            say(1, 3),
+            "1 working chat stops and picks up again after the restart. 3 open terminals close."
+        );
+        assert_eq!(say(0, 1), "1 open terminal closes.");
     }
 
     #[test]
