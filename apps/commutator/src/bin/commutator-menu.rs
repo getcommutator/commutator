@@ -21,12 +21,13 @@ mod menu {
 
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
-    use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+    use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
     use objc2_app_kit::{
-        NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSImage,
-        NSMenu, NSMenuDelegate, NSMenuItem, NSSquareStatusItemLength, NSStatusBar, NSStatusItem,
+        NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSBezierPath,
+        NSCellImagePosition, NSColor, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar,
+        NSStatusItem, NSVariableStatusItemLength,
     };
-    use objc2_foundation::NSString;
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
     use serde_json::Value;
 
     /// The engine's last status line (from the stdin thread).
@@ -73,11 +74,15 @@ mod menu {
         let mtm = MainThreadMarker::new().expect("the menu bar item runs on the main thread");
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-        let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSSquareStatusItemLength);
+        let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         let target: Retained<Target> = unsafe { msg_send![Target::alloc(mtm), init] };
         let menu = NSMenu::new(mtm);
         menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
         item.setMenu(Some(&menu));
+        if let Some(button) = item.button(mtm) {
+            button.setImage(Some(&glyph(mtm)));
+            button.setImagePosition(NSCellImagePosition::ImageLeft);
+        }
         show(&item, mtm);
         ITEM.set(Some((item, target)));
         std::thread::spawn(read_engine);
@@ -114,21 +119,57 @@ mod menu {
         status.as_ref().and_then(|s| s[key].as_u64()).unwrap_or(0) as usize
     }
 
-    /// The icon fills while a chat works.
+    /// Beside the glyph, how many chats work (none when idle), as the
+    /// Dynamic Island's compact view shows it.
     fn show(item: &NSStatusItem, mtm: MainThreadMarker) {
         let status = status();
-        let symbol = if count(&status, "working") > 0 {
-            "point.3.filled.connected.trianglepath.dotted"
-        } else {
-            "point.3.connected.trianglepath.dotted"
-        };
         let Some(button) = item.button(mtm) else { return };
-        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &NSString::from_str(symbol),
-            Some(&NSString::from_str("Commutator Engine")),
-        );
-        button.setImage(image.as_deref());
+        let working = count(&status, "working");
+        let title = if working > 0 { format!(" {working}") } else { String::new() };
+        button.setTitle(&NSString::from_str(&title));
         button.setToolTip(Some(&NSString::from_str(&format!("Commutator Engine: {}", activity(&status)))));
+    }
+
+    /// The iOS Live Activity's mark (WorkingGlyph.swift: six ring segments
+    /// round a dot, on an 824-unit grid centred at 512), as a template image.
+    fn glyph(mtm: MainThreadMarker) -> Retained<NSImage> {
+        const SIZE: f64 = 18.0;
+        let s = SIZE / 824.0;
+        let c = NSPoint::new(SIZE / 2.0, SIZE / 2.0);
+        // The cuts between segments are 64 units wide with parallel edges.
+        let (outer, inner, half_gap) = (410.0 * s, 225.0 * s, 32.0 * s);
+        let outer_half = 30.0 - (half_gap / outer).asin().to_degrees();
+        let inner_half = 30.0 - (half_gap / inner).asin().to_degrees();
+        let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(SIZE, SIZE));
+        #[allow(deprecated)]
+        image.lockFocus();
+        let path = NSBezierPath::bezierPath();
+        for k in 0..6 {
+            let mid = 30.0 + 60.0 * k as f64;
+            // Its own subpath: an arc otherwise draws a line from the last point.
+            let start = (mid - outer_half).to_radians();
+            path.moveToPoint(NSPoint::new(c.x + outer * start.cos(), c.y + outer * start.sin()));
+            path.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle_clockwise(
+                c, outer, mid - outer_half, mid + outer_half, false,
+            );
+            path.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle_clockwise(
+                c, inner, mid + inner_half, mid - inner_half, true,
+            );
+            path.closePath();
+        }
+        let dot = 120.0 * s;
+        path.appendBezierPathWithOvalInRect(NSRect::new(
+            NSPoint::new(c.x - dot, c.y - dot),
+            NSSize::new(dot * 2.0, dot * 2.0),
+        ));
+        NSColor::blackColor().set();
+        path.fill();
+        #[allow(deprecated)]
+        image.unlockFocus();
+        image.setTemplate(true);
+        image.setAccessibilityDescription(Some(&NSString::from_str("Commutator Engine")));
+        let _ = mtm;
+        image
     }
 
     /// "Idle", or what works now. Pure.
