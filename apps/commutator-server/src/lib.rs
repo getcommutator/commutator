@@ -44,12 +44,14 @@
 //!   `curl -fsSL {server}/install.sh | sh -s -- --code {pair code}`.
 //! - `GET  /me`, `GET /devices`, `DELETE /devices/{id}` (bearer).
 //! - `DELETE /me` (bearer) → 204: delete the account and everything of it
-//!   (devices, browser sessions, push and activity targets); its machines'
+//!   (devices, browser sessions, push, activity and widget targets); its machines'
 //!   rooms and sockets close.
 //! - `PUT|DELETE /push/target`, `POST /push` (bearer): session
 //!   notifications on the account's phones (`push.rs`).
 //! - `POST /activity`, `PUT|DELETE /activity/target` (bearer): their Live
 //!   Activities (`push/activity.rs`).
+//! - `POST|GET /widgets`, `PUT|DELETE /widgets/target`: their phones' Home
+//!   Screen widgets while the app is closed (`push/widgets.rs`).
 //! - `GET  /device/{id}/ws?role=host|client[&connId]` (bearer): the relay.
 //! - `GET  /preview/ws?device={id}` (bearer): WebRTC signaling between the
 //!   account's devices (`signal.rs`).
@@ -115,6 +117,7 @@ pub struct App {
     pairs: Mutex<HashMap<String, (String, Instant)>>,
     push: push::Senders,
     activities: push::activity::Board,
+    widgets: push::widgets::Shelf,
     rooms: relay::Rooms,
     signaling: signal::Signaling,
     http: reqwest::Client,
@@ -232,6 +235,7 @@ impl App {
         db.execute_batch(push::SCHEMA)?;
         let _ = db.execute(push::PLATFORM_COLUMN, []);
         db.execute_batch(push::activity::SCHEMA)?;
+        db.execute_batch(push::widgets::SCHEMA)?;
         // ponytail: added after launch; fails harmlessly once the column exists.
         let _ = db.execute("ALTER TABLE users ADD COLUMN picture TEXT", []);
         // ponytail: likewise, with Sign in with Apple.
@@ -248,6 +252,7 @@ impl App {
             // ponytail: from the env, not `Config`, so the tests' configs stay as they are.
             push: push::Senders::from_env(),
             activities: push::activity::Board::default(),
+            widgets: push::widgets::Shelf::default(),
             rooms: relay::Rooms::default(),
             signaling: signal::Signaling::default(),
             http: reqwest::Client::builder()
@@ -413,6 +418,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route(
             "/activity/target",
             axum::routing::put(push::activity::put_target).delete(push::activity::delete_target),
+        )
+        .route("/widgets", post(push::widgets::post_widgets).get(push::widgets::get_widgets))
+        .route(
+            "/widgets/target",
+            axum::routing::put(push::widgets::put_target).delete(push::widgets::delete_target),
         )
         .with_state(app)
 }
@@ -918,6 +928,10 @@ impl App {
                 "DELETE FROM activity_targets WHERE device_id IN (SELECT id FROM devices WHERE user_id = ?1)",
                 [user],
             )?;
+            tx.execute(
+                "DELETE FROM widget_targets WHERE device_id IN (SELECT id FROM devices WHERE user_id = ?1)",
+                [user],
+            )?;
             tx.execute("DELETE FROM devices WHERE user_id = ?1", [user])?;
             tx.execute("DELETE FROM web_sessions WHERE user_id = ?1", [user])?;
             tx.execute("DELETE FROM users WHERE id = ?1", [user])?;
@@ -927,6 +941,7 @@ impl App {
         lock(&self.codes).retain(|_, grant| grant.user != user);
         lock(&self.pairs).retain(|_, (owner, _)| owner != user);
         self.activities.forget(user);
+        self.widgets.forget(user);
         for id in devices {
             self.rooms.close_device(&id);
             self.signaling.close_device(&id);

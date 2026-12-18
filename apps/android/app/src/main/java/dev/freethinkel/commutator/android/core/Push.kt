@@ -27,6 +27,8 @@ import uniffi.commutator_core.serverRemoveActivityTarget
 import uniffi.commutator_core.serverRemovePushTarget
 import uniffi.commutator_core.serverSetActivityTarget
 import uniffi.commutator_core.serverSetPushTarget
+import uniffi.commutator_core.serverSetWidgetTarget
+import dev.freethinkel.commutator.android.widget.PhoneWidgets
 
 /**
  * Session notifications, like the desktop's and the iOS app's: a run finished, a session is
@@ -143,8 +145,33 @@ class Push(private val app: Application, private val model: AppModel) {
         }
     }
 
+    /**
+     * Agent-made Home Screen widgets current while the app is closed (Labs): the server sends
+     * `{type: widgets}` and the widget fetches the lists with this phone's key. Once the phone has
+     * a widget.
+     */
+    fun syncWidgets(token: String? = null) {
+        val account = model.account.value ?: return
+        if (model.isDemo || PhoneWidgets.all.value.isEmpty()) return
+        PhoneWidgets.setServer(app, account.serverUrl)
+        if (token == null) {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { syncWidgets(it) }
+            return
+        }
+        val key = PhoneWidgets.key(app)
+        val sent = listOf(token, key, account.serverUrl, account.deviceId).joinToString("|")
+        if (prefs.getString("widgetTargetSent", null) == sent) return
+        scope.launch {
+            runCatching { serverSetWidgetTarget(account.serverUrl, account.token, "fcm", token, "", key) }
+                .onSuccess { prefs.edit().putString("widgetTargetSent", sent).apply() }
+                .onFailure { android.util.Log.w("Push", "widget target sync failed", it) }
+        }
+    }
+
     /** Signing out removes this phone on the server, its push target with it. */
     fun signingOut() {
+        prefs.edit().remove("widgetTargetSent").apply()
+        PhoneWidgets.setServer(app, null)
         activityShown = false
         NotificationManagerCompat.from(app).cancel(ACTIVITY_ID)
         runCatching { FirebaseMessaging.getInstance().deleteToken() }
@@ -153,6 +180,11 @@ class Push(private val app: Application, private val model: AppModel) {
     fun show(data: Map<String, String>) {
         when (data["type"]) {
             "activity" -> return showActivity(data["state"] ?: return)
+            // An agent changed a widget: the Home Screen's fetches the lists.
+            "widgets" -> {
+                scope.launch { PhoneWidgets.refresh(app) }
+                return
+            }
             // The server ended it and forgot this phone's card.
             "activity_end" -> return endActivity(unregister = false)
         }
@@ -255,7 +287,10 @@ class ActivityDismissReceiver : android.content.BroadcastReceiver() {
 class PushService : FirebaseMessagingService() {
     private val push get() = (application as CommutatorApplication).model.push
 
-    override fun onNewToken(token: String) = push.sync(token)
+    override fun onNewToken(token: String) {
+        push.sync(token)
+        push.syncWidgets(token)
+    }
 
     override fun onMessageReceived(message: RemoteMessage) = push.show(message.data)
 }

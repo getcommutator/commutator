@@ -596,6 +596,8 @@ final class AppModel {
         forgetOnSignOut = false
         resetState()
         AppCatalog.clear()
+        PhoneWidgetRemote.forget()
+        UserDefaults.standard.removeObject(forKey: "widgetTargetSent")
     }
 
     /// Nothing of the account (or machine) stays in memory.
@@ -655,6 +657,7 @@ final class AppModel {
         client?.onForeground()
         refreshWorkspace()
         flushPhoneWidgets()
+        registerPhoneWidgetPush()
         refreshAutomations()
     }
 
@@ -718,8 +721,32 @@ final class AppModel {
             observers.values.forEach { $0() }
         case .phoneWidgetsChanged:
             if let json = client?.phoneWidgetsJson() { PhoneWidgets.shared.update(json: json) }
+            registerPhoneWidgetPush()
             // The host is answering: send the widget's taps.
             flushPhoneWidgets()
+        }
+    }
+
+    /// Agent-made widgets current while the app is closed: the server
+    /// nudges them (WidgetKit push) and they fetch the lists with a key. Once
+    /// the phone has a widget and the extension has its push token.
+    func registerPhoneWidgetPush() {
+        guard let account, !isDemo, !PhoneWidgets.shared.byId.isEmpty else { return }
+        PhoneWidgetRemote.server = account.serverUrl
+        guard let pushToken = PhoneWidgetRemote.pushToken else { return }
+        let key = PhoneWidgetRemote.key
+        let sent = [pushToken, key, account.serverUrl, account.deviceId].joined(separator: "|")
+        guard UserDefaults.standard.string(forKey: "widgetTargetSent") != sent else { return }
+        Task {
+            do {
+                try await serverSetWidgetTarget(
+                    serverUrl: account.serverUrl, token: account.token, platform: "apns",
+                    pushToken: pushToken, environment: PushNotifications.apnsEnvironment, key: key
+                )
+                UserDefaults.standard.set(sent, forKey: "widgetTargetSent")
+            } catch {
+                NSLog("widget target sync failed: \(error)")
+            }
         }
     }
 

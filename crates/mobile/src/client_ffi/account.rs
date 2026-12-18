@@ -182,6 +182,37 @@ pub async fn server_remove_activity_target(server_url: String, token: String) ->
     .await
 }
 
+/// Where to nudge this phone's Home Screen widgets while the app is closed
+/// (Labs): WidgetKit's push token (`apns`) or the FCM token (`fcm`), and
+/// `key`, the random hex secret the widgets fetch their lists with.
+#[uniffi::export]
+pub async fn server_set_widget_target(
+    server_url: String,
+    token: String,
+    platform: String,
+    push_token: String,
+    environment: String,
+    key: String,
+) -> CoreResult<()> {
+    on_runtime(async move {
+        commutator_account::set_widget_target(&server_url, &token, &platform, &push_token, &environment, &key)
+            .await
+            .map_err(|e| zc::ClientError::Network(e.to_string()))
+    })
+    .await
+}
+
+/// This phone's widgets stop being nudged.
+#[uniffi::export]
+pub async fn server_remove_widget_target(server_url: String, token: String) -> CoreResult<()> {
+    on_runtime(async move {
+        commutator_account::remove_widget_target(&server_url, &token)
+            .await
+            .map_err(|e| zc::ClientError::Network(e.to_string()))
+    })
+    .await
+}
+
 /// Sign out: remove this device from the account. The platform forgets
 /// the saved sign-in whether or not the server could be reached.
 #[uniffi::export]

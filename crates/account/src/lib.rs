@@ -364,6 +364,26 @@ pub async fn set_activity_target(
     send(reqwest::Client::new().put(push_url(server_url, "/activity/target")).json(&body), token).await
 }
 
+/// Where to nudge this phone's Home Screen widgets (`PUT /widgets/target`):
+/// WidgetKit's push token (`apns`, hex) or the phone's FCM token (`fcm`),
+/// and `key`, the random hex secret its widgets fetch `GET /widgets` with.
+pub async fn set_widget_target(
+    server_url: &str,
+    token: &str,
+    platform: &str,
+    push_token: &str,
+    environment: &str,
+    key: &str,
+) -> Result<(), Error> {
+    let body = serde_json::json!({ "platform": platform, "token": push_token, "environment": environment, "key": key });
+    send(reqwest::Client::new().put(push_url(server_url, "/widgets/target")).json(&body), token).await
+}
+
+/// This phone's widgets stop being nudged (`DELETE /widgets/target`).
+pub async fn remove_widget_target(server_url: &str, token: &str) -> Result<(), Error> {
+    send(reqwest::Client::new().delete(push_url(server_url, "/widgets/target")), token).await
+}
+
 /// This phone's Live Activity went away (`DELETE /activity/target`).
 pub async fn remove_activity_target(server_url: &str, token: &str) -> Result<(), Error> {
     send(reqwest::Client::new().delete(push_url(server_url, "/activity/target")), token).await
@@ -383,6 +403,12 @@ pub async fn activity(
 ) -> Result<(), Error> {
     let row = serde_json::json!({ "chatId": chat_id, "title": title, "project": project, "phase": phase, "harness": harness });
     send(reqwest::Client::new().post(push_url(server_url, "/activity")).json(&row), token).await
+}
+
+/// This machine's phone widgets, whole (`POST /widgets`): the server nudges
+/// the account's phones, whose widgets fetch it while the app is closed.
+pub async fn phone_widgets(server_url: &str, token: &str, widgets: &serde_json::Value) -> Result<(), Error> {
+    send(reqwest::Client::new().post(push_url(server_url, "/widgets")).json(widgets), token).await
 }
 
 fn push_url(server_url: &str, path: &str) -> String {

@@ -60,8 +60,10 @@ struct PhoneWidgetProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: PhoneWidgetIntent, in context: Context) async -> Timeline<PhoneWidgetEntry> {
-        // The app reloads this kind when the list changes.
-        Timeline(entries: [entry(for: configuration)], policy: .never)
+        // The app reloads this kind when the list changes; with the app
+        // closed, a WidgetKit push does, and the lists come from the server.
+        await PhoneWidgetRemote.refresh()
+        return Timeline(entries: [entry(for: configuration)], policy: .never)
     }
 
     private func entry(for configuration: PhoneWidgetIntent) -> PhoneWidgetEntry {
@@ -85,6 +87,14 @@ struct AgentPhoneWidget: Widget {
         .configurationDisplayName("Agent Widget")
         .description("A widget an agent made for you in Commutator.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .pushHandler(PhoneWidgetPushHandler.self)
+    }
+}
+
+/// WidgetKit's push token, for the app to register with the server.
+struct PhoneWidgetPushHandler: WidgetPushHandler {
+    func pushTokenDidChange(_ pushInfo: WidgetPushInfo, widgets: [WidgetInfo]) {
+        PhoneWidgetRemote.pushToken = pushInfo.token.map { String(format: "%02x", $0) }.joined()
     }
 }
 

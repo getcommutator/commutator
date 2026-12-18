@@ -487,6 +487,7 @@ class AppModel(private val app: Application) {
                 val json = client.phoneWidgetsJson()
                 scope.launch {
                     PhoneWidgets.update(app, json)
+                    push.syncWidgets()
                     // The host is answering: send the widgets' taps.
                     flushPhoneWidgets()
                 }
@@ -655,6 +656,7 @@ class AppModel(private val app: Application) {
         _client.value?.onForeground()
         refreshWorkspace()
         flushPhoneWidgets()
+        push.syncWidgets()
     }
 
     /** When the user last sent something (elapsed realtime). */

@@ -100,6 +100,76 @@ enum PhoneWidgetStore {
     }
 }
 
+// MARK: - While the app is closed
+
+/// The lists the widget fetches itself when a WidgetKit push nudges it
+/// (`GET /widgets?key=`): the app saves the server and a random key here,
+/// the extension its push token for the app to register.
+enum PhoneWidgetRemote {
+    private static var defaults: UserDefaults? { UserDefaults(suiteName: PhoneWidgetStore.appGroup) }
+
+    /// WidgetKit's push token (hex), from the extension.
+    static var pushToken: String? {
+        get { defaults?.string(forKey: "widgetPushToken") }
+        set { defaults?.set(newValue, forKey: "widgetPushToken") }
+    }
+
+    /// The account's server; nil signed out (nothing is fetched).
+    static var server: String? {
+        get { defaults?.string(forKey: "widgetServer") }
+        set { defaults?.set(newValue, forKey: "widgetServer") }
+    }
+
+    /// This phone's secret for `GET /widgets`: it opens nothing else.
+    static var key: String {
+        if let key = defaults?.string(forKey: "widgetKey") { return key }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        let key = bytes.map { String(format: "%02x", $0) }.joined()
+        defaults?.set(key, forKey: "widgetKey")
+        return key
+    }
+
+    static func forget() {
+        defaults?.removeObject(forKey: "widgetServer")
+        defaults?.removeObject(forKey: "widgetKey")
+    }
+
+    /// Fetch the server's lists into the App Group file, each machine's
+    /// replacing what the file had of it (a machine the server hasn't heard
+    /// from since it restarted keeps its widgets).
+    /// ponytail: skipped while the app wrote the file in the last 90 s: it
+    /// streams the host's list live, and the server's may be up to a minute
+    /// older (the engine sends at most once a minute).
+    static func refresh() async {
+        guard let server, let file = PhoneWidgetStore.file,
+              let base = URL(string: server.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/widgets")
+        else { return }
+        if let written = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+           written.timeIntervalSinceNow > -90 { return }
+        var url = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        url?.queryItems = [URLQueryItem(name: "key", value: key)]
+        guard let url = url?.url else { return }
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let lists = try? JSONSerialization.jsonObject(with: data) as? [String: [Any]]
+        else { return }
+        if let merged = merge(local: try? Data(contentsOf: file), lists: lists) {
+            try? merged.write(to: file, options: .atomic)
+        }
+    }
+
+    /// The file's widgets of machines `lists` doesn't name, then `lists`'.
+    static func merge(local: Data?, lists: [String: [Any]]) -> Data? {
+        let kept = (local.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? [])
+            .filter { ($0["deviceId"] as? String).map { lists[$0] == nil } ?? true }
+        let all: [Any] = kept + lists.keys.sorted().flatMap { lists[$0] ?? [] }
+        return try? JSONSerialization.data(withJSONObject: all)
+    }
+}
+
 // MARK: - Taps the engine hasn't seen
 
 /// One widget's checks and counts since the app last sent them: absolute

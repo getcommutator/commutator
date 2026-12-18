@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import androidx.glance.appwidget.updateAll
 import org.json.JSONArray
 import org.json.JSONObject
@@ -131,13 +133,79 @@ object PhoneWidgets {
      * ponytail: replaced whole, so a machine's widgets go when the host forgets it
      * (its engine restarted while that one was offline). Keep them per device if that bites.
      */
-    suspend fun update(context: Context, json: String) {
+    suspend fun update(context: Context, json: String, fromServer: Boolean = false) {
         if (json == prefs(context).getString(JSON, null)) return
         val widgets = parse(json) ?: return
-        prefs(context).edit().putString(JSON, json).apply()
+        val edit = prefs(context).edit().putString(JSON, json)
+        if (!fromServer) edit.putLong(SAVED_AT, System.currentTimeMillis())
+        edit.apply()
         _revision.value++
         _all.value = widgets
         AgentPhoneWidget().updateAll(context)
+    }
+
+    // ── While the app is closed ──────────────────────────────────────────────
+
+    private const val SAVED_AT = "savedAt"
+    private const val SERVER = "widgetServer"
+    private const val KEY = "widgetKey"
+
+    /** The account's server, where the widgets fetch their lists; null signed out. */
+    fun setServer(context: Context, url: String?) {
+        val edit = prefs(context).edit()
+        if (url == null) edit.remove(SERVER).remove(KEY) else edit.putString(SERVER, url)
+        edit.apply()
+    }
+
+    /** This phone's secret for `GET /widgets`: it opens nothing else. */
+    fun key(context: Context): String = synchronized(lock) {
+        prefs(context).getString(KEY, null) ?: java.security.SecureRandom().let { random ->
+            ByteArray(32).also(random::nextBytes).joinToString("") { "%02x".format(it) }
+        }.also { prefs(context).edit().putString(KEY, it).apply() }
+    }
+
+    /**
+     * The server's `{type: widgets}` push: fetch every machine's list (`GET /widgets?key=`), each
+     * replacing what was saved of that machine; one the server hasn't heard from keeps its widgets.
+     * ponytail: skipped while the app saved the list in the last 90 s: it streams the host's list
+     * live, and the server's may be a minute older (engines send at most once a minute).
+     */
+    suspend fun refresh(context: Context) {
+        val prefs = prefs(context)
+        val server = prefs.getString(SERVER, null) ?: return
+        if (System.currentTimeMillis() - prefs.getLong(SAVED_AT, 0) < 90_000) return
+        val key = key(context)
+        val body = withContext(Dispatchers.IO) {
+            runCatching {
+                val url = java.net.URL("${server.trimEnd('/')}/widgets?key=$key")
+                (url.openConnection() as java.net.HttpURLConnection).run {
+                    connectTimeout = 8_000
+                    readTimeout = 8_000
+                    try {
+                        if (responseCode == 200) inputStream.bufferedReader().readText() else null
+                    } finally {
+                        disconnect()
+                    }
+                }
+            }.getOrNull()
+        } ?: return
+        val lists = runCatching { JSONObject(body) }.getOrNull() ?: return
+        update(context, merge(prefs.getString(JSON, null), lists), fromServer = true)
+    }
+
+    /** The saved widgets of machines `lists` doesn't name, then `lists`'. */
+    fun merge(local: String?, lists: JSONObject): String {
+        val out = JSONArray()
+        val saved = local?.let { runCatching { JSONArray(it) }.getOrNull() } ?: JSONArray()
+        for (i in 0 until saved.length()) {
+            val widget = saved.optJSONObject(i) ?: continue
+            if (!lists.has(widget.optString("deviceId"))) out.put(widget)
+        }
+        lists.keys().asSequence().sorted().forEach { machine ->
+            val list = lists.optJSONArray(machine) ?: return@forEach
+            for (i in 0 until list.length()) out.put(list.get(i))
+        }
+        return out.toString()
     }
 
     // ── Taps the engine hasn't seen ──────────────────────────────────────────

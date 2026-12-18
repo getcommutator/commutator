@@ -24245,6 +24245,23 @@ public func serverRemovePushTarget(serverUrl: String, token: String)async throws
         )
 }
 /**
+ * This phone's widgets stop being nudged.
+ */
+public func serverRemoveWidgetTarget(serverUrl: String, token: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_func_server_remove_widget_target(FfiConverterString.lower(serverUrl),FfiConverterString.lower(token)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_void,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_void,
+            freeFunc: ffi_commutator_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+/**
  * This phone's Live Activity: `platform` `apns` (the card's ActivityKit push
  * token, hex; `environment` `sandbox` or `production`) or `fcm` (the phone's
  * FCM token; Android shows it as an ongoing notification).
@@ -24273,6 +24290,25 @@ public func serverSetPushTarget(serverUrl: String, token: String, platform: Stri
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_commutator_mobile_fn_func_server_set_push_target(FfiConverterString.lower(serverUrl),FfiConverterString.lower(token),FfiConverterString.lower(platform),FfiConverterString.lower(pushToken),FfiConverterString.lower(environment),FfiConverterBool.lower(done),FfiConverterBool.lower(input),FfiConverterBool.lower(failed)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_void,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_void,
+            freeFunc: ffi_commutator_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+/**
+ * Where to nudge this phone's Home Screen widgets while the app is closed
+ * (Labs): WidgetKit's push token (`apns`) or the FCM token (`fcm`), and
+ * `key`, the random hex secret the widgets fetch their lists with.
+ */
+public func serverSetWidgetTarget(serverUrl: String, token: String, platform: String, pushToken: String, environment: String, key: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_func_server_set_widget_target(FfiConverterString.lower(serverUrl),FfiConverterString.lower(token),FfiConverterString.lower(platform),FfiConverterString.lower(pushToken),FfiConverterString.lower(environment),FfiConverterString.lower(key)
                 )
             },
             pollFunc: ffi_commutator_mobile_rust_future_poll_void,
@@ -24583,10 +24619,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_commutator_mobile_checksum_func_server_remove_push_target() != 10687) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_commutator_mobile_checksum_func_server_remove_widget_target() != 29427) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_commutator_mobile_checksum_func_server_set_activity_target() != 53337) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_func_server_set_push_target() != 22337) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_func_server_set_widget_target() != 36602) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_func_server_sign_out() != 41321) {

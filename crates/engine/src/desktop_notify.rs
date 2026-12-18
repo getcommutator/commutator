@@ -622,9 +622,15 @@ pub(crate) fn spawn(
         },
     );
     notifier.phone = Some(phone_push(auth.clone()));
-    notifier.activity = Some(activity_push(auth));
+    notifier.activity = Some(activity_push(auth.clone()));
+    let mut widgets = core.phone_widgets.watch();
     tokio::spawn(async move {
         const UPDATE_DEBOUNCE: Duration = Duration::from_secs(1);
+        // Phone widgets go to the server at most once a minute, the last list
+        // of the minute; one kept from before goes once at start.
+        const WIDGETS_EVERY: Duration = Duration::from_secs(60);
+        let mut widgets_due = (!widgets.borrow_and_update().is_empty()).then(tokio::time::Instant::now);
+        let mut widgets_sent: Option<tokio::time::Instant> = None;
         // Seed every baseline silently.
         notifier.sessions(
             &sessions.borrow_and_update(),
@@ -651,6 +657,22 @@ pub(crate) fn spawn(
                     if changed.is_err() { break; }
                     let state = connectivity.borrow_and_update().state;
                     notifier.connectivity(state, Instant::now());
+                }
+                changed = widgets.changed() => {
+                    if changed.is_err() { break; }
+                    widgets.borrow_and_update();
+                    let now = tokio::time::Instant::now();
+                    widgets_due.get_or_insert(widgets_sent.map_or(now, |at| (at + WIDGETS_EVERY).max(now)));
+                }
+                _ = async {
+                    match widgets_due {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    widgets_due = None;
+                    widgets_sent = Some(tokio::time::Instant::now());
+                    widgets_push(&auth, &widgets.borrow());
                 }
                 changed = updates.changed() => {
                     if changed.is_err() { break; }
@@ -702,6 +724,18 @@ fn phone_push(auth: crate::Auth) -> Phone {
             }
         });
     })
+}
+
+/// Hands this machine's phone widgets to the server (`POST /widgets`), which
+/// nudges the account's phones; signed out, nothing goes.
+fn widgets_push(auth: &crate::Auth, widgets: &[commutator_proto::PhoneWidget]) {
+    let Some(account) = auth.account() else { return };
+    let Ok(list) = serde_json::to_value(widgets) else { return };
+    tokio::spawn(async move {
+        if let Err(err) = commutator_account::phone_widgets(&account.server_url, &account.token, &list).await {
+            tracing::debug!(error = %err, "phone widgets not sent");
+        }
+    });
 }
 
 /// Hands chat phases to the server for the phones' Live Activities (`POST

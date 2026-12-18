@@ -19,6 +19,7 @@
 
 pub(crate) mod activity;
 mod fcm;
+pub(crate) mod widgets;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -216,6 +217,18 @@ impl Apns {
     ) -> anyhow::Result<bool> {
         let topic = format!("{}.push-type.liveactivity", self.topic);
         self.post(token, environment, "liveactivity", &topic, 10, payload).await
+    }
+
+    /// A nudge for the app's widgets (`apns-push-type: widgets`): WidgetKit
+    /// reloads them.
+    pub(crate) async fn send_widgets(
+        &self,
+        token: &str,
+        environment: &str,
+        payload: &serde_json::Value,
+    ) -> anyhow::Result<bool> {
+        let topic = format!("{}.push-type.widgets", self.topic);
+        self.post(token, environment, "widgets", &topic, 5, payload).await
     }
 
     async fn post(
