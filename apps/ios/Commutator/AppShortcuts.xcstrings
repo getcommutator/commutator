@@ -1,0 +1,66 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Check my agents in ${applicationName}": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверь агентов в ${applicationName}"
+          }
+        }
+      }
+    },
+    "What are my agents doing in ${applicationName}": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Что делают агенты в ${applicationName}"
+          }
+        }
+      }
+    },
+    "Open ${target} in ${applicationName}": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открой ${target} в ${applicationName}"
+          }
+        }
+      }
+    },
+    "Send a message in ${applicationName}": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отправь сообщение в ${applicationName}"
+          }
+        }
+      }
+    },
+    "Start a chat in ${applicationName}": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новый чат в ${applicationName}"
+          }
+        }
+      }
+    },
+    "Run ${automation} in ${applicationName}": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запусти ${automation} в ${applicationName}"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

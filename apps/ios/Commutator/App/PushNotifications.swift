@@ -182,7 +182,8 @@ final class PushNotifications: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    private func open(_ chatId: String) {
+    /// Now, or once the shell is up.
+    func open(_ chatId: String) {
         if openChat?(chatId) != true { pendingChat = chatId }
     }
 

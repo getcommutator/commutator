@@ -976,6 +976,11 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func isDemo()  -> Bool
     
     /**
+     * `device_id`'s automations, as JSON `[{id, name}]`.
+     */
+    func listAutomations(deviceId: String) async throws  -> String
+    
+    /**
      * Browse folders on a device (`None` = its home folder).
      */
     func listFolders(deviceId: String, path: String?) async throws  -> FolderListing
@@ -1067,6 +1072,11 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func renameProject(spaceId: String, name: String?) throws 
     
     func renameSession(chatId: String, title: String) throws 
+    
+    /**
+     * Runs one of `device_id`'s automations now.
+     */
+    func runAutomation(deviceId: String, id: String) async throws 
     
     func search(query: String, limit: UInt32)  -> [SearchHit]
     
@@ -1604,6 +1614,25 @@ open func isDemo() -> Bool  {
 }
     
     /**
+     * `device_id`'s automations, as JSON `[{id, name}]`.
+     */
+open func listAutomations(deviceId: String)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_list_automations(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
      * Browse folders on a device (`None` = its home folder).
      */
 open func listFolders(deviceId: String, path: String?)async throws  -> FolderListing  {
@@ -1904,6 +1933,25 @@ open func renameSession(chatId: String, title: String)throws   {try rustCallWith
         FfiConverterString.lower(title),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Runs one of `device_id`'s automations now.
+     */
+open func runAutomation(deviceId: String, id: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_run_automation(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(id)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_void,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_void,
+            freeFunc: ffi_commutator_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
     
 open func search(query: String, limit: UInt32) -> [SearchHit]  {
@@ -24655,6 +24703,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_commutator_mobile_checksum_method_coreclient_is_demo() != 59181) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_list_automations() != 16837) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_commutator_mobile_checksum_method_coreclient_list_folders() != 41262) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -24722,6 +24773,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_rename_session() != 28193) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_run_automation() != 21421) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_search() != 60695) {

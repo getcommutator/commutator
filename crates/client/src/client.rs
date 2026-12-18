@@ -667,9 +667,31 @@ impl Client {
         Ok(value["chatId"].as_str().map(str::to_owned))
     }
 
+    /// `device_id`'s automations as JSON `[{id, name}]` (Shortcuts and Siri
+    /// offer them).
+    pub async fn list_automations(&self, device_id: &str) -> Result<String> {
+        let value = self.phone_widget_rpc(device_id, commutator_rpc::methods::LIST_AUTOMATIONS, &serde_json::json!({})).await?;
+        let snapshot: commutator_proto::AutomationsSnapshot =
+            serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))?;
+        let list: Vec<_> = snapshot
+            .automations
+            .iter()
+            .map(|a| serde_json::json!({ "id": a.id, "name": a.draft.name }))
+            .collect();
+        Ok(serde_json::Value::from(list).to_string())
+    }
+
+    /// Runs one of `device_id`'s automations now, as its Run now button.
+    pub async fn run_automation(&self, device_id: &str, id: &str) -> Result<()> {
+        self.phone_widget_rpc(device_id, commutator_rpc::methods::RUN_AUTOMATION, &serde_json::json!({ "id": id }))
+            .await
+            .map(drop)
+    }
+
+    /// An RPC to one device's engine (the phone's own reaches the others).
     async fn phone_widget_rpc(&self, device_id: &str, method: &str, params: &impl serde::Serialize) -> Result<serde_json::Value> {
         if self.inner.is_demo() {
-            return Err(ClientError::Unsupported("phone widgets in Demo mode".into()));
+            return Err(ClientError::Unsupported("this in Demo mode".into()));
         }
         let mut params = serde_json::to_value(params).map_err(|e| ClientError::HostError(e.to_string()))?;
         params["targetDeviceId"] = device_id.into();

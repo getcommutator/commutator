@@ -327,6 +327,98 @@ final class AppModel {
         } else if let account, let host {
             start(.remote(serverUrl: account.serverUrl, token: account.token, hostDeviceId: host.id))
         }
+        // Siri and Shortcuts: what they asked before the app was up, too.
+        DispatchQueue.main.async { [weak self] in
+            IntentRequest.handler = { [weak self] in self?.handleIntent($0) ?? false }
+            IntentRequest.drain()
+        }
+    }
+
+    /// A Siri or Shortcuts request; false until signed in (it waits).
+    @MainActor private func handleIntent(_ request: IntentRequest) -> Bool {
+        guard let client else { return false }
+        switch request {
+        case let .open(chat):
+            PushNotifications.shared.open(chat)
+        case let .send(chat, text):
+            do {
+                _ = try client.openSession(chatId: chat).send(request: SendRequest(text: text, attachments: [], worktree: nil, busy: .queue))
+                noteDeliveryActivity()
+            } catch {
+                Self.toast("Couldn't send the message")
+            }
+            PushNotifications.shared.open(chat)
+        case let .newChat(project, text):
+            // The model last picked; never a new worktree nobody saw.
+            var draft = lastDraft
+            if draft.projectId != project { draft.branch = nil }
+            draft.projectId = project
+            draft.hostId = nil
+            draft.worktree = false
+            guard let id = createSession(draft: draft, text: text, images: []) else {
+                Self.toast("Couldn't start the chat")
+                return true
+            }
+            PushNotifications.shared.open(id)
+        case let .run(id, deviceId, name):
+            Task { @MainActor in
+                do {
+                    try await client.runAutomation(deviceId: deviceId, id: id)
+                    Self.toast("Started \(name)")
+                } catch {
+                    Self.toast("Couldn't run \(name)")
+                }
+            }
+        }
+        return true
+    }
+
+    /// Each machine's automations, for Run Automation (a machine not
+    /// reached keeps its last list).
+    private var automations: [AppCatalog.Automation] = []
+
+    private func refreshAutomations() {
+        guard let client, !isDemo else { return }
+        let devices = client.executionDevices()
+        Task { @MainActor [weak self] in
+            var all: [AppCatalog.Automation] = []
+            for d in devices {
+                guard d.online, let json = try? await client.listAutomations(deviceId: d.id),
+                      let list = try? JSONDecoder().decode([[String: String]].self, from: Data(json.utf8))
+                else {
+                    all += self?.automations.filter { $0.deviceId == d.id } ?? []
+                    continue
+                }
+                all += list.compactMap { a in a["id"].flatMap { id in a["name"].map { AppCatalog.Automation(id: id, name: $0, deviceId: d.id) } } }
+            }
+            guard let self, self.client === client else { return }
+            self.automations = all
+            self.publishCatalog()
+        }
+    }
+
+    /// Siri's, Shortcuts' and Spotlight's copy of the lists.
+    private func publishCatalog() {
+        // Not before the registry has come: an empty list would empty Spotlight.
+        guard synced else { return }
+        var seen = Set<String>()
+        let chats = (frontPage.sessions + frontPage.sectionSessions.values.flatMap { $0 })
+            .filter { seen.insert($0.id).inserted }
+            .sorted { $0.lastActivity > $1.lastActivity }
+        var catalog = AppCatalog(at: .now)
+        catalog.chats = chats.map { c in
+            let status = switch c.status {
+            case .working: "working"
+            case .awaiting: "awaiting"
+            case .errored: "errored"
+            case .completed, .woke: "completed"
+            case .idle: "idle"
+            }
+            return AppCatalog.Chat(id: c.id, title: c.title, project: c.hasProject ? c.projectName : nil, status: status)
+        }
+        catalog.projects = rawProjects.map { AppCatalog.Project(id: $0.id, name: $0.name, device: $0.deviceName ?? deviceName($0.deviceId)) }
+        catalog.automations = automations
+        AppCatalog.publish(catalog)
     }
 
     static func demoOptions() -> DemoOptions {
@@ -503,6 +595,7 @@ final class AppModel {
         if forgetOnSignOut { try? FileManager.default.removeItem(at: Self.coreDir) }
         forgetOnSignOut = false
         resetState()
+        AppCatalog.clear()
     }
 
     /// Nothing of the account (or machine) stays in memory.
@@ -519,6 +612,7 @@ final class AppModel {
         lastDraft = NewSessionDraft()
         newSessionText = ""
         newSessionImages = []
+        automations = []
     }
 
     private var lastDeliveryActivity = Date.distantPast
@@ -561,6 +655,7 @@ final class AppModel {
         client?.onForeground()
         refreshWorkspace()
         flushPhoneWidgets()
+        refreshAutomations()
     }
 
     /// Pull to refresh: redial the registry and rooms and re-probe health (the
@@ -691,6 +786,7 @@ final class AppModel {
         // Devices coming and going (Settings, host pickers) count as changes.
         let hosts = hostOptions
         let changed = rowsChanged || page != frontPage || archivedVMs != archived || counts != live || hosts != lastHosts || ws.synced != synced
+        let firstSync = ws.synced && !synced
         synced = ws.synced
         lastHosts = hosts
         live = counts
@@ -698,6 +794,11 @@ final class AppModel {
         frontPage = page
         archived = archivedVMs
         if changed { observers.values.forEach { $0() } }
+        if firstSync {
+            refreshAutomations()
+            DispatchQueue.main.async { IntentRequest.drain() }
+        }
+        publishCatalog()
         sweepIdle(pinsReady: ws.pinsReady)
     }
 

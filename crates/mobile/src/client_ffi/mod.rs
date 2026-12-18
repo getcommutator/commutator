@@ -239,6 +239,18 @@ impl CoreClient {
         on_runtime(async move { client.tap_phone_widget(&device_id, &tap_json).await }).await
     }
 
+    /// `device_id`'s automations, as JSON `[{id, name}]`.
+    pub async fn list_automations(&self, device_id: String) -> CoreResult<String> {
+        let client = self.client.clone();
+        on_runtime(async move { client.list_automations(&device_id).await }).await
+    }
+
+    /// Runs one of `device_id`'s automations now.
+    pub async fn run_automation(&self, device_id: String, id: String) -> CoreResult<()> {
+        let client = self.client.clone();
+        on_runtime(async move { client.run_automation(&device_id, &id).await }).await
+    }
+
     // ── workspace writes ───────────────────────────────────────────────────
 
     /// Mint a chat row (born on chat2). Returns the new chat id.
