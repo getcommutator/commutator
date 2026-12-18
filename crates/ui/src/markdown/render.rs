@@ -2541,6 +2541,30 @@ fn text_element(
     } else {
         FontWeight::NORMAL
     };
+    // A bare file path alone in its paragraph (an agent's file list) is a
+    // real link where links are handled, so it opens like `[name](path)`.
+    let linked: Vec<InlineRun>;
+    let runs = match opts
+        .workspace_root
+        .as_deref()
+        .filter(|_| opts.link.is_some())
+        .and_then(|root| sole_plain_file_reference(runs, root))
+    {
+        Some(_) => {
+            let target = runs.iter().map(|run| run.text.as_str()).collect::<String>();
+            let target = target.trim();
+            linked = runs
+                .iter()
+                .map(|run| {
+                    let mut run = run.clone();
+                    run.style.link = Some(target.to_owned());
+                    run
+                })
+                .collect();
+            &linked[..]
+        }
+        None => runs,
+    };
     let flat = flatten_cached(runs, weight, top_ix, ix, opts, theme);
     // Lines open up just enough for tall inline formulas (fractions).
     let line_height = super::math::line_height(&flat, line_height, size, window);
@@ -2612,7 +2636,8 @@ fn sole_workspace_file_link(runs: &[InlineRun], workspace_root: &str) -> Option<
 /// whole paragraph as a decorative file identity only when the token resolves
 /// safely within the workspace and the icon theme recognizes it. The stricter
 /// mapping check keeps version numbers, domains, and unknown dotted prose from
-/// acquiring file affordances; unlike a real link, this stays non-interactive.
+/// acquiring file affordances. Where the surface handles links, `text_element`
+/// turns it into a real link, so it opens like one.
 fn sole_plain_file_reference(runs: &[InlineRun], workspace_root: &str) -> Option<String> {
     let mut text = String::new();
     for run in runs.iter().filter(|run| !run.text.is_empty()) {
