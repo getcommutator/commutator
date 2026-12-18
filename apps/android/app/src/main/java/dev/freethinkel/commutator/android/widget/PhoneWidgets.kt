@@ -110,6 +110,13 @@ object PhoneWidgets {
     private val _all = MutableStateFlow<List<PhoneWidget>>(emptyList())
     val all: StateFlow<List<PhoneWidget>> = _all.asStateFlow()
 
+    private val _revision = MutableStateFlow(0)
+    /**
+     * Bumped on every save: a placed widget's composition reads the store again. Its session outlives
+     * an `update()`, which only recomposes, so data read before `provideContent` would stay stale.
+     */
+    val revision: StateFlow<Int> = _revision.asStateFlow()
+
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun load(context: Context): List<PhoneWidget> = parse(prefs(context).getString(JSON, null)) ?: emptyList()
@@ -128,6 +135,7 @@ object PhoneWidgets {
         if (json == prefs(context).getString(JSON, null)) return
         val widgets = parse(json) ?: return
         prefs(context).edit().putString(JSON, json).apply()
+        _revision.value++
         _all.value = widgets
         AgentPhoneWidget().updateAll(context)
     }
@@ -150,6 +158,7 @@ object PhoneWidgets {
     private fun saveEdits(context: Context, all: Map<String, PhoneWidgetEdits>) {
         val o = JSONObject().apply { all.forEach { (k, v) -> put(k, v.toJson()) } }
         prefs(context).edit().putString(EDITS, o.toString()).apply()
+        _revision.value++
     }
 
     fun edits(context: Context, id: String): PhoneWidgetEdits? = synchronized(lock) { allEdits(context)[id] }
@@ -233,6 +242,7 @@ object PhoneWidgets {
 
     fun setPick(context: Context, appWidgetId: Int, widgetId: String) {
         prefs(context).edit().putString("pick.$appWidgetId", widgetId).apply()
+        _revision.value++
     }
 
     /** Asks the launcher to place one showing `widgetId`; false when it can't. */

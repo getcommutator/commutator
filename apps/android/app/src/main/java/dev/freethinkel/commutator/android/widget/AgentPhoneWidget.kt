@@ -17,6 +17,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -69,13 +72,18 @@ class AgentPhoneWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val appWidgetId = GlanceAppWidgetManager(context).getAppWidgetId(id)
-        val widgets = PhoneWidgets.load(context)
-        val pick = PhoneWidgets.pick(context, appWidgetId)
-        val widget = if (pick != null) widgets.firstOrNull { it.id == pick } else widgets.firstOrNull()
-        val open = Intent(context, MainActivity::class.java)
-            .apply { widget?.chatId?.let { putExtra(Push.EXTRA_CHAT, it) } }
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         provideContent {
+            // Read in the composition, again on every save (see PhoneWidgets.revision).
+            val revision by PhoneWidgets.revision.collectAsState()
+            val pick = remember(revision) { PhoneWidgets.pick(context, appWidgetId) }
+            val widget = remember(revision) {
+                val widgets = PhoneWidgets.load(context)
+                if (pick != null) widgets.firstOrNull { it.id == pick } else widgets.firstOrNull()
+            }
+            val edits = remember(revision, widget?.id) { widget?.let { PhoneWidgets.edits(context, it.id) } }
+            val open = Intent(context, MainActivity::class.java)
+                .apply { widget?.chatId?.let { putExtra(Push.EXTRA_CHAT, it) } }
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
             GlanceTheme {
                 Box(
                     GlanceModifier.glanceFillMaxSize().background(GlanceTheme.colors.widgetBackground)
@@ -83,7 +91,7 @@ class AgentPhoneWidget : GlanceAppWidget() {
                     contentAlignment = if (widget == null) Alignment.Center else Alignment.TopStart,
                 ) {
                     when {
-                        widget != null -> Content(widget, PhoneWidgets.edits(context, widget.id), small = LocalSize.current.width < 200.dp)
+                        widget != null -> Content(widget, edits, small = LocalSize.current.width < 200.dp)
                         pick != null -> Muted("This widget was deleted.")
                         else -> Muted("Ask an agent in Commutator to make a widget.")
                     }
