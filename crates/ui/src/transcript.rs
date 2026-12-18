@@ -1068,6 +1068,8 @@ pub enum RowKind {
         /// A guest's name, lifted off the message's leading guest chip and
         /// drawn as a badge on the bubble's corner.
         guest: Option<SharedString>,
+        /// That guest's profile photo, when they joined signed in.
+        guest_picture: Option<SharedString>,
         /// `text` parsed as Markdown, line breaks kept. `None` when chips sit
         /// over the text: those still paint over a plain layout.
         // ponytail: chip messages stay plain; render chips as inline runs in
@@ -1405,6 +1407,7 @@ pub fn rows_for_entry(
             Some(chip) => body[chip.range.end..].trim_start().to_string(),
             None => body,
         };
+        let guest_picture = guest.as_ref().and_then(|chip| chip.picture.clone()).map(SharedString::from);
         let guest = guest.map(|chip| SharedString::from(chip.name));
         // Chips stand in for their attachments: those leave the strip, and a
         // chip carries its upload's path for its progress and, for an image,
@@ -1451,6 +1454,7 @@ pub fn rows_for_entry(
                 badges: Arc::new(badges),
                 pending,
                 guest,
+                guest_picture,
                 tree,
             },
             entry_id,
@@ -8452,9 +8456,11 @@ impl Transcript {
                 badges,
                 pending,
                 guest,
+                guest_picture,
                 tree,
             } => {
                 let guest = guest.clone();
+                let guest_picture = guest_picture.clone();
                 let tree = tree.clone();
                 let attachments = attachments.clone();
                 let badges = badges.clone();
@@ -8500,6 +8506,14 @@ impl Transcript {
                     // box there centres it vertically.
                     let badge_h = 20.0;
                     let badge = guest.map(|name| {
+                        // Their photo, else the person mark.
+                        let face = match guest_picture {
+                            Some(url) => crate::pull_requests::avatar(Some(url.to_string()), &name, 14.0, &theme),
+                            None => crate::icons::icon(crate::icons::LUCIDE_USER_ROUND)
+                                .size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .into_any_element(),
+                        };
                         div()
                             .absolute()
                             .top_0()
@@ -8523,11 +8537,7 @@ impl Transcript {
                                     .text_size(crate::typography::ui_rems(11.0))
                                     .text_color(theme.text_muted)
                                     .whitespace_nowrap()
-                                    .child(
-                                        crate::icons::icon(crate::icons::LUCIDE_USER_ROUND)
-                                            .size(px(11.0))
-                                            .text_color(theme.text_muted),
-                                    )
+                                    .child(face)
                                     .child(name),
                             )
                     });
@@ -17477,7 +17487,7 @@ mod tests {
     /// the strip above.
     #[test]
     fn a_guest_chip_leaves_the_text_for_the_bubble_corner() {
-        let raw = commutator_proto::guest_mentions::guest_message("Ann", "hi there");
+        let raw = commutator_proto::guest_mentions::guest_message("Ann", None, "hi there");
         let mut entry = assistant("u5", MessageStatus::Complete, vec![]);
         entry.role = MessageRole::User;
         entry.status = None;

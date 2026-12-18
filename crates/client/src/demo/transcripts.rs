@@ -544,7 +544,7 @@ fn veil(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     // Shooting the guest tray (`COMMUTATOR_DEMO_GUESTS`): a guest's message,
     // as a guest link sends it, wears their name on the bubble.
     .chain(std::env::var_os("COMMUTATOR_DEMO_GUESTS").map(|_| {
-        let text = commutator_proto::guest_mentions::guest_message("Renat", "Does this keep emoji with skin tones whole?");
+        let text = commutator_proto::guest_mentions::guest_message("Renat", None, "Does this keep emoji with skin tones whole?");
         user("m5g", now - 110_000, &text)
     }))
     .chain([live])

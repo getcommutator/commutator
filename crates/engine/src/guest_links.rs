@@ -166,7 +166,9 @@ impl Share {
     pub fn queue_params(&self, request: &GuestRequest) -> Value {
         let paths: Vec<&str> = request.attachments.iter().map(|a| a.path.as_str()).collect();
         let name = if request.name.is_empty() { "Guest" } else { &request.name };
-        let text = commutator_proto::guest_mentions::guest_message(name, &request.text);
+        // Their photo from their link, while it's there.
+        let picture = self.guests.iter().find(|g| g.id == request.guest).and_then(|g| g.picture.as_deref());
+        let text = commutator_proto::guest_mentions::guest_message(name, picture, &request.text);
         json!({ "chatId": self.chat_id, "text": text, "attachments": paths })
     }
 }
@@ -1316,7 +1318,7 @@ mod tests {
     fn a_queued_message_shows_its_guest_and_never_a_host_path() {
         let prompt = format!(
             "{} look\n\nAttached images (local files — open them to view):\n- /Users/host/secret/a.png\n- /Users/host/b.zip",
-            commutator_proto::guest_mentions::guest_message("Ann", "").trim_end()
+            commutator_proto::guest_mentions::guest_message("Ann", None, "").trim_end()
         );
         let view = queued_view(&json!({ "id": "c1", "prompt": prompt }));
         assert_eq!(view, json!({ "id": "c1", "text": "look", "guest": "Ann", "files": 2 }));

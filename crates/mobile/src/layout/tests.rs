@@ -199,7 +199,7 @@ fn agent_messages_show_their_sender_over_the_bubble() {
 #[test]
 fn a_guests_name_is_a_badge_on_the_bubbles_corner() {
     let mut w = worker(390.0);
-    let text = commutator_proto::guest_mentions::guest_message("Ann", "hi there");
+    let text = commutator_proto::guest_mentions::guest_message("Ann", None, "hi there");
     w.input = debug_input(vec![DebugEntry { id: "u".into(), user: true, text, streaming: false }], false);
     let frame = w.pass();
     let d = frame.display(0).unwrap();
