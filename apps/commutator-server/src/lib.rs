@@ -386,6 +386,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/auth/web", get(web::start))
         .route("/signed-in", get(web::signed_in_page))
         .route("/web/devices/:id/remove", post(web::remove_device))
+        .route("/web/me", get(web::me))
         .route("/web/sign-out", post(web::sign_out))
         .route("/web/delete-account", post(web::delete_account))
         .route("/auth/start", get(start_choice))
@@ -419,7 +420,7 @@ pub fn router(app: Arc<App>) -> Router {
 /// The guest page: no inline script, nothing from elsewhere, and no referrer
 /// (the secret is in the fragment, which browsers never send anyway).
 const GUEST_HEADERS: [(header::HeaderName, &str); 3] = [
-    (header::CONTENT_SECURITY_POLICY, "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; frame-ancestors 'none'"),
+    (header::CONTENT_SECURITY_POLICY, "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: https://*.googleusercontent.com; frame-ancestors 'none'"),
     (header::REFERRER_POLICY, "no-referrer"),
     (header::CACHE_CONTROL, "no-store"),
 ];
@@ -613,7 +614,7 @@ async fn google_callback(State(app): State<Arc<App>>, Query(q): Query<Callback>)
 /// one-time code to `redirect` or to paste.
 fn finish_sign_in(app: &App, sign_in: SignIn, user: String) -> Response {
     if sign_in.web {
-        return web::signed_in(app, &user);
+        return web::signed_in(app, &user, sign_in.redirect.as_deref());
     }
     let code = random();
     {

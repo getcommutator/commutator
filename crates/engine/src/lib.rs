@@ -545,6 +545,7 @@ impl EngineCore {
                 labs,
                 rpc: service.clone(),
                 workspace: self.workspace.clone(),
+                direct: false,
             }));
         }
         commutator_rpc::HostRelay::spawn(config, service, on_nudge)

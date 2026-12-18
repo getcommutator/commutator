@@ -44,6 +44,9 @@ pub(crate) struct GuestShareView {
 struct GuestView {
     id: String,
     name: Option<String>,
+    /// Their profile photo, when they joined signed in.
+    #[serde(default)]
+    picture: Option<String>,
     expires_at: i64,
 }
 
@@ -243,7 +246,11 @@ impl Composer {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .child(icon(icons::LUCIDE_USERS).size(px(14.0)).text_color(theme.text_muted))
+            // One guest who joined signed in shows their photo; otherwise the people mark.
+            .child(match view.guests.first().filter(|g| !many && g.picture.is_some()) {
+                Some(guest) => crate::pull_requests::avatar(guest.picture.clone(), guest.name.as_deref().unwrap_or("?"), 14.0, &theme),
+                None => icon(icons::LUCIDE_USERS).size(px(14.0)).text_color(theme.text_muted).into_any_element(),
+            })
             .child(
                 div()
                     .flex_1()
@@ -298,6 +305,9 @@ impl Composer {
                     .items_center()
                     .gap(px(6.0))
                     .text_size(px(TEXT_SIZE))
+                    .when(guest.name.is_some(), |row| {
+                        row.child(crate::pull_requests::avatar(guest.picture.clone(), &name, 14.0, &theme))
+                    })
                     .child(div().flex_none().font_weight(gpui::FontWeight::MEDIUM).text_color(theme.text).child(name))
                     .child(div().flex_1().min_w_0().truncate().text_color(theme.text_faint).child(note))
                     .child(remove),

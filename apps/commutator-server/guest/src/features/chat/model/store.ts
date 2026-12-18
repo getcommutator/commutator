@@ -87,8 +87,10 @@ export function loadOlder() {
   watch();
 }
 
-export function join(name: string) {
-  net.call<{ session: string }>("GuestJoin", { secret, name }).then((reply) => {
+// `asAccount`: as the account this browser is signed in to, which the
+// server tells the host (name and photo) instead of `name`.
+export function join(name: string, asAccount = false) {
+  net.call<{ session: string }>("GuestJoin", { secret, name, asAccount }).then((reply) => {
     keepSession(reply.session);
     begin();
   }, failed);

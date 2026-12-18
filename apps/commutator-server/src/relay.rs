@@ -342,13 +342,41 @@ const GUEST_MAX_MESSAGE: usize = 64 * 1024;
 pub(crate) async fn guest_ws(
     State(app): State<Arc<App>>,
     UrlPath(device): UrlPath<String>,
+    headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
+    // The browser's own sign-in here (its cookie), if any: what the host is
+    // told this guest is.
+    let identity = app.web_identity(&headers);
     ws.max_message_size(GUEST_MAX_MESSAGE)
-        .on_upgrade(move |socket| guest(app, device, socket))
+        .on_upgrade(move |socket| guest(app, device, identity, socket))
 }
 
-async fn guest(app: Arc<App>, device: String, socket: WebSocket) {
+/// A guest's call as the host gets it: `params.account` is only ever the
+/// server's word (the signed-in browser's name and photo, on a `GuestJoin`
+/// that asks for it with `asAccount`), never the browser's own. Text that
+/// isn't a call goes on as it is.
+fn vouch(text: String, identity: Option<&crate::web::Identity>) -> String {
+    let Ok(mut call) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return text;
+    };
+    let join = call.get("method").and_then(|m| m.as_str()) == Some("GuestJoin");
+    let Some(params) = call.get_mut("params").and_then(|p| p.as_object_mut()) else {
+        return text;
+    };
+    let forged = params.remove("account").is_some();
+    let asked = join && params.get("asAccount").and_then(|v| v.as_bool()) == Some(true);
+    let vouched = match identity.filter(|_| asked) {
+        Some(identity) => {
+            params.insert("account".into(), serde_json::json!(identity));
+            true
+        }
+        None => false,
+    };
+    if forged || vouched { call.to_string() } else { text }
+}
+
+async fn guest(app: Arc<App>, device: String, identity: Option<crate::web::Identity>, socket: WebSocket) {
     let conn = format!("{GUEST_PREFIX}{}", crate::random());
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::channel::<Message>(256);
@@ -382,6 +410,7 @@ async fn guest(app: Arc<App>, device: String, socket: WebSocket) {
                 let _ = tx.send(Message::Text("pong".into())).await;
             }
             Message::Text(text) => {
+                let text = vouch(text, identity.as_ref());
                 let mut header = DeviceFrameHeader::new(RPC_KIND, GUEST_KIND);
                 header.from = Some(conn.clone());
                 let Ok(frame) = encode_device_frame(&header, text.as_bytes()) else {
@@ -409,4 +438,31 @@ async fn guest(app: Arc<App>, device: String, socket: WebSocket) {
     }
     drop(tx);
     let _ = writer.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::vouch;
+    use crate::web::Identity;
+    use serde_json::{Value, json};
+
+    fn account(text: String) -> Value {
+        serde_json::from_str::<Value>(&text).unwrap()["params"]["account"].clone()
+    }
+
+    #[test]
+    fn only_the_server_says_who_a_guest_is() {
+        let bob = Identity { name: Some("Bob".into()), picture: Some("https://x/b.png".into()) };
+        let forged = json!({"method": "GuestJoin", "params": {"name": "Ann", "account": {"name": "Eve"}}}).to_string();
+        // A browser's own `account` never reaches the host.
+        assert_eq!(account(vouch(forged.clone(), None)), Value::Null);
+        // Signed in, but not asking: still none.
+        assert_eq!(account(vouch(forged, Some(&bob))), Value::Null);
+        let asked = json!({"method": "GuestJoin", "params": {"name": "Ann", "asAccount": true}}).to_string();
+        assert_eq!(account(vouch(asked.clone(), Some(&bob)))["name"], "Bob");
+        assert_eq!(account(vouch(asked, None)), Value::Null);
+        // Other calls are left alone.
+        let send = r#"{"method":"GuestSend","params":{"text":"hi"}}"#.to_owned();
+        assert_eq!(vouch(send.clone(), Some(&bob)), send);
+    }
 }

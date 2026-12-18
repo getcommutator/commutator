@@ -54,6 +54,19 @@ impl App {
             .ok()
     }
 
+    /// Who this browser is signed in as: the name and photo a guest link's
+    /// page offers to join with, and the relay vouches for to the host.
+    pub(crate) fn web_identity(&self, headers: &HeaderMap) -> Option<Identity> {
+        let user = self.web_user(headers)?;
+        lock(&self.db)
+            .query_row(
+                "SELECT name, picture FROM users WHERE id = ?1",
+                [user],
+                |row| Ok(Identity { name: row.get(0)?, picture: row.get(1)? }),
+            )
+            .ok()
+    }
+
     fn cookie(&self, value: &str, max_age: u64) -> HeaderValue {
         let secure = if self.config.public_url.starts_with("https://") {
             "; Secure"
@@ -75,8 +88,31 @@ impl App {
     }
 }
 
-/// Google said who this is: open a browser session and go home.
-pub(crate) fn signed_in(app: &App, user: &str) -> Response {
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct Identity {
+    pub name: Option<String>,
+    pub picture: Option<String>,
+}
+
+/// `/web/me`: this browser's account, for a guest link's page; 204 when
+/// it isn't signed in.
+pub(crate) async fn me(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    match app.web_identity(&headers) {
+        Some(identity) => axum::Json(identity).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
+/// A page of this server's to come back to after signing in: a guest
+/// link's (`/g/{device}`, its secret kept by the page), nothing else.
+fn back_allowed(back: &str) -> bool {
+    back.strip_prefix("/g/")
+        .is_some_and(|device| !device.is_empty() && device.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+}
+
+/// The provider said who this is: open a browser session and go home, or
+/// `back` to the page that sent the browser here.
+pub(crate) fn signed_in(app: &App, user: &str, back: Option<&str>) -> Response {
     let token = random();
     let stored = lock(&app.db).execute(
         "INSERT INTO web_sessions (token_hash, user_id, expires) VALUES (?1, ?2, ?3)",
@@ -90,7 +126,7 @@ pub(crate) fn signed_in(app: &App, user: &str) -> Response {
         tracing::error!(error = %err, "storing web session");
         return (StatusCode::INTERNAL_SERVER_ERROR, "could not sign in").into_response();
     }
-    let mut response = Redirect::to("/account").into_response();
+    let mut response = Redirect::to(back.filter(|b| back_allowed(b)).unwrap_or("/account")).into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
         app.cookie(&token, SESSION_TTL.as_secs()),
@@ -102,6 +138,8 @@ pub(crate) fn signed_in(app: &App, user: &str) -> Response {
 pub(crate) struct StartQuery {
     /// `google` or `apple`: the button the sign-in page's visitor pressed.
     provider: Option<String>,
+    /// A guest link's page to return to (`/g/{device}`).
+    back: Option<String>,
 }
 
 /// The page's own sign-in: on to the provider asked for, else the choice.
@@ -110,7 +148,7 @@ pub(crate) async fn start(State(app): State<Arc<App>>, Query(q): Query<StartQuer
         challenge: String::new(),
         name: String::new(),
         kind: Kind::Client,
-        redirect: None,
+        redirect: q.back.filter(|b| back_allowed(b)),
         expires: Instant::now() + SIGN_IN_TTL,
         web: true,
     });
@@ -433,7 +471,7 @@ mod tests {
         let page = body(home(State(app.clone()), HeaderMap::new()).await).await;
         assert!(page.contains("Continue with Google"));
 
-        let signed = signed_in(&app, &me);
+        let signed = signed_in(&app, &me, None);
         let cookie = signed.headers()[header::SET_COOKIE].to_str().unwrap();
         assert!(
             cookie.contains("HttpOnly")

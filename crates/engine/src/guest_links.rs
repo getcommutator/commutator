@@ -80,6 +80,9 @@ pub struct Guest {
     /// `None` until someone opens the link.
     #[serde(default)]
     pub name: Option<String>,
+    /// Their profile photo, when they joined signed in to the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
     /// Epoch millis.
     pub expires_at: i64,
 }
@@ -133,6 +136,7 @@ impl Share {
                 secret_sha,
                 session_sha: self.session_sha.take(),
                 name: self.guest_name.take(),
+                picture: None,
                 expires_at: self.expires_at.take().unwrap_or(0),
             });
         }
@@ -144,7 +148,7 @@ impl Share {
         let guests: Vec<Value> = self
             .guests
             .iter()
-            .map(|g| json!({ "id": g.id, "name": g.name, "expiresAt": g.expires_at }))
+            .map(|g| json!({ "id": g.id, "name": g.name, "picture": g.picture, "expiresAt": g.expires_at }))
             .collect();
         json!({
             "shareId": self.id,
@@ -266,7 +270,7 @@ impl GuestLinks {
     pub fn create(&self, chat_id: &str, title: &str, now: i64) -> Result<(Share, Guest, String), RpcError> {
         let secret = token();
         let guest =
-            Guest { id: token(), secret_sha: sha(&secret), session_sha: None, name: None, expires_at: now + TTL_MS };
+            Guest { id: token(), secret_sha: sha(&secret), session_sha: None, name: None, picture: None, expires_at: now + TTL_MS };
         let share = self.update(now, |shares| {
             let at = match shares.iter().position(|s| s.chat_id == chat_id) {
                 Some(at) => at,
@@ -341,7 +345,14 @@ impl GuestLinks {
 
     /// The first browser with the secret gets a session; the link is then its.
     pub fn join(&self, secret: &str, name: &str, now: i64) -> Result<(String, Share), RpcError> {
+        self.join_as(secret, name, None, now)
+    }
+
+    /// [`Self::join`], with the photo of the account the server says they are.
+    pub fn join_as(&self, secret: &str, name: &str, picture: Option<&str>, now: i64) -> Result<(String, Share), RpcError> {
         let name = name.trim();
+        // ponytail: only an https URL of sane length; the host's app loads it.
+        let picture = picture.filter(|p| p.starts_with("https://") && p.len() <= 2048);
         if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
             return Err(failed("Enter a name of up to 40 characters."));
         }
@@ -358,6 +369,7 @@ impl GuestLinks {
             }
             guest.session_sha = Some(sha(&session));
             guest.name = Some(name.to_owned());
+            guest.picture = picture.map(str::to_owned);
             Ok((session, share.clone()))
         })
     }
@@ -507,10 +519,23 @@ pub struct GuestService {
     pub rpc: Arc<dyn RpcService>,
     /// The chat's row: its project, branch and model under the guest's composer.
     pub workspace: crate::WorkspaceHost,
+    /// Serving a direct (WebRTC) connection, past the server: no `account`
+    /// here is the server's word, so none is taken.
+    pub direct: bool,
+}
+
+/// The account a guest's browser is signed in to, as the server's relay
+/// puts it on `GuestJoin` (`commutator-server`'s `vouch`).
+#[derive(Deserialize)]
+struct Account {
+    name: Option<String>,
+    picture: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Params {
+    #[serde(default)]
+    account: Option<Account>,
     #[serde(default)]
     secret: String,
     #[serde(default)]
@@ -565,7 +590,16 @@ impl RpcService for GuestService {
         let links = self.labs.guest_links();
         match method {
             "GuestJoin" => {
-                let (session, share) = links.join(&p.secret, &p.name, now_ms())?;
+                let account = p.account.filter(|_| !self.direct);
+                // An account's name may be longer than a typed one may.
+                let name: Option<String> = account
+                    .as_ref()
+                    .and_then(|a| a.name.as_deref())
+                    .filter(|n| !n.trim().is_empty())
+                    .map(|n| n.trim().chars().take(MAX_NAME_CHARS).collect());
+                let picture = account.as_ref().and_then(|a| a.picture.as_deref());
+                let (session, share) =
+                    links.join_as(&p.secret, name.as_deref().unwrap_or(&p.name), picture, now_ms())?;
                 RpcReply::value(&json!({ "session": session, "shareId": share.id }))
             }
             "GuestSend" => {
@@ -593,7 +627,7 @@ impl RpcService for GuestService {
                 let (sdp, channel) = commutator_preview::guest::answer(&p.sdp)
                     .await
                     .map_err(|error| failed(&format!("No direct connection: {error}")))?;
-                let service: Arc<dyn RpcService> = Arc::new(self.clone());
+                let service: Arc<dyn RpcService> = Arc::new(Self { direct: true, ..self.clone() });
                 tokio::spawn(commutator_rpc::serve_connection(service, channel.outgoing, channel.incoming));
                 RpcReply::value(&json!({ "sdp": sdp }))
             }
