@@ -287,6 +287,7 @@ struct CommutatorShortcuts: AppShortcutsProvider {
         ], shortTitle: "Check Agents", systemImageName: "person.2.wave.2")
         AppShortcut(intent: OpenChatIntent(), phrases: [
             "Open \(\.$target) in \(.applicationName)",
+            "Open a chat in \(.applicationName)",
         ], shortTitle: "Open Chat", systemImageName: "bubble.left")
         AppShortcut(intent: SendMessageIntent(), phrases: [
             "Send a message in \(.applicationName)",
@@ -296,6 +297,7 @@ struct CommutatorShortcuts: AppShortcutsProvider {
         ], shortTitle: "New Chat", systemImageName: "square.and.pencil")
         AppShortcut(intent: RunAutomationIntent(), phrases: [
             "Run \(\.$automation) in \(.applicationName)",
+            "Run an automation in \(.applicationName)",
         ], shortTitle: "Run Automation", systemImageName: "play")
     }
 }

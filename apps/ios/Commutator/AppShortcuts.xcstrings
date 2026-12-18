@@ -60,6 +60,26 @@
           }
         }
       }
+    },
+    "Open a chat in ${applicationName}": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открой чат в ${applicationName}"
+          }
+        }
+      }
+    },
+    "Run an automation in ${applicationName}": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запусти автоматизацию в ${applicationName}"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
