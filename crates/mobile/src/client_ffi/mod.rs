@@ -221,6 +221,24 @@ impl CoreClient {
         self.client.phone_widgets_json()
     }
 
+    /// The person's checks and counts on one widget, as `PhoneWidgetEdits`
+    /// JSON (`{id, items: [{element, item, text, done}], counters:
+    /// [{element, label, value}]}`), sent to `device_id` (the widget's
+    /// `deviceId`): how many still applied (an element the agent changed
+    /// since is skipped). Absolute values: resending is harmless.
+    pub async fn apply_phone_widget_edits(&self, device_id: String, edits_json: String) -> CoreResult<u32> {
+        let client = self.client.clone();
+        on_runtime(async move { client.apply_phone_widget_edits(&device_id, &edits_json).await }).await
+    }
+
+    /// A prompt or task button tapped, as `PhoneWidgetTap` JSON (`{id,
+    /// element, item?, label}`), sent to `device_id`: the chat a prompt
+    /// went to. The engine runs what the widget it keeps says.
+    pub async fn tap_phone_widget(&self, device_id: String, tap_json: String) -> CoreResult<Option<String>> {
+        let client = self.client.clone();
+        on_runtime(async move { client.tap_phone_widget(&device_id, &tap_json).await }).await
+    }
+
     // ── workspace writes ───────────────────────────────────────────────────
 
     /// Mint a chat row (born on chat2). Returns the new chat id.

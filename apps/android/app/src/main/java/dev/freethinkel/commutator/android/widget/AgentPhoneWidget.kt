@@ -4,6 +4,7 @@ import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -24,7 +25,11 @@ import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
 import androidx.glance.LocalSize
+import androidx.glance.action.ActionParameters
+import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
+import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
@@ -53,6 +58,7 @@ import dev.freethinkel.commutator.android.MainActivity
 import dev.freethinkel.commutator.android.core.Push
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import androidx.compose.material3.Text as M3Text
 import androidx.glance.layout.Column as GlanceColumn
 import androidx.glance.layout.fillMaxSize as glanceFillMaxSize
@@ -77,7 +83,7 @@ class AgentPhoneWidget : GlanceAppWidget() {
                     contentAlignment = if (widget == null) Alignment.Center else Alignment.TopStart,
                 ) {
                     when {
-                        widget != null -> Content(widget, small = LocalSize.current.width < 200.dp)
+                        widget != null -> Content(widget, PhoneWidgets.edits(context, widget.id), small = LocalSize.current.width < 200.dp)
                         pick != null -> Muted("This widget was deleted.")
                         else -> Muted("Ask an agent in Commutator to make a widget.")
                     }
@@ -110,6 +116,65 @@ class PhoneWidgetPinnedReceiver : BroadcastReceiver() {
 
     companion object {
         const val EXTRA_WIDGET = "phoneWidgetId"
+    }
+}
+
+/**
+ * A check or counter tapped on the Home Screen: saved at once and redrawn; the app sends it when it
+ * next syncs. Runs in Glance's own receiver, which isn't exported.
+ */
+class PhoneWidgetEditAction : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        val widget = parameters[WIDGET] ?: return
+        val element = parameters[ELEMENT] ?: return
+        val text = parameters[TEXT]
+        val label = parameters[LABEL]
+        when {
+            text != null -> PhoneWidgets.toggle(context, widget, element, parameters[ITEM] ?: return, text, parameters[DONE] ?: true)
+            label != null -> PhoneWidgets.step(context, widget, element, label, parameters[BASE] ?: return, parameters[DELTA] ?: return)
+        }
+        AgentPhoneWidget().update(context, glanceId)
+    }
+
+    companion object {
+        val WIDGET = ActionParameters.Key<String>("widget")
+        val ELEMENT = ActionParameters.Key<Int>("element")
+        val ITEM = ActionParameters.Key<Int>("item")
+        val TEXT = ActionParameters.Key<String>("text")
+        val DONE = ActionParameters.Key<Boolean>("done")
+        val LABEL = ActionParameters.Key<String>("label")
+        val BASE = ActionParameters.Key<Long>("base")
+        val DELTA = ActionParameters.Key<Long>("delta")
+    }
+}
+
+/**
+ * A prompt or task button tapped on the Home Screen: not exported, so only this app's widget opens
+ * it. It keeps the tap for the app, which sends it to the widget's engine (that reads what the button
+ * does off the widget it keeps) and opens the chat a prompt went to.
+ */
+class PhoneWidgetActionActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val widget = intent.getStringExtra(EXTRA_WIDGET)
+        val device = intent.getStringExtra(EXTRA_DEVICE)
+        val label = intent.getStringExtra(EXTRA_LABEL)
+        if (widget != null && device != null && label != null) {
+            val tap = JSONObject().put("id", widget).put("deviceId", device).put("label", label)
+                .put("element", intent.getIntExtra(EXTRA_ELEMENT, 0)).put("at", System.currentTimeMillis())
+            intent.getIntExtra(EXTRA_ITEM, -1).takeIf { it >= 0 }?.let { tap.put("item", it) }
+            PhoneWidgets.addTap(this, tap)
+        }
+        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        finish()
+    }
+
+    companion object {
+        const val EXTRA_WIDGET = "widget"
+        const val EXTRA_DEVICE = "deviceId"
+        const val EXTRA_ELEMENT = "element"
+        const val EXTRA_ITEM = "item"
+        const val EXTRA_LABEL = "label"
     }
 }
 
@@ -163,21 +228,24 @@ private fun Muted(text: String) {
 }
 
 @Composable
-private fun Content(widget: PhoneWidget, small: Boolean) {
+private fun Content(widget: PhoneWidget, edits: PhoneWidgetEdits?, small: Boolean) {
     GlanceColumn(GlanceModifier.glanceFillMaxSize()) {
         Text(
             widget.title, maxLines = 1,
             style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium),
         )
-        for (element in widget.elements) {
+        widget.elements.forEachIndexed { index, element ->
             Spacer(GlanceModifier.height(if (small) 4.dp else 6.dp))
-            Element(element, small)
+            Element(Place(widget, edits, index, null), element, small)
         }
     }
 }
 
+/** Where an element sits: its widget, the taps not yet sent, its index and (in a row) its place there. */
+private data class Place(val widget: PhoneWidget, val edits: PhoneWidgetEdits?, val index: Int, val rowItem: Int?)
+
 @Composable
-private fun Element(element: PhoneWidget.Element, small: Boolean) {
+private fun Element(place: Place, element: PhoneWidget.Element, small: Boolean) {
     when (element) {
         is PhoneWidget.Element.Text -> Text(
             element.text,
@@ -209,8 +277,20 @@ private fun Element(element: PhoneWidget.Element, small: Boolean) {
             )
         }
         is PhoneWidget.Element.Items -> GlanceColumn {
-            for (item in element.items) {
-                Row(GlanceModifier.fillMaxWidth().padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
+            element.items.forEachIndexed { i, listed ->
+                val done = place.edits?.done(place.index, i, listed.text) ?: listed.done
+                val item = listed.copy(done = done)
+                val toggle = if (element.toggleable && done != null && place.rowItem == null) {
+                    GlanceModifier.clickable(
+                        actionRunCallback<PhoneWidgetEditAction>(
+                            actionParametersOf(
+                                PhoneWidgetEditAction.WIDGET to place.widget.id, PhoneWidgetEditAction.ELEMENT to place.index,
+                                PhoneWidgetEditAction.ITEM to i, PhoneWidgetEditAction.TEXT to listed.text, PhoneWidgetEditAction.DONE to !done,
+                            ),
+                        ),
+                    )
+                } else GlanceModifier
+                Row(GlanceModifier.fillMaxWidth().padding(vertical = 1.dp).then(toggle), verticalAlignment = Alignment.CenterVertically) {
                     item.done?.let { done ->
                         Text(if (done) "✓" else "○", style = TextStyle(color = if (done) GlanceTheme.colors.primary else GlanceTheme.colors.onSurfaceVariant, fontSize = 13.sp))
                         Spacer(GlanceModifier.width(6.dp))
@@ -232,9 +312,80 @@ private fun Element(element: PhoneWidget.Element, small: Boolean) {
         is PhoneWidget.Element.Row -> Row(GlanceModifier.fillMaxWidth()) {
             element.items.forEachIndexed { i, item ->
                 if (i > 0) Spacer(GlanceModifier.width(if (small) 8.dp else 12.dp))
-                Box(GlanceModifier.defaultWeight()) { Element(item, small) }
+                Box(GlanceModifier.defaultWeight()) { Element(place.copy(rowItem = i), item, small) }
             }
         }
+        is PhoneWidget.Element.Button -> WidgetButton(place, element)
+        is PhoneWidget.Element.Counter -> {
+            val value = place.edits?.value(place.index, element.label) ?: element.value
+            Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(element.label, GlanceModifier.defaultWeight(), maxLines = 1, style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 14.sp))
+                Stepper("−", place, element.label, value, -element.step)
+                Text(
+                    "$value", GlanceModifier.padding(horizontal = 8.dp), maxLines = 1,
+                    style = TextStyle(color = tone(element.tone) ?: GlanceTheme.colors.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold),
+                )
+                Stepper("+", place, element.label, value, element.step)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Stepper(symbol: String, place: Place, label: String, value: Long, delta: Long) {
+    Box(
+        GlanceModifier.width(30.dp).height(30.dp).cornerRadius(15.dp).background(GlanceTheme.colors.secondaryContainer)
+            .clickable(
+                actionRunCallback<PhoneWidgetEditAction>(
+                    actionParametersOf(
+                        PhoneWidgetEditAction.WIDGET to place.widget.id, PhoneWidgetEditAction.ELEMENT to place.index,
+                        PhoneWidgetEditAction.LABEL to label, PhoneWidgetEditAction.BASE to value, PhoneWidgetEditAction.DELTA to delta,
+                    ),
+                ),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(symbol, style = TextStyle(color = GlanceTheme.colors.onSecondaryContainer, fontSize = 16.sp, fontWeight = FontWeight.Bold))
+    }
+}
+
+@Composable
+private fun WidgetButton(place: Place, button: PhoneWidget.Element.Button) {
+    val context = androidx.glance.LocalContext.current
+    val device = place.widget.deviceId
+    val action = when (val a = button.action) {
+        is PhoneWidget.Action.Url -> actionStartActivity(Intent(Intent.ACTION_VIEW, Uri.parse(a.url)))
+        PhoneWidget.Action.Prompt, PhoneWidget.Action.RunTask -> device?.let {
+            actionStartActivity(
+                Intent(context, PhoneWidgetActionActivity::class.java)
+                    // Unique per button, so one's PendingIntent never stands in for another's.
+                    .setData(Uri.parse("commutator-widget://tap/${place.widget.id}/${place.index}/${place.rowItem ?: -1}"))
+                    .putExtra(PhoneWidgetActionActivity.EXTRA_WIDGET, place.widget.id)
+                    .putExtra(PhoneWidgetActionActivity.EXTRA_DEVICE, it)
+                    .putExtra(PhoneWidgetActionActivity.EXTRA_ELEMENT, place.index)
+                    .putExtra(PhoneWidgetActionActivity.EXTRA_ITEM, place.rowItem ?: -1)
+                    .putExtra(PhoneWidgetActionActivity.EXTRA_LABEL, button.label),
+            )
+        }
+        null -> null
+    }
+    val symbol = when (button.action) {
+        is PhoneWidget.Action.Url -> "↗ "
+        PhoneWidget.Action.Prompt -> "➤ "
+        PhoneWidget.Action.RunTask -> "▶ "
+        null -> ""
+    }
+    Box(
+        GlanceModifier.fillMaxWidth().height(34.dp).cornerRadius(17.dp).background(GlanceTheme.colors.secondaryContainer)
+            .let { if (action != null) it.clickable(action) else it },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            symbol + button.label, maxLines = 1,
+            style = TextStyle(
+                color = tone(button.tone) ?: GlanceTheme.colors.onSecondaryContainer, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+            ),
+        )
     }
 }
 

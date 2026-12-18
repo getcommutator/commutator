@@ -28,6 +28,62 @@ final class PhoneWidgets {
         NotificationCenter.default.post(name: Self.didChange, object: nil)
     }
 
+    private var flushing = false
+    private var flushAgain = false
+
+    /// Sends the widget's taps to their engines: checks and counts (absolute
+    /// values, so a resend is harmless) and button taps, then opens the chat
+    /// a prompt went to. What fails stays for the next sync.
+    func flush(client: CoreClient, openChat: @escaping @MainActor (String) -> Void) {
+        guard !flushing else { flushAgain = true; return }
+        flushing = true
+        let widgets = byId
+        Task { @MainActor in
+            defer {
+                flushing = false
+                if flushAgain { flushAgain = false; flush(client: client, openChat: openChat) }
+            }
+            var sent = false
+            for (id, edits) in PhoneWidgetPending.allEdits() {
+                guard let widget = widgets[id], let device = widget.deviceId else {
+                    // Deleted on the host (its list has loaded): nothing to send to.
+                    if !widgets.isEmpty { PhoneWidgetPending.remove(id, ifRev: nil); sent = true }
+                    continue
+                }
+                guard (try? await client.applyPhoneWidgetEdits(deviceId: device, editsJson: edits.request(id: id))) != nil else { continue }
+                PhoneWidgetPending.remove(id, ifRev: edits.rev)
+                sent = true
+            }
+            // The host's new list comes on the watch; until then the widget
+            // draws from it without the sent taps.
+            if sent { WidgetCenter.shared.reloadTimelines(ofKind: PhoneWidgetStore.kind) }
+            var failed: [PhoneWidgetTap] = []
+            for tap in PhoneWidgetPending.takeTaps() {
+                // ponytail: a tap the app couldn't send for an hour is dropped,
+                // so a prompt doesn't land long after the person moved on.
+                guard tap.at.timeIntervalSinceNow > -3600 else { continue }
+                do {
+                    if let chat = try await client.tapPhoneWidget(deviceId: tap.deviceId, tapJson: tap.request) {
+                        openChat(chat)
+                    }
+                } catch let error as CoreError where Self.retryable(error) {
+                    failed.append(tap)
+                } catch {
+                    // The button changed or its widget went: nothing to retry.
+                }
+            }
+            failed.forEach(PhoneWidgetPending.addTap)
+        }
+    }
+
+    /// The engine wasn't reached: the tap may still go through later.
+    private static func retryable(_ error: CoreError) -> Bool {
+        switch error {
+        case .HostUnavailable, .Network, .Closed: true
+        default: false
+        }
+    }
+
     /// iOS lets no app place a widget: say how.
     @MainActor
     static func explainAdding(_ title: String, from vc: UIViewController) {

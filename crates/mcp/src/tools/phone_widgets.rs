@@ -56,16 +56,46 @@ pub(super) fn catalog() -> Vec<ToolDef> {
                     },
                     "required": ["text"]
                 }
-            }
+            },
+            "toggleable": { "type": "boolean", "description": "The person checks items with `done` on and off on the phone. Only at the top level, not in a row." }
         },
         "required": ["type", "items"]
+    });
+    let button = json!({
+        "type": "object",
+        "properties": {
+            "type": { "const": "button" },
+            "label": { "type": "string", "description": "At most 40 characters." },
+            "action": {
+                "description": "url: opens an https link. prompt: sends `text` to this chat as the person's message. runTask: runs a scheduled task (schedule_task's id) on this device now.",
+                "anyOf": [
+                    { "type": "object", "properties": { "type": { "const": "url" }, "url": { "type": "string", "pattern": "^https://" } }, "required": ["type", "url"] },
+                    { "type": "object", "properties": { "type": { "const": "prompt" }, "text": { "type": "string" } }, "required": ["type", "text"] },
+                    { "type": "object", "properties": { "type": { "const": "runTask" }, "taskId": { "type": "string" } }, "required": ["type", "taskId"] }
+                ]
+            },
+            "tone": tone
+        },
+        "required": ["type", "label", "action"]
+    });
+    let counter = json!({
+        "type": "object",
+        "description": "A number the person steps with − and + on the phone. Only at the top level, not in a row.",
+        "properties": {
+            "type": { "const": "counter" },
+            "label": { "type": "string", "description": "At most 40 characters." },
+            "value": { "type": "integer" },
+            "step": { "type": "integer", "description": "Per tap, not 0. Default 1." },
+            "tone": tone
+        },
+        "required": ["type", "label", "value"]
     });
     let row = json!({
         "type": "object",
         "description": "Side by side, equal widths.",
         "properties": {
             "type": { "const": "row" },
-            "items": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "anyOf": [text, gauge] } }
+            "items": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "anyOf": [text, gauge, button] } }
         },
         "required": ["type", "items"]
     });
@@ -77,7 +107,9 @@ pub(super) fn catalog() -> Vec<ToolDef> {
                 "Without `id` it makes one; with `id` (from list_phone_widgets) it replaces that one's title and elements. ",
                 "Gather the data first: what it shows stays until you set it again, for example from a scheduled task (schedule_task). ",
                 "Keep it glanceable: a small widget shows the first few elements, a large one about a dozen lines. ",
-                "Tapping it opens this chat. Texts are at most 200 characters, the title 60."
+                "Tapping it opens this chat. Texts are at most 200 characters, the title 60. ",
+                "Buttons, toggleable lists and counters are the person's to tap: their checks and counts reach you in list_phone_widgets ",
+                "(once the phone syncs), and a check or count on an element you renamed or moved since is dropped."
             ),
             input_schema: json!({
                 "type": "object",
@@ -87,7 +119,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
                     "elements": {
                         "type": "array", "minItems": 1, "maxItems": 12,
                         "description": "Top to bottom.",
-                        "items": { "anyOf": [text, gauge, list, row] }
+                        "items": { "anyOf": [text, gauge, list, row, button, counter] }
                     }
                 },
                 "required": ["title", "elements"]

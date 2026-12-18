@@ -97,6 +97,8 @@ class AppModel(private val app: Application) {
 
     init {
         PhoneWidgets.init(app)
+        // A widget's prompt or task button opened the app.
+        scope.launch { PhoneWidgets.tapped.collect { flushPhoneWidgets() } }
     }
 
     private val _client = MutableStateFlow<CoreClient?>(null)
@@ -483,9 +485,19 @@ class AppModel(private val app: Application) {
             is ClientEvent.ConnectivityChanged -> _connectivity.value = event.connectivity
             ClientEvent.PhoneWidgetsChanged -> _client.value?.let { client ->
                 val json = client.phoneWidgetsJson()
-                scope.launch { PhoneWidgets.update(app, json) }
+                scope.launch {
+                    PhoneWidgets.update(app, json)
+                    // The host is answering: send the widgets' taps.
+                    flushPhoneWidgets()
+                }
             }
         }
+    }
+
+    /** Taps on agent-made Home Screen widgets, to their engines. */
+    private fun flushPhoneWidgets() {
+        val client = _client.value?.takeUnless { isDemo } ?: return
+        scope.launch { PhoneWidgets.flush(app, client) { push.tappedChat.value = it } }
     }
 
     /** Coalesce bursts of registry frames into one rebuild per loop turn. */
@@ -642,6 +654,7 @@ class AppModel(private val app: Application) {
         endDeliveryHold()
         _client.value?.onForeground()
         refreshWorkspace()
+        flushPhoneWidgets()
     }
 
     /** When the user last sent something (elapsed realtime). */

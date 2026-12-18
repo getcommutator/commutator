@@ -83,6 +83,11 @@ impl EngineRpc {
         if !params.is_object() && !params.is_null() {
             return Err(RpcError::BadParams("params must be an object".into()));
         }
+        // A phone widget's taps are the person's: an agent never presses its
+        // own buttons (a prompt into its chat, a task run) or checks its lists.
+        if matches!(method, methods::APPLY_PHONE_WIDGET_EDITS | methods::TAP_PHONE_WIDGET) {
+            return Err(refused("Only the person taps a phone widget"));
+        }
         // What an agent waits on is its own chat's to say, whatever it sends.
         if method == methods::AWAIT_BACKGROUND {
             let Some(chat) = chat else {
@@ -286,6 +291,23 @@ mod tests {
 
     fn agent(chat: &str) -> Caller {
         Caller::Agent { chat: Some(chat.into()) }
+    }
+
+    /// A widget an agent set can't be pressed by an agent: its prompt would
+    /// land in a chat as the person's, its task would run as theirs.
+    #[tokio::test]
+    async fn an_agent_never_taps_a_phone_widget() {
+        let (_temp, core) = core().await;
+        let rpc = core.rpc_service();
+        for method in [methods::APPLY_PHONE_WIDGET_EDITS, methods::TAP_PHONE_WIDGET] {
+            let tap = json!({"id": "pw-1", "element": 0, "label": "Go"});
+            let refused = with_caller(agent("any"), async { rpc.agent_gate(method, tap.clone()) }).await;
+            assert!(refused.is_err(), "{method}");
+            let refused = with_caller(Caller::Agent { chat: None }, async { rpc.agent_gate(method, tap.clone()) }).await;
+            assert!(refused.is_err(), "{method}");
+            // The person's phone passes.
+            assert_eq!(rpc.agent_gate(method, tap.clone()).unwrap(), tap);
+        }
     }
 
     /// The gate writes its chat into `params`; an array there is refused,

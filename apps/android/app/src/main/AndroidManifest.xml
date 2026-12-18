@@ -71,6 +71,14 @@
         <receiver
             android:name=".widget.PhoneWidgetPinnedReceiver"
             android:exported="false" />
+        <!-- A widget's prompt or task button: only this app's widget opens it. -->
+        <activity
+            android:name=".widget.PhoneWidgetActionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
         <activity
             android:name=".widget.PhoneWidgetConfigureActivity"
             android:exported="true"

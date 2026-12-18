@@ -286,6 +286,10 @@ final class AppModel {
             }
         }
         path.start(queue: DispatchQueue(label: "dev.freethinkel.commutator.path"))
+        // A widget's prompt or task button opened the app.
+        NotificationCenter.default.addObserver(forName: PhoneWidgetButtonIntent.tapped, object: nil, queue: .main) { [weak self] _ in
+            self?.flushPhoneWidgets()
+        }
         let args = ProcessInfo.processInfo.arguments
         #if DEBUG
         // Test hooks (never in release builds): wipe the sign-in, or use a
@@ -556,6 +560,7 @@ final class AppModel {
         endDeliveryBackgroundTask()
         client?.onForeground()
         refreshWorkspace()
+        flushPhoneWidgets()
     }
 
     /// Pull to refresh: redial the registry and rooms and re-probe health (the
@@ -618,7 +623,15 @@ final class AppModel {
             observers.values.forEach { $0() }
         case .phoneWidgetsChanged:
             if let json = client?.phoneWidgetsJson() { PhoneWidgets.shared.update(json: json) }
+            // The host is answering: send the widget's taps.
+            flushPhoneWidgets()
         }
+    }
+
+    /// Taps on agent-made Home Screen widgets, to their engines.
+    func flushPhoneWidgets() {
+        guard let client, !isDemo else { return }
+        PhoneWidgets.shared.flush(client: client) { _ = PushNotifications.shared.openChat?($0) }
     }
 
     /// Coalesce bursts of registry frames into one rebuild per runloop turn.

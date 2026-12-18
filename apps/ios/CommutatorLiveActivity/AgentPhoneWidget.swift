@@ -38,7 +38,8 @@ struct PhoneWidgetIntent: WidgetConfigurationIntent {
 
 struct PhoneWidgetEntry: TimelineEntry {
     enum Content {
-        case widget(PhoneWidget)
+        /// With the taps the app hasn't sent yet.
+        case widget(PhoneWidget, PhoneWidgetEdits?)
         /// The picked one is gone from the host's list.
         case deleted
         /// Nothing made yet.
@@ -67,9 +68,9 @@ struct PhoneWidgetProvider: AppIntentTimelineProvider {
         let widgets = PhoneWidgetStore.load()
         let content: PhoneWidgetEntry.Content
         if let picked = configuration.widget {
-            content = widgets.first { $0.id == picked.id }.map { .widget($0) } ?? .deleted
+            content = widgets.first { $0.id == picked.id }.map { .widget($0, PhoneWidgetPending.edits($0.id)) } ?? .deleted
         } else {
-            content = widgets.first.map { .widget($0) } ?? .empty
+            content = widgets.first.map { .widget($0, PhoneWidgetPending.edits($0.id)) } ?? .empty
         }
         return PhoneWidgetEntry(date: .now, content: content)
     }
@@ -93,8 +94,8 @@ private struct PhoneWidgetEntryView: View {
 
     var body: some View {
         switch entry.content {
-        case let .widget(widget):
-            PhoneWidgetContent(widget: widget, small: family == .systemSmall)
+        case let .widget(widget, edits):
+            PhoneWidgetContent(widget: widget, small: family == .systemSmall, interactive: true, edits: edits)
                 .widgetURL(widget.chatId.flatMap { URL(string: "commutator://chat/\($0)") })
         case .deleted:
             message("This widget was deleted.")

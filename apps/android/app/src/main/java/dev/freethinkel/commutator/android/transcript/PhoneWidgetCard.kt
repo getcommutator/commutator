@@ -105,5 +105,11 @@ private fun Preview(element: PhoneWidget.Element, text: Color, muted: Color) {
         is PhoneWidget.Element.Row -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             element.items.forEach { Box(Modifier.weight(1f)) { Preview(it, text, muted) } }
         }
+        // A preview: taps work on the Home Screen.
+        is PhoneWidget.Element.Button -> Text(element.label, color = text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        is PhoneWidget.Element.Counter -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(element.label, color = muted, fontSize = 14.sp, maxLines = 1)
+            Text("−  ${element.value}  +", color = text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
     }
 }

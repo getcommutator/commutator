@@ -899,6 +899,15 @@ public func FfiConverterTypeClientListener_lower(_ value: ClientListener) -> UIn
  */
 public protocol CoreClientProtocol: AnyObject, Sendable {
     
+    /**
+     * The person's checks and counts on one widget, as `PhoneWidgetEdits`
+     * JSON (`{id, items: [{element, item, text, done}], counters:
+     * [{element, label, value}]}`), sent to `device_id` (the widget's
+     * `deviceId`): how many still applied (an element the agent changed
+     * since is skipped). Absolute values: resending is harmless.
+     */
+    func applyPhoneWidgetEdits(deviceId: String, editsJson: String) async throws  -> UInt32
+    
     func archiveSession(chatId: String) throws 
     
     func archivedSessions()  -> [SessionRow]
@@ -1117,6 +1126,13 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
      * Mid-session ref switch (worktree retarget or `git checkout`).
      */
     func switchSessionRef(chatId: String, reference: RepoRef) async throws 
+    
+    /**
+     * A prompt or task button tapped, as `PhoneWidgetTap` JSON (`{id,
+     * element, item?, label}`), sent to `device_id`: the chat a prompt
+     * went to. The engine runs what the widget it keeps says.
+     */
+    func tapPhoneWidget(deviceId: String, tapJson: String) async throws  -> String?
     
     func unarchiveSession(chatId: String) throws 
     
@@ -1344,6 +1360,29 @@ public convenience init(config: CoreConfig, credentials: Credentials, listener: 
 
     
 
+    
+    /**
+     * The person's checks and counts on one widget, as `PhoneWidgetEdits`
+     * JSON (`{id, items: [{element, item, text, done}], counters:
+     * [{element, label, value}]}`), sent to `device_id` (the widget's
+     * `deviceId`): how many still applied (an element the agent changed
+     * since is skipped). Absolute values: resending is harmless.
+     */
+open func applyPhoneWidgetEdits(deviceId: String, editsJson: String)async throws  -> UInt32  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_apply_phone_widget_edits(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(editsJson)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_u32,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_u32,
+            freeFunc: ffi_commutator_mobile_rust_future_free_u32,
+            liftFunc: FfiConverterUInt32.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
     
 open func archiveSession(chatId: String)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
         uniffiCallStatus in
@@ -2054,6 +2093,27 @@ open func switchSessionRef(chatId: String, reference: RepoRef)async throws   {
             completeFunc: ffi_commutator_mobile_rust_future_complete_void,
             freeFunc: ffi_commutator_mobile_rust_future_free_void,
             liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * A prompt or task button tapped, as `PhoneWidgetTap` JSON (`{id,
+     * element, item?, label}`), sent to `device_id`: the chat a prompt
+     * went to. The engine runs what the widget it keeps says.
+     */
+open func tapPhoneWidget(deviceId: String, tapJson: String)async throws  -> String?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_tap_phone_widget(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(tapJson)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionString.lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -24538,6 +24598,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_commutator_mobile_checksum_method_clientlistener_on_event() != 45278) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_apply_phone_widget_edits() != 8510) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_commutator_mobile_checksum_method_coreclient_archive_session() != 7243) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -24698,6 +24761,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_switch_session_ref() != 3843) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_tap_phone_widget() != 8121) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_unarchive_session() != 45875) {

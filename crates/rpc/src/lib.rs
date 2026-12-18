@@ -455,6 +455,15 @@ pub mod methods {
     /// `{ownOnly?}` → a stream of `[PhoneWidget]`: this device's and (unless
     /// `ownOnly`) the account's other machines' it mirrors.
     pub const WATCH_PHONE_WIDGETS: &str = "WatchPhoneWidgets";
+    /// The person's checks and counts on a phone: `PhoneWidgetEdits`
+    /// (`targetDeviceId`: the widget's device) → `{applied}`. Never an
+    /// agent's.
+    pub const APPLY_PHONE_WIDGET_EDITS: &str = "ApplyPhoneWidgetEdits";
+    /// The person tapped a prompt or task button: `PhoneWidgetTap`
+    /// (`targetDeviceId`: the widget's device) → `{chatId?}`, the chat a
+    /// prompt went to. The engine reads the action off the widget it keeps.
+    /// Never an agent's.
+    pub const TAP_PHONE_WIDGET: &str = "TapPhoneWidget";
     /// An agent asks the person for a credential in its chat's live turn
     /// (`request_secret`): `{chatId, label, reason, url?, fields?,
     /// timeoutSecs?}` → `{id}`. The answer, sealed to this device, comes
@@ -1217,6 +1226,16 @@ mod tests {
             assert!(agent_allowed(method), "{method}");
             assert!(local_only(method), "{method}");
             assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
+        }
+    }
+
+    /// What a widget's taps do is the person's: an agent setting a widget
+    /// can't press its own buttons or check its own lists.
+    #[test]
+    fn phone_widget_taps_are_never_an_agents() {
+        for method in [methods::APPLY_PHONE_WIDGET_EDITS, methods::TAP_PHONE_WIDGET] {
+            assert!(!agent_allowed(method), "{method}");
+            assert!(!peer_refused(method, &serde_json::Value::Null), "{method}");
         }
     }
 

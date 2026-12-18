@@ -2626,6 +2626,9 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_FOLDERS
             | methods::GET_WORKTREE_SETTINGS
             | methods::SET_WORKTREE_SETTINGS
+            // A phone widget's taps go to the engine that keeps it.
+            | methods::APPLY_PHONE_WIDGET_EDITS
+            | methods::TAP_PHONE_WIDGET
             // Labs: which experimental tools this device's runs offer.
             | methods::GET_LABS_SETTINGS
             | methods::SET_LABS_SETTINGS
@@ -6198,6 +6201,48 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&serde_json::json!({ "id": id }))
             }
             methods::LIST_PHONE_WIDGETS => RpcReply::value(&self.phone_widgets()?.list()),
+            methods::APPLY_PHONE_WIDGET_EDITS => {
+                let edits: commutator_proto::PhoneWidgetEdits = parse_params(params)?;
+                let applied = self.phone_widgets()?.apply_edits(&edits).map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({ "applied": applied }))
+            }
+            methods::TAP_PHONE_WIDGET => {
+                let tap: commutator_proto::PhoneWidgetTap = parse_params(params)?;
+                let widget = self
+                    .phone_widgets()?
+                    .get(&tap.id)
+                    .ok_or_else(|| RpcError::Failed("That widget was deleted".into()))?;
+                // What the button does is the saved widget's, never the phone's to say.
+                let action = widget
+                    .button(tap.element, tap.item, &tap.label)
+                    .cloned()
+                    .ok_or_else(|| RpcError::Failed("That button changed since it was tapped".into()))?;
+                match action {
+                    commutator_proto::PhoneWidgetAction::Prompt { text } => {
+                        let chat = widget
+                            .chat_id
+                            .ok_or_else(|| RpcError::Failed("This widget has no chat to send to".into()))?;
+                        self.doc_host
+                            .queue_message_with_config(&chat, &text, Vec::new(), false, Vec::new(), None)
+                            .map_err(|e| RpcError::Failed(e.to_string()))?;
+                        RpcReply::value(&serde_json::json!({ "chatId": chat }))
+                    }
+                    commutator_proto::PhoneWidgetAction::RunTask { task_id } => {
+                        let store = self
+                            .automations
+                            .clone()
+                            .ok_or_else(|| RpcError::Failed("Automations aren't available here".into()))?;
+                        store
+                            .run_now(self, &self.workspace, self.doc_host.device_id(), &task_id)
+                            .await
+                            .map_err(RpcError::Failed)?;
+                        RpcReply::value(&serde_json::json!({}))
+                    }
+                    commutator_proto::PhoneWidgetAction::Url { .. } => {
+                        return Err(RpcError::BadParams("a link button opens on the phone".into()));
+                    }
+                }
+            }
             methods::REQUEST_SECRET => {
                 let p: RequestSecretParams = parse_params(params)?;
                 if !self.sessions.turn_in_flight(&p.chat_id) {

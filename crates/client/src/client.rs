@@ -649,6 +649,33 @@ impl Client {
         lock(&self.inner.phone_widgets).clone()
     }
 
+    /// A phone's checks and counts on one widget (`PhoneWidgetEdits` JSON),
+    /// for `device_id`'s engine that keeps it: how many still applied.
+    pub async fn apply_phone_widget_edits(&self, device_id: &str, edits_json: &str) -> Result<u32> {
+        let edits: commutator_proto::PhoneWidgetEdits =
+            serde_json::from_str(edits_json).map_err(|e| ClientError::HostError(e.to_string()))?;
+        let value = self.phone_widget_rpc(device_id, commutator_rpc::methods::APPLY_PHONE_WIDGET_EDITS, &edits).await?;
+        Ok(value["applied"].as_u64().unwrap_or(0) as u32)
+    }
+
+    /// A prompt or task button tapped (`PhoneWidgetTap` JSON): the chat a
+    /// prompt went to.
+    pub async fn tap_phone_widget(&self, device_id: &str, tap_json: &str) -> Result<Option<String>> {
+        let tap: commutator_proto::PhoneWidgetTap =
+            serde_json::from_str(tap_json).map_err(|e| ClientError::HostError(e.to_string()))?;
+        let value = self.phone_widget_rpc(device_id, commutator_rpc::methods::TAP_PHONE_WIDGET, &tap).await?;
+        Ok(value["chatId"].as_str().map(str::to_owned))
+    }
+
+    async fn phone_widget_rpc(&self, device_id: &str, method: &str, params: &impl serde::Serialize) -> Result<serde_json::Value> {
+        if self.inner.is_demo() {
+            return Err(ClientError::Unsupported("phone widgets in Demo mode".into()));
+        }
+        let mut params = serde_json::to_value(params).map_err(|e| ClientError::HostError(e.to_string()))?;
+        params["targetDeviceId"] = device_id.into();
+        self.inner.host_rpc(device_id, method, params).await
+    }
+
     /// The chat's run configuration (harness/model/effort/options/sandbox).
     pub fn session_config(&self, chat_id: &str) -> Option<ChatConfig> {
         self.inner.workspace.chat(chat_id).and_then(|c| c.config)
