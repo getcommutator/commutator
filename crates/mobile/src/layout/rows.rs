@@ -87,6 +87,8 @@ pub(crate) struct UserBubble {
     /// A guest's name, from the message's leading guest chip: a badge
     /// centred on the bubble's top-left corner, as on the desktop.
     pub guest: Option<PText>,
+    /// That guest's photo, when they joined signed in.
+    pub guest_picture: Option<String>,
     pub text: PText,
     pub images: Vec<String>,
     /// Non-image attachments (desktop-sent ZIPs, docs): icon asset + name.
@@ -706,6 +708,7 @@ impl RowBuilder {
         let body = commutator_proto::attachment_mentions::attachment_mention_prompt(shown);
         let (msize, mlh) = TYPE.small;
         let mstyle = ctx.typo.style(Family::Sans, Weight::Medium, false, msize);
+        let guest_picture = lead.as_ref().and_then(|m| m.picture.clone());
         let guest = lead.map(|m| prepare_plain(ctx, &m.name, mstyle, ctx.typo.px(mlh), ColorRole::TextSecondary, WhiteSpace::Pre));
         // Only images go to image widgets; other files (desktop-sent ZIPs)
         // get a name pill, never an image load.
@@ -739,6 +742,7 @@ impl RowBuilder {
             content: Content::User(UserBubble {
                 sender,
                 guest,
+                guest_picture,
                 text,
                 images,
                 files,
@@ -1423,7 +1427,10 @@ fn place_user(u: &UserBubble, px: Px, x: f32, y: f32, cw: f32, out: Option<&mut 
             let gy = by - bh / 2.0;
             out.fill(gx, gy, bw, bh, bh / 2.0, ColorRole::UserBubble);
             out.hairline(gx, gy, bw, bh, bh / 2.0, ColorRole::Rule);
-            let icon = WidgetKind::Icon { name: "person".to_owned(), color: ColorRole::TextSecondary };
+            let icon = match &u.guest_picture {
+                Some(url) => WidgetKind::Avatar { url: url.clone() },
+                None => WidgetKind::Icon { name: "person".to_owned(), color: ColorRole::TextSecondary },
+            };
             out.widget(icon, (gx + px.v(6.0), gy + (bh - badge_icon) / 2.0, badge_icon, badge_icon), None);
             place_text_lines(g, gx + px.v(6.0) + badge_icon + px.v(4.0), gy + (bh - g.lh) / 2.0, name_w, 1, px, out);
         }

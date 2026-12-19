@@ -114,6 +114,8 @@ private fun Widget(state: TranscriptState, model: RowModel, w: Widget, palette: 
             )
         }
         is WidgetKind.Image -> RemoteImage(kind.reference, w, actions) { state.uploadProgress }
+        // A guest's photo on their badge.
+        is WidgetKind.Avatar -> dev.freethinkel.commutator.android.ui.Avatar(kind.url, minOf(w.w, w.h).dp)
         WidgetKind.Spinner -> CircularProgressIndicator(Modifier.fillMaxSize().padding(1.dp), strokeWidth = 1.5.dp, color = Color(palette[ColorRole.TEXT_TERTIARY]))
         is WidgetKind.Working -> WorkingIndicator(kind.sinceMs, kind.streaming, palette)
         is WidgetKind.Detail -> Tap("${kind.title} details") { actions.showText(kind.title, w.payload ?: "", true) }

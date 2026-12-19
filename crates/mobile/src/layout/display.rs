@@ -308,6 +308,9 @@ pub enum WidgetKind {
     ToolStatus { running: bool, failed: bool },
     /// A remote image to load into the rect (generated images, attachments).
     Image { reference: String },
+    /// A person's round photo from an https URL (a guest who joined signed
+    /// in); the painter shows a plain circle until it loads, or if it can't.
+    Avatar { url: String },
     /// Working indicator at the tail of a live turn. The painter ticks the
     /// elapsed label itself so time never forces a relayout.
     Working { since_ms: Option<i64>, streaming: bool },

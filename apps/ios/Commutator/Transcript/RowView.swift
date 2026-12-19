@@ -332,6 +332,15 @@ final class RowView: UIView {
                     uploadRings.append(ring)
                 }
                 view = iv
+            case let .avatar(url):
+                // A guest's photo on their badge: a plain circle until it loads.
+                let iv = UIImageView()
+                iv.contentMode = .scaleAspectFill
+                iv.clipsToBounds = true
+                iv.layer.cornerRadius = min(rect.width, rect.height) / 2
+                iv.backgroundColor = Palette.chip
+                Task { @MainActor [weak iv] in iv?.image = await AvatarView.menuImage(url, name: "") }
+                view = iv
             case .spinner:
                 view = StatusGlyph(.spinner)
             case let .working(sinceMs, streaming):

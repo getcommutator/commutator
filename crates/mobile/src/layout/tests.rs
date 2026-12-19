@@ -214,6 +214,17 @@ fn a_guests_name_is_a_badge_on_the_bubbles_corner() {
 }
 
 #[test]
+fn a_signed_in_guests_badge_shows_their_photo() {
+    let mut w = worker(390.0);
+    let text = commutator_proto::guest_mentions::guest_message("Ann", Some("https://x.test/ann.png"), "hi there");
+    w.input = debug_input(vec![DebugEntry { id: "u".into(), user: true, text, streaming: false }], false);
+    let frame = w.pass();
+    let d = frame.display(0).unwrap();
+    assert!(d.widgets.iter().any(|w| matches!(&w.kind, display::WidgetKind::Avatar { url } if url == "https://x.test/ann.png")));
+    assert!(!d.widgets.iter().any(|w| matches!(&w.kind, display::WidgetKind::Icon { name, .. } if name == "person")));
+}
+
+#[test]
 fn messages_the_agent_sent_show_as_one_line_naming_the_recipient() {
     let tool = |id: &str, name: &str, input: serde_json::Value| MessagePart::Tool {
         id: id.into(),

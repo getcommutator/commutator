@@ -939,7 +939,7 @@ private fun RemoteImage(url: String, alt: String, modifier: Modifier, linkStyle:
 
 /** A person's picture, fetched once per process; a tinted circle until then. */
 @Composable
-private fun Avatar(url: String?, size: Dp) {
+internal fun Avatar(url: String?, size: Dp) {
     val image by produceState(url?.let { avatars.get(it) }, url) {
         if (url == null || value != null) return@produceState
         value = withContext(Dispatchers.IO) {
