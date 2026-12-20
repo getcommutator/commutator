@@ -136,7 +136,8 @@ actions!(
         NextSession,
         PrevSession,
         ArchiveSession,
-        OpenChatWindow
+        OpenChatWindow,
+        OpenNextWaitingChat
     ]
 );
 
@@ -275,6 +276,50 @@ const PANE_RESIZE_HITBOX_TOP: f32 = Theme::TITLEBAR_HEIGHT;
 /// backgrounds with it — see [`Shell::window_corner_radius`].
 pub(crate) const LINUX_WINDOW_CORNER_RADIUS: f32 = 10.0;
 const TERMINAL_RESIZE_HITBOX_HEIGHT: f32 = 10.0;
+
+/// The chat ⌘⇧J opens from `(id, status)` rows in sidebar order: the most
+/// urgent kind present (question, failure, unseen finish), its first row after
+/// `active` so repeated presses cycle through that kind.
+fn next_waiting_chat(
+    rows: &[(String, commutator_proto::ChatIndicator)],
+    active: &str,
+) -> Option<String> {
+    use commutator_proto::ChatIndicator::{AwaitingInput, Completed, Errored};
+    let kind = [AwaitingInput, Errored, Completed]
+        .into_iter()
+        .find(|kind| rows.iter().any(|(id, status)| status == kind && id != active))?;
+    let ids: Vec<&String> = rows
+        .iter()
+        .filter(|(_, status)| *status == kind)
+        .map(|(id, _)| id)
+        .collect();
+    let after = ids.iter().position(|id| *id == active).map_or(0, |ix| ix + 1);
+    ids.into_iter().cycle().skip(after).find(|id| *id != active).cloned()
+}
+
+#[cfg(test)]
+#[test]
+fn next_waiting_chat_prefers_questions_and_cycles() {
+    use commutator_proto::ChatIndicator::*;
+    let rows: Vec<(String, _)> = [
+        ("a", Completed),
+        ("b", AwaitingInput),
+        ("c", Idle),
+        ("d", AwaitingInput),
+        ("e", Errored),
+    ]
+    .into_iter()
+    .map(|(id, status)| (id.to_string(), status))
+    .collect();
+    let next = |active| next_waiting_chat(&rows, active);
+    assert_eq!(next("c").as_deref(), Some("b"));
+    assert_eq!(next("b").as_deref(), Some("d"));
+    assert_eq!(next("d").as_deref(), Some("b"));
+    // The only question is open: the failure comes next.
+    let rows = &rows[2..];
+    assert_eq!(next_waiting_chat(rows, "d").as_deref(), Some("e"));
+    assert_eq!(next_waiting_chat(&rows[..1], "c"), None);
+}
 
 fn stable_panel_content_width(target: f32, transition: Option<(f32, f32)>) -> f32 {
     transition.map(|(from, to)| from.max(to)).unwrap_or(target)
@@ -540,6 +585,8 @@ pub fn apply_keymap(
         // Fixed: ⌘K summons the command palette.
         // Pressing it again dismisses.
         KeyBinding::new(&platform_combo("mod-k"), ToggleCommandPalette, None),
+        // ponytail: fixed like ⌘K; add a ShortcutId if people want to rebind it.
+        KeyBinding::new(&platform_combo("mod-shift-j"), OpenNextWaitingChat, None),
         KeyBinding::new(
             &valid_or_default(&keymap.open_model_picker, "mod-/"),
             OpenModelPicker,
@@ -6836,6 +6883,33 @@ impl Shell {
         };
         // Same path a click on that row takes.
         self.open_chat(chat_id, cx);
+    }
+
+    /// ⌘⇧J: open the next chat that needs the person — a question first, then
+    /// a failure, then an unseen finish — in sidebar order, cycling past the
+    /// open one. Nothing waiting does nothing.
+    pub(super) fn open_next_waiting_chat(&mut self, cx: &mut Context<Self>) {
+        let mut order = self.sidebar_visible_order(cx);
+        let state = self.state.read(cx);
+        let now = Utc::now();
+        // Rows of folded groups still count.
+        let rest: Vec<String> = state
+            .sidebar_chats(now, self.settings.space_filter.as_deref())
+            .into_iter()
+            .map(|(_, chat)| chat.id.clone())
+            .filter(|id| !order.contains(id))
+            .collect();
+        order.extend(rest);
+        let statuses: Vec<(String, commutator_proto::ChatIndicator)> = order
+            .into_iter()
+            .filter_map(|id| {
+                let chat = state.chats.iter().find(|chat| chat.id == id)?;
+                Some((id, state.display_status_for(chat, now)))
+            })
+            .collect();
+        if let Some(id) = next_waiting_chat(&statuses, &self.active_chat) {
+            self.open_chat(id, cx);
+        }
     }
 
     /// Whether an overlay that owns the keyboard is up — the add-space
@@ -13976,6 +14050,15 @@ impl Render for Shell {
             // it. The MODEL menu advertises these same slots on its rows and
             // this matched binding beats its key handler to the dispatch —
             // forward the slot instead of eating it.
+            .on_action(cx.listener(|this, _: &OpenNextWaitingChat, _, cx| {
+                if this.overlay_owns_keyboard(cx) {
+                    return;
+                }
+                if this.thread_window {
+                    return crate::dispatch_in_main_window(OpenNextWaitingChat.boxed_clone(), cx);
+                }
+                this.open_next_waiting_chat(cx)
+            }))
             .on_action(cx.listener(|this, jump: &JumpSession, _, cx| {
                 // An open model menu — the main composer's or a side
                 // chat's — takes the digit as its model shortcut.

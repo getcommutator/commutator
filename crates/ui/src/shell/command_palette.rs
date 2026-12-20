@@ -255,10 +255,16 @@ enum Command {
     Theme(AppearanceMode),
     ArchiveThread,
     OpenThreadWindow,
+    NextWaitingChat,
+    /// One Settings section, offered once something is typed.
+    SettingsPage(SettingsSection),
 }
 
 impl Command {
-    fn label(&self) -> &'static str {
+    fn label(&self) -> SharedString {
+        if let Self::SettingsPage(section) = self {
+            return format!("Settings: {}", section.label()).into();
+        }
         match self {
             Self::NewChat => "New chat",
             Self::NewProject => "New project",
@@ -268,7 +274,10 @@ impl Command {
             Self::Theme(AppearanceMode::Dark) => "Switch to dark theme",
             Self::ArchiveThread => "Archive thread",
             Self::OpenThreadWindow => "Open thread in new window",
+            Self::NextWaitingChat => "Next chat waiting for you",
+            Self::SettingsPage(_) => unreachable!(),
         }
+        .into()
     }
 
     fn icon(&self) -> &'static str {
@@ -279,6 +288,8 @@ impl Command {
             Self::Theme(mode) => mode.icon(),
             Self::ArchiveThread => icons::ARCHIVE_MINIMALISTIC,
             Self::OpenThreadWindow => icons::LUCIDE_SQUARE_ARROW_OUT_UP_RIGHT,
+            Self::NextWaitingChat => icons::BELL,
+            Self::SettingsPage(_) => icons::SETTINGS,
         }
     }
 }
@@ -374,7 +385,14 @@ fn commands_for(query: &str, is_dark: bool, can_archive: bool) -> Vec<Command> {
     ]
     .into_iter()
     .chain(can_archive.then_some(Command::ArchiveThread))
-    .filter(|command| matches_query(query, command.label()))
+    .chain([Command::NextWaitingChat])
+    .chain(
+        SettingsSection::ALL
+            .into_iter()
+            .filter(|section| !query.is_empty() && section.visible_in_nav())
+            .map(Command::SettingsPage),
+    )
+    .filter(|command| matches_query(query, &command.label()))
     .collect()
 }
 
@@ -647,7 +665,7 @@ impl Shell {
         let can_open_window = !self.thread_window && self.state.read(cx).selected_chat.is_some();
         let commands = |section| {
             let window = Command::OpenThreadWindow;
-            let window = (can_open_window && matches_query(&query, window.label())).then_some(window);
+            let window = (can_open_window && matches_query(&query, &window.label())).then_some(window);
             PaletteSection::new(
                 section,
                 commands_for(&query, Theme::of(cx).appearance.is_dark(), can_archive)
@@ -889,6 +907,8 @@ impl Shell {
             RowKind::Command(Command::Theme(_)) => unreachable!(),
             RowKind::Command(Command::ArchiveThread) => self.archive_selected_chat(cx),
             RowKind::Command(Command::OpenThreadWindow) => self.open_selected_chat_window(cx),
+            RowKind::Command(Command::NextWaitingChat) => self.open_next_waiting_chat(cx),
+            RowKind::Command(Command::SettingsPage(section)) => self.open_settings(section, cx),
             RowKind::Chat(id) => self.open_chat(id, cx),
             RowKind::File { path, is_dir } => {
                 self.open_palette_path(path, is_dir, None, window, cx)
@@ -939,7 +959,8 @@ impl Shell {
             Command::Settings => return Some(crate::settings::badge_combo("mod-,")),
             Command::ArchiveThread => ShortcutId::ArchiveSession,
             Command::OpenThreadWindow => ShortcutId::OpenChatWindow,
-            Command::Theme(_) => return None,
+            Command::NextWaitingChat => return Some(crate::settings::badge_combo("mod-shift-j")),
+            Command::Theme(_) | Command::SettingsPage(_) => return None,
         };
         let combo = self.settings.keymap.get(id);
         let valid = Keystroke::parse(&platform_combo(combo)).is_ok();
@@ -968,7 +989,7 @@ impl Shell {
                     .id(("command-action", ix))
                     .rounded(px(popover::PALETTE_ITEM_RADIUS))
                     .role(gpui::Role::Button)
-                    .aria_label(label)
+                    .aria_label(label.clone())
                     .min_h(px(30.0))
                     .py(px(4.0))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1786,7 +1807,10 @@ mod tests {
         assert!(!commands_for("archive", true, false).contains(&Command::ArchiveThread));
         assert_eq!(
             commands_for("archive", true, true),
-            vec![Command::ArchiveThread]
+            vec![
+                Command::ArchiveThread,
+                Command::SettingsPage(SettingsSection::Archived)
+            ]
         );
     }
 
@@ -2799,16 +2823,25 @@ mod tests {
                 Command::NewChat,
                 Command::NewProject,
                 Command::Settings,
-                Command::Theme(AppearanceMode::Light)
+                Command::Theme(AppearanceMode::Light),
+                Command::NextWaitingChat,
             ]
         );
         assert_eq!(
             commands_for("new", true, false),
             vec![Command::NewChat, Command::NewProject]
         );
+        // A typed query reaches every Settings section.
+        let settings = commands_for("settings", true, false);
+        assert_eq!(settings[0], Command::Settings);
+        assert!(settings.contains(&Command::SettingsPage(SettingsSection::Mcp)));
         assert_eq!(
-            commands_for("settings", true, false),
-            vec![Command::Settings]
+            commands_for("mcp", true, false),
+            vec![Command::SettingsPage(SettingsSection::Mcp)]
+        );
+        assert_eq!(
+            commands_for("waiting", true, false),
+            vec![Command::NextWaitingChat]
         );
         assert_eq!(
             commands_for("theme", true, false),
