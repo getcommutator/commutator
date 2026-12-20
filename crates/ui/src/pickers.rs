@@ -1517,14 +1517,33 @@ impl Pickers {
         } else {
             (access_icon(mode), mode.label())
         };
-        let chip = self.footer_chip(
-            PickerKind::Access,
-            "picker-access",
-            icon_path,
-            SharedString::from(label),
-            theme,
-            cx,
-        );
+        // Full access runs everything unasked: it wears the warning color, so
+        // it never passes for one of the quieter modes.
+        let chip = if !plan && mode == AccessMode::FullAccess {
+            let leading = crate::icons::icon(icon_path)
+                .size(px(12.0))
+                .flex_none()
+                .text_color(theme.warning)
+                .into_any_element();
+            self.footer_chip_with(
+                PickerKind::Access,
+                "picker-access",
+                leading,
+                SharedString::from(label),
+                theme,
+                cx,
+            )
+            .text_color(theme.warning)
+        } else {
+            self.footer_chip(
+                PickerKind::Access,
+                "picker-access",
+                icon_path,
+                SharedString::from(label),
+                theme,
+                cx,
+            )
+        };
         Some(if end {
             attach_overlay_end(chip, &mut overlay, PickerKind::Access, "access-popover", closing)
         } else {

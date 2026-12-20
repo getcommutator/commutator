@@ -26,7 +26,9 @@ impl OffsetMap {
             if displayed < shown.start {
                 break;
             }
-            if displayed < shown.end {
+            // A hidden span (a bare link's scheme) maps to its start, so
+            // copying from the link's first shown character keeps it.
+            if displayed < shown.end || (shown.is_empty() && displayed == shown.start) {
                 return original.start;
             }
             shift = original.end as isize - shown.end as isize;
@@ -115,6 +117,18 @@ pub fn truncate(
         if super::links::LinkTarget::new("", url).navigation.is_err() {
             continue;
         }
+        // A bare link shows without its scheme: the wrapper may break between
+        // the two slashes of `https://`, and the hover card names the full
+        // destination anyway.
+        let mut range = range.clone();
+        if &flat.text[range.clone()] == url.as_str()
+            && let Some(scheme) = ["https://", "http://"]
+                .into_iter()
+                .find(|scheme| url.starts_with(scheme) && url.len() > scheme.len())
+        {
+            omissions.push((range.start..range.start + scheme.len(), ""));
+            range.start += scheme.len();
+        }
         let label = &flat.text[range.clone()];
         let runs = slice_runs(&flat.runs, range.clone());
         if measure(label, &runs) <= width {
@@ -147,19 +161,21 @@ pub fn truncate(
         let prefix = boundaries[low.saturating_sub(1)];
         // Never make a short label longer just to show an ellipsis.
         if range.end - (range.start + prefix) > '…'.len_utf8() {
-            omissions.push(range.start + prefix..range.end);
+            omissions.push((range.start + prefix..range.end, "…"));
         }
     }
     let mut text = String::new();
     let mut runs = Vec::new();
     let mut offsets = OffsetMap::default();
     let mut at = 0;
-    for omitted in omissions {
+    for (omitted, shown) in omissions {
         text.push_str(&flat.text[at..omitted.start]);
         runs.extend(slice_runs(&flat.runs, at..omitted.start));
         let start = text.len();
-        text.push('…');
-        runs.push(ellipsis_run(flat, omitted.clone()));
+        if !shown.is_empty() {
+            text.push_str(shown);
+            runs.push(ellipsis_run(flat, omitted.clone()));
+        }
         at = omitted.end;
         offsets.omissions.push((omitted, start..text.len()));
     }
@@ -882,6 +898,40 @@ mod tests {
             map.displayed_range(omission.0.start + 1..omission.0.end - 1),
             omission.1
         );
+    }
+    #[test]
+    fn bare_links_hide_their_scheme_but_copy_it() {
+        let url = "https://unicode.org/reports/tr29";
+        let bare = InlineRun {
+            text: url.into(),
+            style: InlineStyle {
+                link: Some(url.into()),
+                ..Default::default()
+            },
+        };
+        let flat = flatten_runs(
+            &[
+                InlineRun {
+                    text: "See ".into(),
+                    style: Default::default(),
+                },
+                bare,
+            ],
+            &Theme::dark(),
+            false,
+        );
+        let shown = truncate(&flat, 1000., measured);
+        assert_eq!(shown.text.as_ref(), "See unicode.org/reports/tr29");
+        assert_eq!(&shown.text[shown.links[0].0.clone()], "unicode.org/reports/tr29");
+        let map = &shown.original.as_ref().unwrap().offsets;
+        let range = &shown.links[0].0;
+        assert_eq!(&flat.text[map.original(range.start)..map.original(range.end)], url);
+        // Narrow: the scheme goes, then the tail folds into an ellipsis.
+        let narrow = truncate(&flat, 10., measured);
+        assert_eq!(&narrow.text[narrow.links[0].0.clone()], "unicode.o…");
+        // A labeled link keeps its text.
+        let labeled = flatten_runs(&[link("https://example.com")], &Theme::dark(), false);
+        assert_eq!(truncate(&labeled, 1000., measured).text, labeled.text);
     }
     #[test]
     fn widening_and_streaming_recompute_presentation_without_stale_offsets() {

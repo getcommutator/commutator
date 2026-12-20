@@ -6501,11 +6501,14 @@ impl Shell {
             return None;
         }
         let now = Utc::now();
+        // Pinned chats have their own rows, status included, above.
+        let pins = self.active_sidebar_pins(cx);
         let (chats, selected) = {
             let state = self.state.read(cx);
             let mut chats: Vec<_> = state
                 .sidebar_chats(now, self.settings.space_filter.as_deref())
                 .into_iter()
+                .filter(|(_, chat)| !pins.contains(&chat.id))
                 .map(|(status, chat)| {
                     let place = sidebar_worktree_group(state, &self.settings.worktree_names, self.settings.sidebar_show_devices, chat).1;
                     (status, chat.clone(), place)
