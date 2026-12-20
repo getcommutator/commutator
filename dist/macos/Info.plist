@@ -45,6 +45,10 @@
     </array>
     <key>LSMinimumSystemVersion</key>
     <string>12.0</string>
+    <!-- Agents' commands (python/bleak, …) run under the engine; TCC blames
+         this bundle and aborts them without this key. -->
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Commutator lets agents and the commands they run use Bluetooth, for example to talk to your devices.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Commutator uses your microphone for on-device dictation and for voice sessions you start. Voice sessions stream your audio to OpenAI through your ChatGPT-authenticated Codex account.</string>
     <!-- macOS 26 attaches one-time-code AutoFill (a SafariPlatformSupport
