@@ -34,7 +34,10 @@ static ALLOC: allocator::Allocator = allocator::Allocator;
 pub fn engine_config_from_env() -> commutator_engine::EngineConfig {
     // (Every way an engine starts here resolves its configuration first.)
     #[cfg(target_os = "macos")]
-    commutator_engine::heap::set_trim(allocator::trim);
+    {
+        commutator_engine::heap::set_trim(allocator::trim);
+        allocator::trim_periodically();
+    }
     commutator_engine::EngineConfig {
         data_dir: paths::data_dir(),
         ipc_port: commutator_cli::ipc_port_from_env(),

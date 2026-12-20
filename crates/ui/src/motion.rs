@@ -152,12 +152,23 @@ impl ActivityPulse {
     }
 }
 
+/// Loaders that stay up for a whole agent turn run at 15Hz, like
+/// [`activity_pulse_slow`]. Each tick costs a whole-window frame, not just
+/// the spinner's: gpui dirties every ancestor of a notified view, and the
+/// sidebar and the shell read each other, so at 30Hz one Working chat kept
+/// the shell, sidebar and transcript rendering 30 times a second (~30% CPU).
 pub fn activity_pulse(view: EntityId, cx: &mut App) -> ActivityPulse {
-    activity_pulse_every(view, 1, cx)
+    activity_pulse_every(view, LONG_RUNNING_STRIDE, cx)
 }
 
+/// The stride of animations that run for a whole agent turn (loaders, the
+/// active tool group's shimmer): 15Hz. One shared stride keeps them on the
+/// same ticks; two different strides would together fire more often than
+/// either.
+pub const LONG_RUNNING_STRIDE: u64 = 2;
+
 pub fn activity_pulse_slow(view: EntityId, cx: &mut App) -> ActivityPulse {
-    activity_pulse_every(view, 2, cx)
+    activity_pulse_every(view, LONG_RUNNING_STRIDE, cx)
 }
 
 fn activity_pulse_every(view: EntityId, stride: u64, cx: &mut App) -> ActivityPulse {
@@ -196,7 +207,7 @@ pub fn pulse_lease(view: EntityId, cx: &mut App) {
     pulse_lease_every(view, 1, cx);
 }
 
-fn pulse_lease_every(view: EntityId, stride: u64, cx: &mut App) {
+pub(crate) fn pulse_lease_every(view: EntityId, stride: u64, cx: &mut App) {
     if cx.reduce_motion() {
         return;
     }

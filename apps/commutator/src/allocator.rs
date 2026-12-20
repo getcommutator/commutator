@@ -50,6 +50,28 @@ pub fn trim() {
     unsafe { libmimalloc_sys::mi_collect(true) };
 }
 
+/// How often [`trim_periodically`] collects.
+const TRIM_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// [`trim`] once a minute, for as long as the process runs (started once).
+/// tokio's blocking pool retires a thread after 10s idle, and everything that
+/// thread allocated is abandoned with it: freeing it later from another
+/// thread doesn't return it to the system until a forced collect. The engine
+/// runs its SQLite and file work there, so the abandoned pages piled up —
+/// 310 MB of heap after a day, 36 MB of it resident.
+pub fn trim_periodically() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        // ponytail: fixed period, no idle detection; a collect is cheap next to a minute.
+        let _ = std::thread::Builder::new()
+            .name("heap-trim".into())
+            .spawn(|| loop {
+                std::thread::sleep(TRIM_EVERY);
+                trim();
+            });
+    });
+}
+
 unsafe impl GlobalAlloc for Allocator {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
