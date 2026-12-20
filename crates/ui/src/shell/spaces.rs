@@ -2600,6 +2600,23 @@ struct ActiveChatRow {
 
 /// The Agents panel's order (t3code's): what waits on you, then finished
 /// and not seen, then under way, then the rest. Latest first within each.
+/// Two same-named projects on one device: the folder each sits in
+/// (`~/work/app` → `work`), the shortest thing that tells them apart.
+/// ponytail: equal parent folders still tie; show more of the path if that turns up.
+fn project_place_hint(path: &str) -> String {
+    let mut parts = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
+    parts.next();
+    parts.next().filter(|part| !part.is_empty()).unwrap_or(path).to_string()
+}
+
+#[test]
+fn project_place_hint_names_the_parent_folder() {
+    assert_eq!(project_place_hint("/Users/me/work/app"), "work");
+    assert_eq!(project_place_hint("/Users/me/Developers/app/"), "Developers");
+    assert_eq!(project_place_hint(r"C:\src\app"), "src");
+    assert_eq!(project_place_hint("/app"), "/app");
+}
+
 fn agents_rank(status: ChatIndicator) -> u8 {
     match status {
         ChatIndicator::AwaitingInput | ChatIndicator::Errored => 0,
@@ -7917,6 +7934,36 @@ impl Shell {
                 })
                 .collect()
         };
+        // Project rows that share a name: each says where it lives.
+        let project_suffixes: HashMap<String, String> = {
+            let state = self.state.read(cx);
+            let roots: Vec<(&String, &String, &commutator_proto::Space)> = sections
+                .iter()
+                .zip(&section_chains)
+                .filter(|(_, chain)| chain.len() <= 1)
+                .filter_map(|((group, _), _)| {
+                    let (key, label) = group.as_ref()?;
+                    Some((key, label, project_spaces.get(key)?))
+                })
+                .collect();
+            let same_name =
+                |label: &String| roots.iter().filter(|(_, l, _)| *l == label).collect::<Vec<_>>();
+            roots
+                .iter()
+                .filter(|(_, label, _)| same_name(label).len() > 1)
+                .map(|(key, label, space)| {
+                    let one_device = same_name(label)
+                        .iter()
+                        .all(|(_, _, other)| other.device_id == space.device_id);
+                    let suffix = if one_device {
+                        project_place_hint(&space.path)
+                    } else {
+                        state.device_name(&space.device_id).unwrap_or("Unknown device").to_string()
+                    };
+                    ((*key).clone(), suffix)
+                })
+                .collect()
+        };
         // A folded outer group counts the chats of the groups nested in it.
         let mut nested_counts: HashMap<String, usize> = HashMap::new();
         for (group, rows) in &sections {
@@ -8049,9 +8096,13 @@ impl Shell {
                                 .unwrap_or("Unknown device")
                                 .to_string()
                         });
+                    let label = match project_suffixes.get(key).filter(|_| depth == 0) {
+                        Some(suffix) => format!("{label} · {suffix}"),
+                        None => label.clone(),
+                    };
                     let row = self.render_project_tree_row(
                         key,
-                        device_label.as_deref().unwrap_or(label),
+                        device_label.as_deref().unwrap_or(&label),
                         &rows,
                         depth,
                         first,
