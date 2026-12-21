@@ -738,6 +738,9 @@ pub struct AppState {
     /// canvas always reopens where the user left it.
     pub(crate) canvas_target: Option<CanvasTarget>,
     pub selected_chat: Option<String>,
+    /// Chats in the order they were last opened, newest first (Ctrl+Tab).
+    /// In memory only: a fresh launch starts from the boot selection.
+    pub(crate) chat_mru: Vec<String>,
     /// Boot auto-select happened (or a manual selection superseded it).
     pub auto_selected: bool,
     /// First chats / spaces watch frame has landed — device-local state that
@@ -915,6 +918,7 @@ impl AppState {
             selected_device: None,
             canvas_target: None,
             selected_chat: None,
+            chat_mru: Vec::new(),
             transcript: Vec::new(),
             queue: Vec::new(),
             context_usage: None,
@@ -3118,6 +3122,10 @@ impl AppState {
                         .detach();
                 }
             }
+        }
+        if let Some(id) = &chat_id {
+            self.chat_mru.retain(|c| c != id);
+            self.chat_mru.insert(0, id.clone());
         }
         self.selected_chat = chat_id.clone();
         self.auto_selected = true;

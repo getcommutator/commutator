@@ -137,7 +137,11 @@ actions!(
         PrevSession,
         ArchiveSession,
         OpenChatWindow,
-        OpenNextWaitingChat
+        OpenNextWaitingChat,
+        /// Glide the open chat to the prompt above.
+        PrevTurn,
+        /// Glide the open chat to the prompt below.
+        NextTurn
     ]
 );
 
@@ -587,6 +591,9 @@ pub fn apply_keymap(
         KeyBinding::new(&platform_combo("mod-k"), ToggleCommandPalette, None),
         // ponytail: fixed like ⌘K; add a ShortcutId if people want to rebind it.
         KeyBinding::new(&platform_combo("mod-shift-j"), OpenNextWaitingChat, None),
+        // ponytail: fixed too (T3's thread.previousTurn/nextTurn ship unbound).
+        KeyBinding::new(&platform_combo("mod-alt-up"), PrevTurn, None),
+        KeyBinding::new(&platform_combo("mod-alt-down"), NextTurn, None),
         KeyBinding::new(
             &valid_or_default(&keymap.open_model_picker, "mod-/"),
             OpenModelPicker,
@@ -2087,6 +2094,8 @@ pub struct Shell {
     /// deactivation clears it, so a chip cannot stick after an app switch
     /// swallows the key-up.
     pub(super) jump_hints: bool,
+    /// Ctrl+Tab while its modifier is held: see [`tabs::RecentCycle`].
+    pub(super) recent_cycle: Option<tabs::RecentCycle>,
     /// Lazy panes: no entity (and no RPC) until first opened.
     terminal: Option<Entity<TerminalPanel>>,
     /// Last resolved layout, for drag anchors and matching transcript clearance.
@@ -2667,6 +2676,7 @@ impl Shell {
             sidebar_reveal_motions: std::collections::HashSet::new(),
             sidebar_disclosure_motion: std::collections::HashMap::new(),
             jump_hints: false,
+            recent_cycle: None,
             terminal: None,
             right_terminal: None,
             right_plus: popover::Popup::default(),
@@ -6939,6 +6949,9 @@ impl Shell {
     /// Only a visibility change repaints; modifier traffic is otherwise constant.
     fn on_modifiers_changed(&mut self, event: &ModifiersChangedEvent, cx: &mut Context<Self>) {
         self.update_jump_hints(&event.modifiers, cx);
+        if !event.modifiers.modified() {
+            self.end_recent_cycle(cx);
+        }
     }
 
     fn update_jump_hints(&mut self, mods: &gpui::Modifiers, cx: &mut Context<Self>) {
@@ -13742,6 +13755,7 @@ impl Render for Shell {
                     if !window.is_window_active() {
                         this.reset_command_palette_key_state();
                         this.set_jump_hints(false, cx);
+                        this.end_recent_cycle(cx);
                         this.composer.update(cx, |composer, cx| {
                             composer.set_queue_shortcut_revealed(false, cx)
                         });
@@ -14006,6 +14020,8 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &PrevSession, window, cx| {
                 this.cycle_navigation(false, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &PrevTurn, _, cx| this.step_turn(false, cx)))
+            .on_action(cx.listener(|this, _: &NextTurn, _, cx| this.step_turn(true, cx)))
             .on_action(cx.listener(|this, _: &OpenTurnDiff, window, cx| {
                 this.open_turn_diff(window, cx)
             }))

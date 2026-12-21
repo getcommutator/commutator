@@ -33,6 +33,24 @@ pub(super) fn cycle_target(
     Some(order[next].clone())
 }
 
+/// The sidebar's chats, most recently opened first; chats not opened yet
+/// follow in sidebar order. Pure.
+pub(super) fn recent_order(mru: &[String], visible: &[String]) -> Vec<String> {
+    let mut order: Vec<String> = mru.iter().filter(|c| visible.contains(c)).cloned().collect();
+    order.extend(visible.iter().filter(|c| !mru.contains(c)).cloned());
+    order
+}
+
+/// One Ctrl+Tab gesture: the recent order frozen at the first press, so
+/// pressing Tab again with Ctrl still down walks further back instead of
+/// bouncing between the last two chats. Releasing the modifiers ends it.
+pub(crate) struct RecentCycle {
+    order: Vec<String>,
+    /// `AppState::chat_mru` before the gesture: the chats passed through on
+    /// the way are not "used", only the one the gesture ends on.
+    mru: Vec<String>,
+}
+
 pub(super) fn right_pane_expand_icon(expanded: bool) -> &'static str {
     if expanded {
         icons::COLLAPSE_ARROWS
@@ -112,7 +130,7 @@ impl Shell {
             };
             self.activate_right_surface(rows[next].0, window, cx);
         } else {
-            self.cycle_session(forward, cx);
+            self.cycle_session(forward, window, cx);
         }
     }
 
@@ -171,26 +189,70 @@ impl Shell {
         });
     }
 
-    /// Ctrl+Tab / Ctrl+Shift+Tab: step through the sidebar's Sessions list in
-    /// the order it is drawn. Selection is immediate (no MRU overlay held open
-    /// on the modifier) — one press, one session.
+    /// Ctrl+Tab / Ctrl+Shift+Tab: step through the sidebar's chats in the
+    /// order they were last opened, like an app switcher: one press goes back
+    /// to the previous chat, more presses with Ctrl held go further back.
+    /// Selection is immediate (no list overlay) — one press, one session.
+    /// ⌘1…⌘9 still go by sidebar position.
     ///
     /// Works from Settings too, landing back in chat like a jump; the
     /// shortcut recorder intercepts these keys while it records. Quiet under
     /// a keyboard-owning overlay: gpui dispatches a matched binding before any
     /// `on_key_down`, so a cycle under the add-space palette would strand the
     /// overlay over a session the user never picked.
-    pub(super) fn cycle_session(&mut self, forward: bool, cx: &mut Context<Self>) {
+    pub(super) fn cycle_session(&mut self, forward: bool, window: &Window, cx: &mut Context<Self>) {
         if self.overlay_owns_keyboard(cx) {
             return;
         }
-        // The same list `render_active_rows` draws and the jump shortcuts
-        // count — one function, so neither can drift from the screen.
-        let order = self.sidebar_visible_order(cx);
+        if self.recent_cycle.is_none() {
+            // The same list `render_active_rows` draws and the jump shortcuts
+            // count, so the cycle never reaches a chat the sidebar hides.
+            let visible = self.sidebar_visible_order(cx);
+            let mru = self.state.read(cx).chat_mru.clone();
+            self.recent_cycle = Some(RecentCycle {
+                order: recent_order(&mru, &visible),
+                mru,
+            });
+        }
         let selected = self.state.read(cx).selected_chat.clone();
-        if let Some(target) = cycle_target(&order, selected.as_deref(), forward) {
+        let target = self
+            .recent_cycle
+            .as_ref()
+            .and_then(|cycle| cycle_target(&cycle.order, selected.as_deref(), forward));
+        if let Some(target) = target {
             self.open_chat(target, cx);
         }
+        // A shortcut rebound without modifiers never sees a release.
+        if !window.modifiers().modified() {
+            self.end_recent_cycle(cx);
+        }
+    }
+
+    /// ⌘⌥↑ / ⌘⌥↓ in an open chat: the previous or next prompt.
+    pub(super) fn step_turn(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !matches!(self.route, Route::Chat)
+            || self.overlay_owns_keyboard(cx)
+            || self.state.read(cx).selected_chat.is_none()
+        {
+            return;
+        }
+        self.transcript
+            .update(cx, |transcript, cx| transcript.step_turn(forward, cx));
+    }
+
+    /// The Ctrl+Tab gesture is over: only the chat it ended on counts as used.
+    pub(super) fn end_recent_cycle(&mut self, cx: &mut Context<Self>) {
+        let Some(cycle) = self.recent_cycle.take() else {
+            return;
+        };
+        self.state.update(cx, |s, _| {
+            let mut mru = cycle.mru;
+            if let Some(id) = &s.selected_chat {
+                mru.retain(|c| c != id);
+                mru.insert(0, id.clone());
+            }
+            s.chat_mru = mru;
+        });
     }
 
     /// Boot landing: the most recently active visible chat once the first
@@ -1096,6 +1158,18 @@ mod cycle_tests {
             cycle_target(&list, Some("gone"), false).as_deref(),
             Some("c")
         );
+    }
+
+    #[test]
+    fn recent_order_puts_last_opened_first_and_drops_hidden_chats() {
+        let s = |v: &[&str]| v.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            recent_order(&s(&["c", "gone", "a"]), &s(&["a", "b", "c", "d"])),
+            s(&["c", "a", "b", "d"])
+        );
+        // One press from the current chat lands on the one before it.
+        let order = recent_order(&s(&["c", "a"]), &s(&["a", "b", "c"]));
+        assert_eq!(cycle_target(&order, Some("c"), true).as_deref(), Some("a"));
     }
 
     #[test]

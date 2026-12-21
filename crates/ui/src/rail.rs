@@ -111,6 +111,21 @@ pub fn active_tick(tick_rows: &[usize], top_row: usize) -> Option<usize> {
     }
 }
 
+/// The prompt row to glide to from the list's top anchor: `top` is the first
+/// row in view, `into_row` says it is scrolled partway. Back goes to the start
+/// of the prompt above (or of the one scrolled into); forward to the next one
+/// below. `None` when there is none that way.
+pub fn turn_target(prompt_rows: &[usize], top: usize, into_row: bool, forward: bool) -> Option<usize> {
+    if forward {
+        prompt_rows.iter().copied().find(|&row| row > top)
+    } else {
+        prompt_rows
+            .iter()
+            .copied()
+            .rfind(|&row| row < top || (row == top && into_row))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Fixed-footprint outline (shadcn MessageScroller "Transcript Outline")
 // ---------------------------------------------------------------------------
@@ -407,18 +422,13 @@ impl Transcript {
         }));
     }
 
-    /// The rail element — an absolute overlay along the transcript's left edge.
-    pub fn render_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if !self.rail_enabled() {
-            return gpui::Empty.into_any_element();
-        }
+    /// Each prompt with its transcript row (user rows share the entry id).
+    fn prompt_rows(&self, cx: &Context<Self>) -> Vec<(RailTick, usize)> {
         let (entries, echoes) = {
             let state = self.state_entity().read(cx);
             (state.transcript.clone(), state.pending_echoes().to_vec())
         };
-        let ticks = rail_ticks(&entries, &echoes);
-        // Map each tick to its transcript row (user rows share the entry id).
-        let pairs: Vec<(RailTick, usize)> = ticks
+        rail_ticks(&entries, &echoes)
             .into_iter()
             .filter_map(|tick| {
                 let row = self
@@ -427,7 +437,30 @@ impl Transcript {
                     .position(|r| r.id.as_ref() == tick.message_id.as_str())?;
                 Some((tick, row))
             })
-            .collect();
+            .collect()
+    }
+
+    /// ⌘⌥↑ / ⌘⌥↓: glide to the previous or next prompt, as a rail click
+    /// would. Past the last prompt, forward goes to the end of the chat.
+    pub fn step_turn(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let rows: Vec<usize> = self.prompt_rows(cx).into_iter().map(|(_, r)| r).collect();
+        // Measured from the list's top anchor, which `scroll_to_row` sets
+        // exactly, so a second press moves on from where the first landed.
+        let top = self.list_state().logical_scroll_top();
+        let into_row = top.offset_in_item > px(0.5);
+        match turn_target(&rows, top.item_ix, into_row, forward) {
+            Some(row) => self.scroll_to_row(row, cx),
+            None if forward => self.jump_to_bottom(cx),
+            None => {}
+        }
+    }
+
+    /// The rail element — an absolute overlay along the transcript's left edge.
+    pub fn render_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.rail_enabled() {
+            return gpui::Empty.into_any_element();
+        }
+        let pairs = self.prompt_rows(cx);
         // A minimap of one exchange is noise, not navigation — the original
         // rail hides below two marks (message-rail.tsx `marks.length < 2`).
         if pairs.len() < 2 {
@@ -690,6 +723,23 @@ mod tests {
         assert_eq!(ticks[1].reply, None);
         // Empty transcript → no ticks.
         assert!(rail_ticks(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn turn_target_steps_between_prompts() {
+        let rows = [2, 7, 12];
+        // Parked on a prompt: back is the one above, forward the one below.
+        assert_eq!(turn_target(&rows, 7, false, false), Some(2));
+        assert_eq!(turn_target(&rows, 7, false, true), Some(12));
+        // Partway into a prompt row, back returns to its start first.
+        assert_eq!(turn_target(&rows, 7, true, false), Some(7));
+        // Reading a reply: back is its prompt.
+        assert_eq!(turn_target(&rows, 9, false, false), Some(7));
+        // Ends: nothing above the first, nothing below the last.
+        assert_eq!(turn_target(&rows, 2, false, false), None);
+        assert_eq!(turn_target(&rows, 12, false, true), None);
+        // Glued to the bottom (anchor past the last row): back is the last prompt.
+        assert_eq!(turn_target(&rows, 20, false, false), Some(12));
     }
 
     #[test]
