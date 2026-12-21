@@ -1404,6 +1404,22 @@ impl Client {
         serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))
     }
 
+    /// A host request the client has no typed call for (`ListCheckpoints`,
+    /// `GetCheckpointDiff`, `ListGitHistory`, a commit's `GetCheckoutDiff`).
+    pub async fn host_request<T: serde::de::DeserializeOwned>(
+        &self,
+        device_id: &str,
+        method: &str,
+        mut params: serde_json::Value,
+    ) -> Result<T> {
+        if self.inner.is_demo() {
+            return Err(ClientError::Unsupported("changes in Demo mode".into()));
+        }
+        params["targetDeviceId"] = device_id.into();
+        let value = self.inner.host_rpc(device_id, method, params).await?;
+        serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))
+    }
+
     /// A Files-panel request (`ListWorkspaceDirectory`, `ReadWorkspaceFile`)
     /// on `device_id`, against `target`'s checkout.
     pub async fn workspace_request<T: serde::de::DeserializeOwned>(

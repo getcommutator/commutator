@@ -81,6 +81,69 @@ pub struct RollbackToCheckpointResponse {
     pub files_deleted: u32,
 }
 
+// ---------------------------------------------------------------------------
+// Checkpoints → turns
+// ---------------------------------------------------------------------------
+
+/// One finished turn the checkpoints cover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnRange {
+    pub turn: u32,
+    /// The turn's start and end checkpoint ids.
+    pub from: u64,
+    pub to: u64,
+    pub started_ms: i64,
+    pub ended_ms: i64,
+    /// The end checkpoint said nothing differs from the start: no diff to fetch.
+    pub unchanged: bool,
+}
+
+/// Turns with both a start and an end checkpoint, oldest first.
+pub fn turn_ranges(checkpoints: &[Checkpoint]) -> Vec<TurnRange> {
+    let mut out = Vec::new();
+    for (ix, end) in checkpoints.iter().enumerate() {
+        if end.phase != CheckpointPhase::TurnEnd {
+            continue;
+        }
+        let Some((start_ix, start)) = checkpoints[..ix]
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, c)| c.phase == CheckpointPhase::TurnStart && c.turn == end.turn)
+        else {
+            continue;
+        };
+        // `files_changed` counts against the previous checkpoint in the same
+        // checkout; it speaks for the turn only when that one is its start.
+        // A gap in the ids is a replaced end (a second Done drops the first):
+        // the count then is against that end, not the start.
+        let previous_is_start = end.id - start.id == (ix - start_ix) as u64
+            && checkpoints[start_ix + 1..ix]
+                .iter()
+                .all(|c| c.cwd != end.cwd);
+        out.push(TurnRange {
+            turn: end.turn,
+            from: start.id,
+            to: end.id,
+            started_ms: start.created_at.timestamp_millis(),
+            ended_ms: end.created_at.timestamp_millis(),
+            unchanged: previous_is_start && end.files_changed == Some(0),
+        });
+    }
+    out.sort_by_key(|r| r.ended_ms);
+    out
+}
+
+/// The message that started a turn: the last one sent before its start
+/// checkpoint (`sent_ms` in transcript order). The slack absorbs clock skew
+/// between the sending device and the engine.
+pub fn prompt_ix(range: &TurnRange, sent_ms: &[i64]) -> Option<usize> {
+    const SKEW_MS: i64 = 2_000;
+    sent_ms
+        .iter()
+        .rposition(|&at| at <= range.started_ms + SKEW_MS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,6 +8,8 @@ use commutator_proto::ChangeRequestDetail;
 use commutator_proto::change_request_assessment::{
     ChangeRequestCi, CiState, check_failed, check_status,
 };
+use commutator_proto::checkpoints::{ListCheckpointsResponse, prompt_ix, turn_ranges};
+use commutator_rpc::methods;
 
 use super::pull_requests::{PullRequestCi, PullRequestLabel, PullRequestReview};
 use super::types::{CoreError, CoreResult, PullRequestState};
@@ -258,11 +260,62 @@ pub struct ChatChanges {
 }
 
 /// The desktop Changes panel's scopes a phone offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ChatChangesScope {
     Uncommitted,
     Branch,
     LatestTurn,
+    /// One finished turn, as [`CoreClient::chat_turns`] listed it.
+    Turn { from: u64, to: u64 },
+    /// One commit, as [`CoreClient::chat_commits`] listed it.
+    Commit { sha: String },
+}
+
+/// A finished turn that changed something: the scope menu's Turns row.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatTurn {
+    pub turn: u32,
+    pub from: u64,
+    pub to: u64,
+    /// The first line of the message that started it, else "Turn N".
+    pub label: String,
+    pub ended_ms: i64,
+}
+
+/// A recent commit of the chat's checkout: the scope menu's Commits row.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatCommit {
+    pub sha: String,
+    pub subject: String,
+    /// Epoch millis; 0 when the host's date doesn't parse.
+    pub authored_ms: i64,
+}
+
+/// The desktop's Commits submenu length.
+const MENU_COMMITS: usize = 30;
+
+/// A user message's text as it was typed (attachment markup stripped).
+fn user_text(parts: &[commutator_client::MessagePart]) -> String {
+    let joined = parts
+        .iter()
+        .filter_map(|p| match p {
+            commutator_client::MessagePart::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    commutator_client::attachments::parse_user_message(&joined).text
+}
+
+impl CoreClient {
+    /// The device a chat runs on.
+    fn chat_device(&self, chat_id: &str) -> CoreResult<String> {
+        self.client
+            .workspace()
+            .session(chat_id)
+            .map(|row| row.device_id.clone())
+            .ok_or_else(|| CoreError::NotFound { message: "This chat is gone.".into() })
+    }
 }
 
 /// The desktop's preselected base (`ui::changes::default_base_ref`): the
@@ -341,9 +394,10 @@ impl CoreClient {
         drop(workspace);
         let client = self.client.clone();
         on_runtime(async move {
-            let (mode, base) = match scope {
+            let (mode, base) = match &scope {
                 ChatChangesScope::Uncommitted => ("workingTree", None),
                 ChatChangesScope::LatestTurn => ("turn", None),
+                ChatChangesScope::Turn { .. } | ChatChangesScope::Commit { .. } => ("", None),
                 ChatChangesScope::Branch => {
                     let branches = client.list_branches(&device_id, &cwd).await?;
                     let base = default_base_ref(&branches, branch.as_deref()).ok_or_else(|| {
@@ -352,7 +406,22 @@ impl CoreClient {
                     ("branch", Some(base))
                 }
             };
-            let diff = client.checkout_diff(&device_id, &cwd, mode, &chat_id, base.as_deref()).await?;
+            let diff: commutator_proto::CheckoutDiff = match scope {
+                ChatChangesScope::Turn { from, to } => {
+                    let params = serde_json::to_value(commutator_proto::checkpoints::GetCheckpointDiffRequest {
+                        chat_id: chat_id.clone(),
+                        from,
+                        to: Some(to),
+                    })
+                    .unwrap_or_default();
+                    client.host_request(&device_id, methods::GET_CHECKPOINT_DIFF, params).await?
+                }
+                ChatChangesScope::Commit { sha } => {
+                    let params = serde_json::json!({ "cwd": cwd, "mode": "commit", "chatId": chat_id, "commitSha": sha });
+                    client.host_request(&device_id, methods::GET_CHECKOUT_DIFF, params).await?
+                }
+                _ => client.checkout_diff(&device_id, &cwd, mode, &chat_id, base.as_deref()).await?,
+            };
             let mut files = parse_patch(&diff.patch);
             merge_checkout_file_summaries(&mut files, &diff.files);
             files.iter_mut().for_each(highlight);
@@ -366,6 +435,74 @@ impl CoreClient {
             })
         })
         .await
+    }
+
+    /// The chat's finished turns that changed something, newest first (the
+    /// desktop's Turns › submenu). A chat outside git, or an older host, has none.
+    pub async fn chat_turns(&self, chat_id: String) -> CoreResult<Vec<ChatTurn>> {
+        let device_id = self.chat_device(&chat_id)?;
+        // Each turn reads as the message that started it, when the chat is open.
+        let (sent_ms, prompts): (Vec<i64>, Vec<String>) = self
+            .client
+            .session(&chat_id)
+            .map(|session| {
+                let snap = session.snapshot();
+                snap.entries[..snap.transcript_len]
+                    .iter()
+                    .filter(|e| e.message.role == commutator_client::MessageRole::User)
+                    .map(|e| (e.message.created_at, user_text(&e.message.parts)))
+                    .unzip()
+            })
+            .unwrap_or_default();
+        let client = self.client.clone();
+        let params = serde_json::json!({ "chatId": chat_id });
+        let response: Option<ListCheckpointsResponse> = on_runtime(async move {
+            Ok(client.host_request(&device_id, methods::LIST_CHECKPOINTS, params).await.ok())
+        })
+        .await?;
+        let mut turns = turn_ranges(&response.map(|r| r.checkpoints).unwrap_or_default());
+        turns.retain(|t| !t.unchanged);
+        turns.reverse();
+        Ok(turns
+            .into_iter()
+            .map(|t| ChatTurn {
+                label: prompt_ix(&t, &sent_ms)
+                    .and_then(|ix| prompts[ix].lines().find(|l| !l.trim().is_empty()))
+                    .map(|l| l.trim().to_owned())
+                    .unwrap_or_else(|| format!("Turn {}", t.turn)),
+                turn: t.turn,
+                from: t.from,
+                to: t.to,
+                ended_ms: t.ended_ms,
+            })
+            .collect())
+    }
+
+    /// The chat checkout's latest commits, newest first (the desktop's Commits › submenu).
+    pub async fn chat_commits(&self, chat_id: String) -> CoreResult<Vec<ChatCommit>> {
+        let device_id = self.chat_device(&chat_id)?;
+        let cwd = self
+            .client
+            .workspace()
+            .session(&chat_id)
+            .and_then(|row| row.cwd.clone())
+            .filter(|c| !c.is_empty())
+            .ok_or_else(|| CoreError::InvalidArgument { message: "This chat has no folder.".into() })?;
+        let client = self.client.clone();
+        let params = serde_json::json!({ "cwd": cwd, "cursor": 0, "limit": MENU_COMMITS });
+        let page: commutator_proto::GitHistoryPage =
+            on_runtime(async move { client.host_request(&device_id, methods::LIST_GIT_HISTORY, params).await }).await?;
+        Ok(page
+            .commits
+            .into_iter()
+            .map(|c| ChatCommit {
+                authored_ms: chrono::DateTime::parse_from_rfc3339(&c.authored_at)
+                    .map(|at| at.timestamp_millis())
+                    .unwrap_or(0),
+                sha: c.sha,
+                subject: c.subject,
+            })
+            .collect())
     }
 
     /// Approve, merge, mark ready, close or reopen. A refusal is a

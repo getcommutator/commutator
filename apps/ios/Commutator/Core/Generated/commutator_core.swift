@@ -1233,6 +1233,17 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func chatChangesImage(chatId: String, checkoutId: String, path: String) async throws  -> Data
     
     /**
+     * The chat checkout's latest commits, newest first (the desktop's Commits › submenu).
+     */
+    func chatCommits(chatId: String) async throws  -> [ChatCommit]
+    
+    /**
+     * The chat's finished turns that changed something, newest first (the
+     * desktop's Turns › submenu). A chat outside git, or an older host, has none.
+     */
+    func chatTurns(chatId: String) async throws  -> [ChatTurn]
+    
+    /**
      * A comment on the conversation.
      */
     func commentOnPullRequest(deviceId: String, url: String, body: String) async throws 
@@ -2469,6 +2480,45 @@ open func chatChangesImage(chatId: String, checkoutId: String, path: String)asyn
             completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
             freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
             liftFunc: FfiConverterData.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * The chat checkout's latest commits, newest first (the desktop's Commits › submenu).
+     */
+open func chatCommits(chatId: String)async throws  -> [ChatCommit]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_chat_commits(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(chatId)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeChatCommit.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * The chat's finished turns that changed something, newest first (the
+     * desktop's Turns › submenu). A chat outside git, or an older host, has none.
+     */
+open func chatTurns(chatId: String)async throws  -> [ChatTurn]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_commutator_mobile_fn_method_coreclient_chat_turns(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(chatId)
+                )
+            },
+            pollFunc: ffi_commutator_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_commutator_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_commutator_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeChatTurn.lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -6824,6 +6874,73 @@ public func FfiConverterTypeChatChanges_lower(_ value: ChatChanges) -> RustBuffe
 
 
 /**
+ * A recent commit of the chat's checkout: the scope menu's Commits row.
+ */
+public struct ChatCommit: Equatable, Hashable {
+    public var sha: String
+    public var subject: String
+    /**
+     * Epoch millis; 0 when the host's date doesn't parse.
+     */
+    public var authoredMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sha: String, subject: String, 
+        /**
+         * Epoch millis; 0 when the host's date doesn't parse.
+         */authoredMs: Int64) {
+        self.sha = sha
+        self.subject = subject
+        self.authoredMs = authoredMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ChatCommit: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChatCommit: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChatCommit {
+        return
+            try ChatCommit(
+                sha: FfiConverterString.read(from: &buf), 
+                subject: FfiConverterString.read(from: &buf), 
+                authoredMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ChatCommit, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.sha, into: &buf)
+        FfiConverterString.write(value.subject, into: &buf)
+        FfiConverterInt64.write(value.authoredMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatCommit_lift(_ buf: RustBuffer) throws -> ChatCommit {
+    return try FfiConverterTypeChatCommit.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatCommit_lower(_ value: ChatCommit) -> RustBuffer {
+    return FfiConverterTypeChatCommit.lower(value)
+}
+
+
+/**
  * A chat's run configuration. Ids are wire strings.
  */
 public struct ChatConfig: Equatable, Hashable {
@@ -6907,6 +7024,81 @@ public func FfiConverterTypeChatConfig_lift(_ buf: RustBuffer) throws -> ChatCon
 #endif
 public func FfiConverterTypeChatConfig_lower(_ value: ChatConfig) -> RustBuffer {
     return FfiConverterTypeChatConfig.lower(value)
+}
+
+
+/**
+ * A finished turn that changed something: the scope menu's Turns row.
+ */
+public struct ChatTurn: Equatable, Hashable {
+    public var turn: UInt32
+    public var from: UInt64
+    public var to: UInt64
+    /**
+     * The first line of the message that started it, else "Turn N".
+     */
+    public var label: String
+    public var endedMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(turn: UInt32, from: UInt64, to: UInt64, 
+        /**
+         * The first line of the message that started it, else "Turn N".
+         */label: String, endedMs: Int64) {
+        self.turn = turn
+        self.from = from
+        self.to = to
+        self.label = label
+        self.endedMs = endedMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ChatTurn: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChatTurn: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChatTurn {
+        return
+            try ChatTurn(
+                turn: FfiConverterUInt32.read(from: &buf), 
+                from: FfiConverterUInt64.read(from: &buf), 
+                to: FfiConverterUInt64.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                endedMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ChatTurn, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.turn, into: &buf)
+        FfiConverterUInt64.write(value.from, into: &buf)
+        FfiConverterUInt64.write(value.to, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterInt64.write(value.endedMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatTurn_lift(_ buf: RustBuffer) throws -> ChatTurn {
+    return try FfiConverterTypeChatTurn.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatTurn_lower(_ value: ChatTurn) -> RustBuffer {
+    return FfiConverterTypeChatTurn.lower(value)
 }
 
 
@@ -16041,6 +16233,16 @@ public enum ChatChangesScope: Equatable, Hashable {
     case uncommitted
     case branch
     case latestTurn
+    /**
+     * One finished turn, as [`CoreClient::chat_turns`] listed it.
+     */
+    case turn(from: UInt64, to: UInt64
+    )
+    /**
+     * One commit, as [`CoreClient::chat_commits`] listed it.
+     */
+    case commit(sha: String
+    )
 
 
 
@@ -16068,6 +16270,12 @@ public struct FfiConverterTypeChatChangesScope: FfiConverterRustBuffer {
         
         case 3: return .latestTurn
         
+        case 4: return .turn(from: try FfiConverterUInt64.read(from: &buf), to: try FfiConverterUInt64.read(from: &buf)
+        )
+        
+        case 5: return .commit(sha: try FfiConverterString.read(from: &buf)
+        )
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -16087,6 +16295,17 @@ public struct FfiConverterTypeChatChangesScope: FfiConverterRustBuffer {
         case .latestTurn:
             writeInt(&buf, Int32(3))
         
+        
+        case let .turn(from,to):
+            writeInt(&buf, Int32(4))
+            FfiConverterUInt64.write(from, into: &buf)
+            FfiConverterUInt64.write(to, into: &buf)
+            
+        
+        case let .commit(sha):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(sha, into: &buf)
+            
         }
     }
 }
@@ -22448,6 +22667,56 @@ fileprivate struct FfiConverterSequenceTypeBoxPrim: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeChatCommit: FfiConverterRustBuffer {
+    typealias SwiftType = [ChatCommit]
+
+    public static func write(_ value: [ChatCommit], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeChatCommit.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ChatCommit] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ChatCommit]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeChatCommit.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeChatTurn: FfiConverterRustBuffer {
+    typealias SwiftType = [ChatTurn]
+
+    public static func write(_ value: [ChatTurn], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeChatTurn.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ChatTurn] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ChatTurn]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeChatTurn.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeDebugEntry: FfiConverterRustBuffer {
     typealias SwiftType = [DebugEntry]
 
@@ -24931,6 +25200,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_chat_changes_image() != 36318) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_chat_commits() != 26142) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_coreclient_chat_turns() != 26039) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_coreclient_comment_on_pull_request() != 64046) {

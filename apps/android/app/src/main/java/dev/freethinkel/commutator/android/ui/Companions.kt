@@ -265,7 +265,7 @@ fun CompanionsContent(
     var stats by remember(chatId) { mutableStateOf<Triple<ULong, ULong, ULong>?>(null) }
     LaunchedEffect(client, chatId) {
         if (row?.project == null) return@LaunchedEffect
-        runCatching { client?.chatChanges(chatId, ChatChangesScope.UNCOMMITTED) }.getOrNull()?.let {
+        runCatching { client?.chatChanges(chatId, ChatChangesScope.Uncommitted) }.getOrNull()?.let {
             stats = Triple(it.additions.toULong(), it.deletions.toULong(), it.files.size.toULong())
         }
     }

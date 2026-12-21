@@ -1,7 +1,7 @@
 import UIKit
 
 /// A chat's changes, the desktop's Changes panel on a phone: Uncommitted, Branch changes
-/// (against the default branch) or Latest turn, a section per file under its sticky header with the Viewed box, the lines
+/// (against the default branch), Latest turn, a picked turn or commit, a section per file under its sticky header with the Viewed box, the lines
 /// unwrapped in syntax colours and scrolling sideways together past their numbers.
 // ponytail: the pull request screen's Code tab runs the same table; a shared pane once a
 // third diff screen turns up.
@@ -12,6 +12,8 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
     private lazy var sideways = SidewaysScroll(table: table)
     private static let scopes: [(ChatChangesScope, String)] = [(.uncommitted, "Uncommitted"), (.branch, "Branch changes"), (.latestTurn, "Latest turn")]
     private var picked = ChatChangesScope.uncommitted
+    /// The bar button's title: the scope's, a turn's message or a commit's short sha.
+    private var pickedName = "Uncommitted"
     private let placeholder = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
 
@@ -79,18 +81,52 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
     }
 
     /// The scope, a pull-down in the bar (the desktop's scope menu): three segments don't fit.
+    /// Turns and Commits are submenus read from the host each time they open.
     private func updateScopeButton() {
-        let name = Self.scopes.first { $0.0 == picked }?.1 ?? ""
-        let menu = UIMenu(children: Self.scopes.map { scope, label in
-            UIAction(title: label, state: scope == picked ? .on : .off) { [weak self] _ in
-                guard let self, self.picked != scope else { return }
-                self.picked = scope
-                self.changes = nil
-                self.updateScopeButton()
-                self.load()
+        let id = chatId, current = picked
+        let fixed = Self.scopes.map { scope, label in
+            UIAction(title: label, state: scope == picked ? .on : .off) { [weak self] _ in self?.pick(scope, label) }
+        }
+        let turns = UIMenu(title: "Turns", image: UIImage(systemName: "text.bubble"), children: [deferred(empty: "No turns with changes") { client in
+            try await client.chatTurns(chatId: id).map { t in
+                let scope = ChatChangesScope.turn(from: t.from, to: t.to)
+                return UIAction(title: t.label, subtitle: "Turn \(t.turn) · \(PullRequestViewController.ago(t.endedMs))", state: scope == current ? .on : .off) { [weak self] _ in
+                    self?.pick(scope, t.label)
+                }
             }
-        })
-        navigationItem.rightBarButtonItem = UIBarButtonItem(title: name, image: UIImage(systemName: "chevron.down"), menu: menu)
+        }])
+        let commits = UIMenu(title: "Commits", image: UIImage(systemName: "point.3.connected.trianglepath.dotted"), children: [deferred(empty: "No commits") { client in
+            try await client.chatCommits(chatId: id).map { c in
+                let scope = ChatChangesScope.commit(sha: c.sha)
+                let when = c.authoredMs > 0 ? " · \(PullRequestViewController.ago(c.authoredMs))" : ""
+                return UIAction(title: c.subject, subtitle: "\(c.sha.prefix(7))\(when)", state: scope == current ? .on : .off) { [weak self] _ in
+                    self?.pick(scope, String(c.sha.prefix(7)))
+                }
+            }
+        }])
+        let menu = UIMenu(children: fixed + [UIMenu(options: .displayInline, children: [turns, commits])])
+        let title = pickedName.count > 24 ? String(pickedName.prefix(23)) + "…" : pickedName
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: title, image: UIImage(systemName: "chevron.down"), menu: menu)
+    }
+
+    private func pick(_ scope: ChatChangesScope, _ name: String) {
+        guard picked != scope else { return }
+        picked = scope
+        pickedName = name
+        changes = nil
+        updateScopeButton()
+        load()
+    }
+
+    /// A submenu's rows, fetched as it opens; a failed or empty fetch shows `empty`.
+    private func deferred(empty: String, _ rows: @escaping @MainActor (CoreClient) async throws -> [UIMenuElement]) -> UIMenuElement {
+        UIDeferredMenuElement.uncached { [weak self] done in
+            guard let client = self?.app.client else { return done([UIAction(title: empty, attributes: .disabled) { _ in }]) }
+            Task { @MainActor in
+                let items = (try? await rows(client)) ?? []
+                done(items.isEmpty ? [UIAction(title: empty, attributes: .disabled) { _ in }] : items)
+            }
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -158,7 +194,8 @@ final class ChatChangesViewController: UIViewController, UITableViewDataSource, 
             placeholder.text = switch picked {
             case .uncommitted: "No uncommitted changes."
             case .branch: "No changes vs \(changes.base ?? "the default branch")."
-            case .latestTurn: "No changes this turn."
+            case .latestTurn, .turn: "No changes this turn."
+            case .commit: "Empty commit."
             }
             placeholder.isHidden = false
         } else {

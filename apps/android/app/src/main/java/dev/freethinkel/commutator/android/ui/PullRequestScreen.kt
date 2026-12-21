@@ -1322,9 +1322,34 @@ private fun LazyListScope.checks(checks: List<PullRequestCheck>, onOpen: (String
 
 // ── A chat's changes ────────────────────────────────────────────────────────
 
+private fun String.ellipsize() = if (length > 24) take(23) + "…" else this
+
+/** A scope pill whose menu (the desktop's Turns › / Commits ›) is read from the host as it opens. */
+@Composable
+private fun ScopeMenuPill(label: String, selected: Boolean, title: String, empty: String, load: suspend () -> List<MenuChoice>) {
+    var open by remember { mutableStateOf(false) }
+    var choices by remember { mutableStateOf<List<MenuChoice>?>(null) }
+    LaunchedEffect(open) {
+        if (open) choices = runCatching { load() }.getOrDefault(emptyList())
+    }
+    Box {
+        Pill("$label ▾", selected, onClick = { choices = null; open = true })
+        val rows = choices
+        ChoiceMenu(
+            open,
+            { open = false },
+            listOf(MenuSection(title, when {
+                rows == null -> listOf(MenuChoice("Loading…", enabled = false) {})
+                rows.isEmpty() -> listOf(MenuChoice(empty, enabled = false) {})
+                else -> rows
+            })),
+        )
+    }
+}
+
 /**
  * A chat's changes, the desktop's Changes panel on a phone: Uncommitted, Branch changes (against
- * the default branch) or Latest turn, drawn as the Code tab draws a pull request's patch.
+ * the default branch), Latest turn, or a turn or commit picked from its pills' menus, drawn as the Code tab draws a pull request's patch.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -1332,7 +1357,10 @@ fun ChatChangesScreen(model: AppModel, chatId: String, onBack: () -> Unit) {
     val client by model.client.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var picked by rememberSaveable { mutableStateOf(ChatChangesScope.UNCOMMITTED) }
+    // ponytail: not saveable (a turn or commit isn't Parcelable); rotation goes back to Uncommitted.
+    var picked by remember { mutableStateOf<ChatChangesScope>(ChatChangesScope.Uncommitted) }
+    // A picked turn's message or commit's subject, for its pill.
+    var pickedName by remember { mutableStateOf("") }
     var changes by remember { mutableStateOf<ChatChanges?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
@@ -1401,18 +1429,44 @@ fun ChatChangesScreen(model: AppModel, chatId: String, onBack: () -> Unit) {
             }
             item("scope") {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Pill("Uncommitted", picked == ChatChangesScope.UNCOMMITTED, onClick = { picked = ChatChangesScope.UNCOMMITTED })
-                    Pill("Branch changes", picked == ChatChangesScope.BRANCH, onClick = { picked = ChatChangesScope.BRANCH })
-                    Pill("Latest turn", picked == ChatChangesScope.LATEST_TURN, onClick = { picked = ChatChangesScope.LATEST_TURN })
+                    Pill("Uncommitted", picked == ChatChangesScope.Uncommitted, onClick = { picked = ChatChangesScope.Uncommitted })
+                    Pill("Branch changes", picked == ChatChangesScope.Branch, onClick = { picked = ChatChangesScope.Branch })
+                    Pill("Latest turn", picked == ChatChangesScope.LatestTurn, onClick = { picked = ChatChangesScope.LatestTurn })
+                    val now = System.currentTimeMillis()
+                    ScopeMenuPill(
+                        label = if (picked is ChatChangesScope.Turn) pickedName.ellipsize() else "Turns",
+                        selected = picked is ChatChangesScope.Turn,
+                        title = "Turns",
+                        empty = "No turns with changes",
+                    ) {
+                        client?.chatTurns(chatId).orEmpty().map { t ->
+                            val s = ChatChangesScope.Turn(t.from, t.to)
+                            MenuChoice(t.label, picked == s, "Turn ${t.turn} · ${relativeTimeLabel(t.endedMs, now)}") { picked = s; pickedName = t.label }
+                        }
+                    }
+                    ScopeMenuPill(
+                        label = if (picked is ChatChangesScope.Commit) pickedName.ellipsize() else "Commits",
+                        selected = picked is ChatChangesScope.Commit,
+                        title = "Commits",
+                        empty = "No commits",
+                    ) {
+                        client?.chatCommits(chatId).orEmpty().map { c ->
+                            val s = ChatChangesScope.Commit(c.sha)
+                            val sha = c.sha.take(7)
+                            val sub = if (c.authoredMs > 0) "$sha · ${relativeTimeLabel(c.authoredMs, now)}" else sha
+                            MenuChoice(c.subject, picked == s, sub) { picked = s; pickedName = c.subject }
+                        }
+                    }
                 }
             }
             if (files?.isEmpty() == true) {
                 item("empty") {
                     EmptyTab(
                         when (picked) {
-                            ChatChangesScope.UNCOMMITTED -> "No uncommitted changes."
-                            ChatChangesScope.BRANCH -> "No changes vs ${changes?.base ?: "the default branch"}."
-                            ChatChangesScope.LATEST_TURN -> "No changes this turn."
+                            ChatChangesScope.Uncommitted -> "No uncommitted changes."
+                            ChatChangesScope.Branch -> "No changes vs ${changes?.base ?: "the default branch"}."
+                            ChatChangesScope.LatestTurn, is ChatChangesScope.Turn -> "No changes this turn."
+                            is ChatChangesScope.Commit -> "Empty commit."
                         },
                     )
                 }
