@@ -4438,23 +4438,7 @@ impl Shell {
         let row = if returning {
             row
         } else {
-            crate::frost::frosted(
-                8.0,
-                crate::frost::MENU_BLUR,
-                div()
-                    .size_full()
-                    .rounded(px(8.0))
-                    .bg(crate::popover::surface_bg(theme))
-                    .shadow_md()
-                    .child(
-                        div()
-                            .size_full()
-                            .rounded(px(8.0))
-                            .bg(crate::theme::wash(0.06))
-                            .child(row),
-                    ),
-            )
-            .into_any_element()
+            lifted_card(8.0, row, theme).into_any_element()
         };
         let frame = div()
             .debug_selector(|| "sidebar-lifted-session".into())
@@ -6587,9 +6571,11 @@ impl Shell {
                     shell: cx.entity(),
                     look,
                     width: Some(px(self.settings.sidebar_width - Theme::SPACE_SM * 2.0)),
+                    radius: 8.0,
                 };
                 div()
                     .id(SharedString::from(format!("agents-panel-drag-{}", chat.id)))
+                    .debug_selector(|| format!("agents-panel-drag-{}", chat.id))
                     .on_drag(mention, |payload, _, _, cx| {
                         cx.stop_propagation();
                         payload.ghost(cx)

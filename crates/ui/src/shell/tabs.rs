@@ -804,8 +804,10 @@ impl Shell {
                     shell: cx.entity(),
                     look,
                     width: None,
+                    radius: crate::surface_chrome::CONTROL_RADIUS,
                 };
                 self.project_chat_tab_chip(ix, &id, title, harness, status, active, cx)
+                .block_mouse_except_scroll()
                 .aria_label("Chat tab")
                 // Titles truncate in the strip; hover shows the whole one.
                 .tooltip(crate::settings::widgets::text_tooltip(full_title))
@@ -1009,6 +1011,7 @@ impl Shell {
     }
 
     /// One project chat tab: harness mark, title and status, ✕ archives.
+    /// The strip adds the mouse-blocking hitbox; the drag ghost must not.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn project_chat_tab_chip(
         &self,
@@ -1060,7 +1063,7 @@ impl Shell {
             ),
         };
         let close_id = id.to_owned();
-        crate::surface_chrome::tab_chip(
+        crate::surface_chrome::tab_chip_look(
             crate::surface_chrome::TabChip {
                 id: "project-chat-tab",
                 close_id: "project-chat-tab-close",

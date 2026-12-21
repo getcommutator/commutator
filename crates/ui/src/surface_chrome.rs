@@ -127,6 +127,21 @@ pub(crate) fn tab_chip(
     theme: &Theme,
     on_close: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<Div> {
+    // The old session-tab strip's solved carve-out: NOT `.occlude()` — a
+    // BlockMouse hitbox ends the hit test, so the scroll container behind
+    // the tabs never saw wheel events and an overflowing strip could not
+    // be scrolled (tabs tile the whole region). ExceptScroll keeps the
+    // titlebar drag-region carve-out and lets the strip scroll.
+    tab_chip_look(chip, theme, on_close).block_mouse_except_scroll()
+}
+
+/// [`tab_chip`] without its mouse-blocking hitbox: a drag ghost sits under
+/// the pointer, and a blocking one would hide every drop target from it.
+pub(crate) fn tab_chip_look(
+    chip: TabChip,
+    theme: &Theme,
+    on_close: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<Div> {
     let TabChip {
         id,
         close_id,
@@ -163,12 +178,6 @@ pub(crate) fn tab_chip(
         .gap(px(TAB_CHIP_GAP))
         .cursor_pointer()
         .role(gpui::Role::Button)
-        // The old session-tab strip's solved carve-out: NOT `.occlude()` — a
-        // BlockMouse hitbox ends the hit test, so the scroll container behind
-        // the tabs never saw wheel events and an overflowing strip could not
-        // be scrolled (tabs tile the whole region). ExceptScroll keeps the
-        // titlebar drag-region carve-out and lets the strip scroll.
-        .block_mouse_except_scroll()
         .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
             window.prevent_default()
         })

@@ -56,25 +56,7 @@ impl Render for DropHost {
                                     },
                                 )
                                 .child(id)
-                        })
-                        .chain([div()
-                            .id("chat")
-                            .debug_selector(|| "chat".into())
-                            .w(px(100.))
-                            .h_full()
-                            .on_drag(
-                                ChatMentionDrag {
-                                    chat_id: "other-chat".into(),
-                                    title: "Other chat".into(),
-                                    shell: cx.entity(),
-                                    look: std::rc::Rc::new(|_, _| {
-                                        div().child("Other chat").into_any_element()
-                                    }),
-                                    width: None,
-                                },
-                                |payload, _, _, cx| payload.ghost(cx),
-                            )
-                            .child("chat")]),
+                        }),
                     ),
                 )
                 .child(
@@ -220,15 +202,32 @@ fn full_shell_file_tab_drops_reach_side_chat_body(cx: &mut TestAppContext) {
     }
 }
 
+/// The real sources, not a stand-in: the ghost is drawn from the source, and
+/// one with a mouse-blocking hitbox hides the chat under it from the drop.
 #[gpui::test]
 fn chat_tab_and_agent_row_drags_mention_the_chat(cx: &mut TestAppContext) {
-    let (shell, cx) = setup(cx);
-    drag(cx, "chat", gpui::point(px(200.), px(150.)));
-    shell.read_with(cx, |shell, cx| {
-        let link =
-            commutator_proto::chat_mentions::chat_mention_link("other-chat", "Other chat").unwrap();
-        assert!(text(&shell.composer, cx).contains(&link));
+    let (shell, cx) = setup_with_shell(cx, true);
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.settings.sidebar_view = SidebarView::Projects;
+            cx.notify();
+        });
+        window.draw(cx).clear();
     });
+    let to = cx.update(|_, cx| {
+        let composer = shell.read(cx).composer.read(cx);
+        composer.surface_bounds().get().unwrap().center()
+    });
+    for (dropped, source) in ["project-chat-tab-0", "agents-panel-drag-parent"].into_iter().enumerate() {
+        drag(cx, source, to);
+        shell.read_with(cx, |shell, cx| {
+            assert_eq!(
+                text(&shell.composer, cx).matches("commutator-chat:parent").count(),
+                dropped + 1,
+                "{source}"
+            );
+        });
+    }
 }
 
 fn drag(cx: &mut VisualTestContext, source: &'static str, to: Point<Pixels>) {

@@ -1349,14 +1349,17 @@ struct ChatMentionDrag {
     look: ChatDragLook,
     /// The source's width, for a row that fills its list.
     width: Option<Pixels>,
+    /// The source's corner radius, for the card under it.
+    radius: f32,
 }
 
 type ChatDragLook = std::rc::Rc<dyn Fn(&Shell, &mut Context<Shell>) -> AnyElement>;
 
 impl ChatMentionDrag {
     fn ghost(&self, cx: &mut App) -> Entity<ChatDragGhost> {
-        let (shell, look, width) = (self.shell.clone(), self.look.clone(), self.width);
-        cx.new(|_| ChatDragGhost { shell, look, width })
+        let (shell, look) = (self.shell.clone(), self.look.clone());
+        let (width, radius) = (self.width, self.radius);
+        cx.new(|_| ChatDragGhost { shell, look, width, radius })
     }
 }
 
@@ -1365,14 +1368,37 @@ struct ChatDragGhost {
     shell: Entity<Shell>,
     look: ChatDragLook,
     width: Option<Pixels>,
+    radius: f32,
 }
 
 impl Render for ChatDragGhost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = self.look.clone();
         let element = self.shell.update(cx, |shell, cx| look(shell, cx));
-        div().when_some(self.width, |el, width| el.w(width)).child(element)
+        let card = lifted_card(self.radius, element, Theme::of(cx));
+        div().when_some(self.width, |el, width| el.w(width)).child(card)
     }
+}
+
+/// What a carried row or tab lies on: frosted glass a level above the
+/// sidebar, so what slides beneath reads as blurred, not through its text.
+fn lifted_card(radius: f32, child: AnyElement, theme: &Theme) -> crate::frost::Frosted {
+    crate::frost::frosted(
+        radius,
+        crate::frost::MENU_BLUR,
+        div()
+            .size_full()
+            .rounded(px(radius))
+            .bg(crate::popover::surface_bg(theme))
+            .shadow_md()
+            .child(
+                div()
+                    .size_full()
+                    .rounded(px(radius))
+                    .bg(crate::theme::wash(0.06))
+                    .child(child),
+            ),
+    )
 }
 
 /// zui's CLICK_SLOP: a drag released over its source within this travel of
