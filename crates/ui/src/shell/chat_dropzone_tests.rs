@@ -66,6 +66,11 @@ impl Render for DropHost {
                                 ChatMentionDrag {
                                     chat_id: "other-chat".into(),
                                     title: "Other chat".into(),
+                                    shell: cx.entity(),
+                                    look: std::rc::Rc::new(|_, _| {
+                                        div().child("Other chat").into_any_element()
+                                    }),
+                                    width: None,
                                 },
                                 |payload, _, _, cx| payload.ghost(cx),
                             )

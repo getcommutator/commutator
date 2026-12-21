@@ -761,7 +761,6 @@ impl Shell {
         // in place of its title.
         let tabs = self.project_chat_tabs(cx);
         let selected_chat = self.state.read(cx).selected_chat.clone();
-        let shell_view = cx.entity_id();
         let tab_strip = (!tabs.is_empty()).then(|| {
             // The canvas the strip's `+` opened: the active tab until its
             // first message makes it a chat; ✕ goes back where it came from.
@@ -788,65 +787,25 @@ impl Shell {
             });
             let chips = tabs.into_iter().enumerate().map(|(ix, (id, title, harness, status))| {
                 let active = selected_chat.as_deref() == Some(id.as_str());
-                let leading = match harness.map(crate::pickers::harness_brand_icon) {
-                    Some((path, tint)) => icon(path)
-                        .size(px(crate::surface_chrome::TAB_CHIP_ICON))
-                        .text_color(tint.unwrap_or(theme.text_muted))
-                        .into_any_element(),
-                    None => div().into_any_element(),
-                };
-                // Shepherd's agent tab: the loader while it works, its
-                // status otherwise, and ✕ (archive) under the pointer.
-                let status = match status {
-                    commutator_proto::ChatIndicator::Working => Some(
-                        crate::loaders::mini_glyph_spinner(
-                            format!("project-chat-tab-working-{id}"),
-                            2.0,
-                            theme.glyph,
-                            shell_view,
-                            cx,
-                        )
-                        .into_any_element(),
-                    ),
-                    commutator_proto::ChatIndicator::Completed => Some(
-                        icon(icons::CHECK)
-                            .size(px(11.0))
-                            .text_color(spaces::status_dot_color(status, &theme))
-                            .into_any_element(),
-                    ),
-                    commutator_proto::ChatIndicator::AwaitingInput => {
-                        Some(spaces::awaiting_input_glyph(&theme).into_any_element())
-                    }
-                    commutator_proto::ChatIndicator::Idle => None,
-                    _ => Some(
-                        div()
-                            .size(px(6.0))
-                            .rounded_full()
-                            .bg(spaces::status_dot_color(status, &theme))
-                            .into_any_element(),
-                    ),
-                };
-                let (open_id, menu_id, close_id, middle_id) =
-                    (id.clone(), id.clone(), id.clone(), id.clone());
+                let (open_id, menu_id, middle_id) = (id.clone(), id.clone(), id.clone());
                 let full_title = title.clone();
+                // The ghost is this very chip, drawn again under the pointer.
+                let look = {
+                    let (id, title) = (id.clone(), title.clone());
+                    std::rc::Rc::new(move |shell: &Shell, cx: &mut Context<Shell>| {
+                        shell
+                            .project_chat_tab_chip(ix, &id, title.clone(), harness, status, active, cx)
+                            .into_any_element()
+                    })
+                };
                 let mention = ChatMentionDrag {
                     chat_id: id.clone(),
                     title: title.clone(),
+                    shell: cx.entity(),
+                    look,
+                    width: None,
                 };
-                crate::surface_chrome::tab_chip(
-                    crate::surface_chrome::TabChip {
-                        id: "project-chat-tab",
-                        close_id: "project-chat-tab-close",
-                        ix,
-                        active,
-                        title,
-                        dirty: false,
-                        status,
-                        leading,
-                    },
-                    &theme,
-                    cx.listener(move |this, _, _, cx| this.archive_chat(close_id.clone(), cx)),
-                )
+                self.project_chat_tab_chip(ix, &id, title, harness, status, active, cx)
                 .aria_label("Chat tab")
                 // Titles truncate in the strip; hover shows the whole one.
                 .tooltip(crate::settings::widgets::text_tooltip(full_title))
@@ -1047,6 +1006,74 @@ impl Shell {
             .child(inner);
         self.titlebar_drag_region("chat-titlebar", bar, cx)
             .into_any_element()
+    }
+
+    /// One project chat tab: harness mark, title and status, ✕ archives.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn project_chat_tab_chip(
+        &self,
+        ix: usize,
+        id: &str,
+        title: SharedString,
+        harness: Option<commutator_proto::HarnessId>,
+        status: commutator_proto::ChatIndicator,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = Theme::of(cx).clone();
+        let leading = match harness.map(crate::pickers::harness_brand_icon) {
+            Some((path, tint)) => icon(path)
+                .size(px(crate::surface_chrome::TAB_CHIP_ICON))
+                .text_color(tint.unwrap_or(theme.text_muted))
+                .into_any_element(),
+            None => div().into_any_element(),
+        };
+        // Shepherd's agent tab: the loader while it works, its
+        // status otherwise, and ✕ (archive) under the pointer.
+        let status = match status {
+            commutator_proto::ChatIndicator::Working => Some(
+                crate::loaders::mini_glyph_spinner(
+                    format!("project-chat-tab-working-{id}"),
+                    2.0,
+                    theme.glyph,
+                    cx.entity_id(),
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            commutator_proto::ChatIndicator::Completed => Some(
+                icon(icons::CHECK)
+                    .size(px(11.0))
+                    .text_color(spaces::status_dot_color(status, &theme))
+                    .into_any_element(),
+            ),
+            commutator_proto::ChatIndicator::AwaitingInput => {
+                Some(spaces::awaiting_input_glyph(&theme).into_any_element())
+            }
+            commutator_proto::ChatIndicator::Idle => None,
+            _ => Some(
+                div()
+                    .size(px(6.0))
+                    .rounded_full()
+                    .bg(spaces::status_dot_color(status, &theme))
+                    .into_any_element(),
+            ),
+        };
+        let close_id = id.to_owned();
+        crate::surface_chrome::tab_chip(
+            crate::surface_chrome::TabChip {
+                id: "project-chat-tab",
+                close_id: "project-chat-tab-close",
+                ix,
+                active,
+                title,
+                dirty: false,
+                status,
+                leading,
+            },
+            &theme,
+            cx.listener(move |this, _, _, cx| this.archive_chat(close_id.clone(), cx)),
+        )
     }
 }
 

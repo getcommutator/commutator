@@ -1344,12 +1344,34 @@ struct SidebarSessionDrag {
 struct ChatMentionDrag {
     chat_id: String,
     title: SharedString,
+    shell: Entity<Shell>,
+    /// Draws the source tab or row again: the ghost looks exactly like it.
+    look: ChatDragLook,
+    /// The source's width, for a row that fills its list.
+    width: Option<Pixels>,
 }
 
+type ChatDragLook = std::rc::Rc<dyn Fn(&Shell, &mut Context<Shell>) -> AnyElement>;
+
 impl ChatMentionDrag {
-    fn ghost(&self, cx: &mut App) -> Entity<SurfaceTabGhost> {
-        let title = self.title.clone();
-        cx.new(|_| SurfaceTabGhost { title })
+    fn ghost(&self, cx: &mut App) -> Entity<ChatDragGhost> {
+        let (shell, look, width) = (self.shell.clone(), self.look.clone(), self.width);
+        cx.new(|_| ChatDragGhost { shell, look, width })
+    }
+}
+
+/// The dragged chat's own tab or row, following the pointer.
+struct ChatDragGhost {
+    shell: Entity<Shell>,
+    look: ChatDragLook,
+    width: Option<Pixels>,
+}
+
+impl Render for ChatDragGhost {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = self.look.clone();
+        let element = self.shell.update(cx, |shell, cx| look(shell, cx));
+        div().when_some(self.width, |el, width| el.w(width)).child(element)
     }
 }
 

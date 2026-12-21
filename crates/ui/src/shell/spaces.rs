@@ -6545,34 +6545,49 @@ impl Shell {
             .into_iter()
             .map(|(status, chat, place)| {
                 let title = transcript::single_line(chat.title.as_deref().unwrap_or("New session"));
-                let time_ago =
+                let time_ago: SharedString =
                     format_time_ago(chat.last_message_at.unwrap_or(chat.created_at), now).into();
                 let title: SharedString = title.into();
+                let place: SharedString = place.into();
+                let harness = chat.config.as_ref().map(|config| config.harness);
+                let is_selected = selected.as_deref() == Some(chat.id.as_str());
+                let look: ChatDragLook = {
+                    let (id, title) = (chat.id.clone(), title.clone());
+                    std::rc::Rc::new(move |shell: &Shell, cx: &mut Context<Shell>| {
+                        let theme = Theme::of(cx).clone();
+                        shell.render_chat_row(
+                            id.clone(),
+                            title.clone(),
+                            time_ago.clone(),
+                            place.clone(),
+                            None,
+                            None,
+                            harness,
+                            status,
+                            is_selected,
+                            false,
+                            false,
+                            None,
+                            None,
+                            true,
+                            None,
+                            &theme,
+                            cx,
+                        )
+                    })
+                };
                 // Not the sidebar's pin transfer: dragged onto a chat, the row
-                // only mentions its chat there.
+                // only mentions its chat there, and the ghost is the row itself.
+                // ponytail: width is the list's (sidebar minus its padding),
+                // not measured; measure the row if the list gains a margin.
+                let row = look(self, cx);
                 let mention = ChatMentionDrag {
                     chat_id: chat.id.clone(),
-                    title: title.clone(),
-                };
-                let row = self.render_chat_row(
-                    chat.id.clone(),
                     title,
-                    time_ago,
-                    place.into(),
-                    None,
-                    None,
-                    chat.config.as_ref().map(|config| config.harness),
-                    status,
-                    selected.as_deref() == Some(chat.id.as_str()),
-                    false,
-                    false,
-                    None,
-                    None,
-                    true,
-                    None,
-                    theme,
-                    cx,
-                );
+                    shell: cx.entity(),
+                    look,
+                    width: Some(px(self.settings.sidebar_width - Theme::SPACE_SM * 2.0)),
+                };
                 div()
                     .id(SharedString::from(format!("agents-panel-drag-{}", chat.id)))
                     .on_drag(mention, |payload, _, _, cx| {
