@@ -12,6 +12,7 @@ impl Shell {
         let images = composer.clone();
         let workspace = composer.clone();
         let mention = composer.clone();
+        let chat_mention = composer.clone();
         div()
             .id(id)
             .relative()
@@ -44,6 +45,15 @@ impl Shell {
                         });
                     }
                     this.cancel_sidebar_session_transfer(cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                },
+            ))
+            .on_drop::<ChatMentionDrag>(cx.listener(
+                move |_, payload: &ChatMentionDrag, window, cx| {
+                    chat_mention.update(cx, |composer, cx| {
+                        composer.add_chat_mention(&payload.chat_id, &payload.title, window, cx)
+                    });
                     cx.stop_propagation();
                     cx.notify();
                 },
@@ -99,6 +109,7 @@ impl Shell {
             .text_size(crate::typography::ui_rems(13.0))
             .text_color(theme.text)
             .drag_over::<SidebarSessionDrag>(|style, _, _, _| style.opacity(1.0))
+            .drag_over::<ChatMentionDrag>(|style, _, _, _| style.opacity(1.0))
             .child("Drop to mention")
     }
 }

@@ -56,7 +56,20 @@ impl Render for DropHost {
                                     },
                                 )
                                 .child(id)
-                        }),
+                        })
+                        .chain([div()
+                            .id("chat")
+                            .debug_selector(|| "chat".into())
+                            .w(px(100.))
+                            .h_full()
+                            .on_drag(
+                                ChatMentionDrag {
+                                    chat_id: "other-chat".into(),
+                                    title: "Other chat".into(),
+                                },
+                                |payload, _, _, cx| payload.ghost(cx),
+                            )
+                            .child("chat")]),
                     ),
                 )
                 .child(
@@ -200,6 +213,17 @@ fn full_shell_file_tab_drops_reach_side_chat_body(cx: &mut TestAppContext) {
             });
         }
     }
+}
+
+#[gpui::test]
+fn chat_tab_and_agent_row_drags_mention_the_chat(cx: &mut TestAppContext) {
+    let (shell, cx) = setup(cx);
+    drag(cx, "chat", gpui::point(px(200.), px(150.)));
+    shell.read_with(cx, |shell, cx| {
+        let link =
+            commutator_proto::chat_mentions::chat_mention_link("other-chat", "Other chat").unwrap();
+        assert!(text(&shell.composer, cx).contains(&link));
+    });
 }
 
 fn drag(cx: &mut VisualTestContext, source: &'static str, to: Point<Pixels>) {

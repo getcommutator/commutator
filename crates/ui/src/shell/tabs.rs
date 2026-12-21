@@ -829,6 +829,10 @@ impl Shell {
                 let (open_id, menu_id, close_id, middle_id) =
                     (id.clone(), id.clone(), id.clone(), id.clone());
                 let full_title = title.clone();
+                let mention = ChatMentionDrag {
+                    chat_id: id.clone(),
+                    title: title.clone(),
+                };
                 crate::surface_chrome::tab_chip(
                     crate::surface_chrome::TabChip {
                         id: "project-chat-tab",
@@ -849,6 +853,11 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_chat(open_id.clone(), cx);
                 }))
+                // Dragged onto a chat, the tab mentions its chat there.
+                .on_drag(mention, |payload, _, _, cx| {
+                    cx.stop_propagation();
+                    payload.ghost(cx)
+                })
                 // The agents list's menu.
                 .on_mouse_down(
                     MouseButton::Right,

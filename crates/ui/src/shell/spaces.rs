@@ -6547,9 +6547,16 @@ impl Shell {
                 let title = transcript::single_line(chat.title.as_deref().unwrap_or("New session"));
                 let time_ago =
                     format_time_ago(chat.last_message_at.unwrap_or(chat.created_at), now).into();
-                self.render_chat_row(
+                let title: SharedString = title.into();
+                // Not the sidebar's pin transfer: dragged onto a chat, the row
+                // only mentions its chat there.
+                let mention = ChatMentionDrag {
+                    chat_id: chat.id.clone(),
+                    title: title.clone(),
+                };
+                let row = self.render_chat_row(
                     chat.id.clone(),
-                    title.into(),
+                    title,
                     time_ago,
                     place.into(),
                     None,
@@ -6565,7 +6572,15 @@ impl Shell {
                     None,
                     theme,
                     cx,
-                )
+                );
+                div()
+                    .id(SharedString::from(format!("agents-panel-drag-{}", chat.id)))
+                    .on_drag(mention, |payload, _, _, cx| {
+                        cx.stop_propagation();
+                        payload.ghost(cx)
+                    })
+                    .child(row)
+                    .into_any_element()
             })
             .collect();
         let height = self.settings.agents_panel_height;

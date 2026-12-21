@@ -1339,6 +1339,20 @@ struct SidebarSessionDrag {
     profile_key: String,
 }
 
+/// A chat carried from the Projects sidebar's Agents panel or a project chat
+/// tab: dropped on a chat, it becomes a mention chip there.
+struct ChatMentionDrag {
+    chat_id: String,
+    title: SharedString,
+}
+
+impl ChatMentionDrag {
+    fn ghost(&self, cx: &mut App) -> Entity<SurfaceTabGhost> {
+        let title = self.title.clone();
+        cx.new(|_| SurfaceTabGhost { title })
+    }
+}
+
 /// zui's CLICK_SLOP: a drag released over its source within this travel of
 /// its press is cancelled there and delivered as the click it was meant to
 /// be. The sidebar's visible lift must not begin before it (see
