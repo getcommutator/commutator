@@ -2201,6 +2201,9 @@ pub struct Shell {
     guest_shared_read: Option<std::time::Instant>,
     /// This device's chats with a guest link, as last read.
     guest_shared: std::collections::HashSet<String>,
+    /// Of those, the ones a guest joined signed in to: chat id → their
+    /// (name, photo), shown in the sidebar in place of the shared mark.
+    guest_avatars: std::collections::HashMap<String, (String, String)>,
     /// When this device's engine was last asked whether a newer one is
     /// installed ([`Self::refresh_engine_reload`]).
     engine_reload_read: Option<std::time::Instant>,
@@ -2743,6 +2746,7 @@ impl Shell {
             engine_reload_confirm: false,
             guest_shared_read: None,
             guest_shared: Default::default(),
+            guest_avatars: Default::default(),
             chat_rename: None,
             delete_confirm: None,
             worktree_cleanup: None,
@@ -5791,16 +5795,28 @@ impl Shell {
             return;
         };
         cx.spawn(async move |this, cx| {
-            let shared: std::collections::HashSet<String> = engine
-                .client()
-                .call(methods::LIST_GUEST_SHARES, serde_json::json!({}))
-                .await
-                .ok()
+            let reply = engine.client().call(methods::LIST_GUEST_SHARES, serde_json::json!({})).await.ok();
+            let shared: std::collections::HashSet<String> = reply
+                .as_ref()
                 .and_then(|reply| serde_json::from_value(reply["chatIds"].clone()).ok())
                 .unwrap_or_default();
+            // Older engines don't send `avatars`: every shared chat keeps the mark.
+            let avatars: std::collections::HashMap<String, (String, String)> = reply
+                .as_ref()
+                .and_then(|reply| reply["avatars"].as_object())
+                .map(|avatars| {
+                    avatars
+                        .iter()
+                        .filter_map(|(chat, a)| {
+                            Some((chat.clone(), (a["name"].as_str()?.to_owned(), a["picture"].as_str()?.to_owned())))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             this.update(cx, |this, cx| {
-                if this.guest_shared != shared {
+                if this.guest_shared != shared || this.guest_avatars != avatars {
                     this.guest_shared = shared;
+                    this.guest_avatars = avatars;
                     cx.notify();
                 }
             })
@@ -9308,14 +9324,22 @@ impl Shell {
                                 .id(SharedString::from(format!("{row_id}-guests")))
                                 .flex_none()
                                 .tooltip(crate::tooltip::text_tooltip("Shared with guests"))
-                                .child(
+                                .child(match self.guest_avatars.get(&id) {
+                                    // A guest who signed in: their face says who's in the chat.
+                                    Some((name, picture)) => crate::pull_requests::avatar(
+                                        Some(picture.clone()),
+                                        name,
+                                        SIDEBAR_ACTIVE_HARNESS_ICON_SIZE,
+                                        theme,
+                                    ),
                                     // Coloured, so shared with outsiders is seen at a glance. ponytail: the
                                     // theme's function blue (indigo by default); the accent is grey by default,
                                     // and amber already marks queued chats here.
-                                    icon(icons::LUCIDE_USERS)
+                                    None => icon(icons::LUCIDE_USERS)
                                         .size(px(SIDEBAR_ACTIVE_HARNESS_ICON_SIZE))
-                                        .text_color(theme.syntax.function),
-                                ),
+                                        .text_color(theme.syntax.function)
+                                        .into_any_element(),
+                                }),
                         )
                     })
                     .when(!compact && !show_label && remote, |el| {

@@ -341,6 +341,21 @@ impl GuestLinks {
         self.read(|shares| shares.iter().filter(|s| s.expires_at() > now).map(|s| s.chat_id.clone()).collect())
     }
 
+    /// Per shared chat, the first guest who joined signed in with a photo:
+    /// chat id → (name, picture). The sidebar shows it in place of the mark.
+    pub fn avatars(&self, now: i64) -> std::collections::HashMap<String, (String, String)> {
+        self.read(|shares| {
+            shares
+                .iter()
+                .filter(|s| s.expires_at() > now)
+                .filter_map(|s| {
+                    let g = s.guests.iter().find(|g| g.expires_at > now && g.picture.is_some())?;
+                    Some((s.chat_id.clone(), (g.name.clone().unwrap_or_default(), g.picture.clone()?)))
+                })
+                .collect()
+        })
+    }
+
     pub fn for_chat(&self, chat_id: &str, now: i64) -> Option<Share> {
         self.read(|shares| shares.iter().find(|s| s.chat_id == chat_id && s.expires_at() > now).cloned())
     }
