@@ -1,7 +1,7 @@
 <script lang="ts">
   // Above the composer, a step narrower and tucked under its top edge: the
-  // guest's own messages the host hasn't let through yet (they can take one
-  // back), then the chat's queue, waiting for the agent.
+  // guests' messages the host hasn't let through yet (each can take back
+  // their own), then the chat's queue, waiting for the agent.
   import { chatModel } from "@/features/chat/model";
   import { composerModel } from "@/features/composer/model";
   import { Icon } from "@/shared/components/icon";
@@ -18,8 +18,10 @@
       <div class="head"><Icon name="user" /><span><b>Waiting for the host</b> · {count(requests.length, "message", "messages")}</span></div>
       {#each requests as r (r.id)}
         <div class="row" title={r.text}>
-          <span class="line">{oneLine(r.text)}{#if r.attachments?.length}<span class="files">{(r.text ? " · " : "") + r.attachments.join(", ")}</span>{/if}</span>
-          <button type="button" class="take" title="Take back" aria-label="Take back" onclick={() => composerModel.cancelRequest(r.id)}><Icon name="trash" /></button>
+          <span class="line">{#if r.mine === false}<span class="files">{r.name + ": "}</span>{/if}{oneLine(r.text)}{#if r.attachments?.length}<span class="files">{(r.text ? " · " : "") + r.attachments.join(", ")}</span>{/if}</span>
+          {#if r.mine !== false}
+            <button type="button" class="take" title="Take back" aria-label="Take back" onclick={() => composerModel.cancelRequest(r.id)}><Icon name="trash" /></button>
+          {/if}
         </div>
       {/each}
     {/if}
