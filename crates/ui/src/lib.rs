@@ -591,6 +591,7 @@ pub(crate) fn open_thread_window(chat_id: String, cx: &mut App) {
     let id = chat_id.clone();
     let opened = cx.open_window(options, move |window, cx| {
         window.set_rem_size(px(typography::font_size(cx).pixels()));
+        window.set_root_cached(true);
         appearance::observe_window(window, cx).detach();
         let shell = cx.new(|cx| {
             // The window's name is the chat's; the chat archived or deleted closes it.
@@ -746,6 +747,9 @@ fn open_main_window(
             main_window_options(bounds, display_id, cx),
             move |window, cx| {
                 window.set_rem_size(px(typography::font_size(cx).pixels()));
+                // The shell renders when it or what it reads changes, not with
+                // every spinner frame.
+                window.set_root_cached(true);
                 // React to the user flipping macOS between light and dark. Detached:
                 // the subscription lives as long as the window does, and the window
                 // owns nothing that would drop it early.

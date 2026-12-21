@@ -9544,7 +9544,7 @@ impl Transcript {
         let viewport_height = revealed_height;
         let target = if open { viewport_height } else { 0.0 };
         let shimmer_phase = if active && !reduce_motion {
-            // Up for the whole turn: on the loaders' 15Hz ticks.
+            // Up for the whole turn: on the loaders' ticks.
             motion::pulse_lease_every(cx.entity_id(), motion::LONG_RUNNING_STRIDE, cx);
             self.tool_group_reveals
                 .get(row_id)

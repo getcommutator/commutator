@@ -465,10 +465,9 @@ impl Element for RollText {
             }
         });
         // Keep rolling on the shared pulse clock rather than at the display's
-        // refresh rate, and on the loaders' 15Hz ticks: the working timer
-        // rolls every second (a 0.7s roll), so for most of every agent turn
-        // these ticks drive whole-window frames. The lease lapses on its own
-        // once the roll stops painting.
+        // refresh rate, on the loaders' ticks: the working timer rolls every
+        // second (a 0.7s roll). The lease lapses on its own once the roll
+        // stops painting.
         if Instant::now().saturating_duration_since(self.roll.started) < total() {
             crate::motion::pulse_lease_every(
                 window.current_view(),

@@ -152,20 +152,17 @@ impl ActivityPulse {
     }
 }
 
-/// Loaders that stay up for a whole agent turn run at 15Hz, like
-/// [`activity_pulse_slow`]. Each tick costs a whole-window frame, not just
-/// the spinner's: gpui dirties every ancestor of a notified view, and the
-/// sidebar and the shell read each other, so at 30Hz one Working chat kept
-/// the shell, sidebar and transcript rendering 30 times a second (~30% CPU).
+/// Loaders that stay up for a whole agent turn, on the shared pulse clock.
+/// A tick redraws only the ticking view: zui reuses the rest of the frame
+/// around it, so the stride is about smoothness, not the window's cost.
 pub fn activity_pulse(view: EntityId, cx: &mut App) -> ActivityPulse {
     activity_pulse_every(view, LONG_RUNNING_STRIDE, cx)
 }
 
 /// The stride of animations that run for a whole agent turn (loaders, the
-/// active tool group's shimmer): 15Hz. One shared stride keeps them on the
-/// same ticks; two different strides would together fire more often than
-/// either.
-pub const LONG_RUNNING_STRIDE: u64 = 2;
+/// active tool group's shimmer): every tick, 30Hz. At 15Hz the gradients
+/// visibly stepped.
+pub const LONG_RUNNING_STRIDE: u64 = 1;
 
 pub fn activity_pulse_slow(view: EntityId, cx: &mut App) -> ActivityPulse {
     activity_pulse_every(view, LONG_RUNNING_STRIDE, cx)
@@ -269,8 +266,10 @@ fn schedule_pulse_every(view: EntityId, stride: u64, cx: &mut App) {
                         .iter_mut()
                         .filter_map(|(view, lease)| lease.take_tick(tick).then_some(*view))
                         .collect();
+                    // A tick changes no state: redraw the view alone, not
+                    // the views that read it (the shell reads the transcript).
                     for view in views {
-                        cx.notify(view);
+                        cx.request_redraw(view);
                     }
                     false
                 });
@@ -1551,7 +1550,7 @@ mod tests {
             );
             assert!(
                 clock.leases.values().all(|lease| lease.stride == 2),
-                "both loaders renew at 15Hz"
+                "under reduced motion both loaders renew at 15Hz"
             );
         });
     }
