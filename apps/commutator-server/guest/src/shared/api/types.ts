@@ -14,7 +14,8 @@ export type Message = {
   at: number;
 };
 
-export type Request = { id: string; text: string; attachments: string[] };
+/** `name`/`mine` are missing from older engines, which send only the guest's own. */
+export type Request = { id: string; text: string; attachments: string[]; name?: string; mine?: boolean };
 export type Queued = { id: string; text: string; guest: string | null; files: number };
 
 export type View = {

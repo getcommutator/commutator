@@ -111,10 +111,14 @@ pub struct GuestAttachment {
 }
 
 impl GuestRequest {
-    /// As the guest sees it: never a path on this device.
-    fn guest_view(&self) -> Value {
+    /// As `viewer` sees it: never a path on this device; who wrote it, and
+    /// whether it's theirs to take back.
+    fn guest_view(&self, viewer: &str) -> Value {
         let names: Vec<&str> = self.attachments.iter().map(|a| a.name.as_str()).collect();
-        json!({ "id": self.id, "text": self.text, "at": self.at, "attachments": names })
+        json!({
+            "id": self.id, "text": self.text, "at": self.at, "attachments": names,
+            "name": self.name, "mine": self.guest == viewer,
+        })
     }
 }
 
@@ -339,6 +343,21 @@ impl GuestLinks {
     /// The chats with a link now.
     pub fn chat_ids(&self, now: i64) -> Vec<String> {
         self.read(|shares| shares.iter().filter(|s| s.expires_at() > now).map(|s| s.chat_id.clone()).collect())
+    }
+
+    /// Per shared chat, the first guest who joined signed in with a photo:
+    /// chat id → (name, picture). The sidebar shows it in place of the mark.
+    pub fn avatars(&self, now: i64) -> std::collections::HashMap<String, (String, String)> {
+        self.read(|shares| {
+            shares
+                .iter()
+                .filter(|s| s.expires_at() > now)
+                .filter_map(|s| {
+                    let g = s.guests.iter().find(|g| g.expires_at > now && g.picture.is_some())?;
+                    Some((s.chat_id.clone(), (g.name.clone().unwrap_or_default(), g.picture.clone()?)))
+                })
+                .collect()
+        })
     }
 
     pub fn for_chat(&self, chat_id: &str, now: i64) -> Option<Share> {
@@ -864,8 +883,8 @@ fn monogram_tone(folder: &str) -> u32 {
 }
 
 /// The share as `guest` sees it: the chat as text (tools as one-liners, no
-/// reasoning), its pictures, and their own messages still waiting for the
-/// host. Also the pictures' paths by the key the view names them with.
+/// reasoning), its pictures, and every guest's messages still waiting for
+/// the host. Also the pictures' paths by the key the view names them with.
 pub fn guest_view(
     share: &Share,
     guest: &Guest,
@@ -928,7 +947,7 @@ pub fn guest_view(
         "expiresAt": guest.expires_at,
         "autoSend": share.auto_send,
         "messages": changed,
-        "requests": share.requests.iter().filter(|r| r.guest == guest.id).map(GuestRequest::guest_view).collect::<Vec<_>>(),
+        "requests": share.requests.iter().map(|r| r.guest_view(&guest.id)).collect::<Vec<_>>(),
         "flavour": flavour_seed(&share.chat_id),
     });
     if full {
@@ -1266,11 +1285,13 @@ mod tests {
         assert_eq!((from_ann.name.as_str(), from_bob.name.as_str()), ("Ann", "Bob"));
         let (share, bob_now) = links.by_session(&bob_session, 2_005).unwrap();
         assert!(share.queue_params(&from_bob)["text"].as_str().unwrap().starts_with("[Bob]"));
-        // Each sees their own name and only their own waiting messages.
+        // Each sees their own name and everyone's waiting messages, theirs marked.
         let (view, _) = guest_view(&share, &bob_now, &[], &mut Sent::default());
         assert_eq!(view["guestName"], json!("Bob"));
-        assert_eq!(view["requests"].as_array().unwrap().len(), 1);
-        assert_eq!(view["requests"][0]["text"], json!("and lint"));
+        let requests = view["requests"].as_array().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!((&requests[0]["name"], &requests[0]["mine"]), (&json!("Ann"), &json!(false)));
+        assert_eq!((&requests[1]["text"], &requests[1]["mine"]), (&json!("and lint"), &json!(true)));
         // Nor can they take back someone else's.
         assert!(!links.cancel(&bob_session, &from_ann.id, 2_006).unwrap());
 
