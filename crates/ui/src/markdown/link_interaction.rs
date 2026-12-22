@@ -573,10 +573,15 @@ impl Element for LinkRanges {
                     .get()
                     .is_some_and(|rect| rect.contains(&event.position))
             {
-                menu.borrow_mut().take();
+                let open = menu.borrow_mut().take().is_some() || tooltip_bounds.get().is_some();
                 epoch.set(epoch.get().wrapping_add(1));
                 dismissed.set(true);
-                window.refresh();
+                // A refresh redraws the whole window past every view cache, and
+                // this runs for each link block on screen at each scroll event:
+                // only an overlay to take down is worth one.
+                if open {
+                    window.refresh();
+                }
             }
         });
         self.child.paint(window, cx);
@@ -599,7 +604,9 @@ fn click_is_activation(event: &ClickEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{MouseClickEvent, MouseDownEvent, MouseUpEvent, TestAppContext, point};
+    use gpui::{
+        Context, MouseClickEvent, MouseDownEvent, MouseUpEvent, Render, TestAppContext, point,
+    };
     #[test]
     fn selection_drags_and_secondary_clicks_do_not_navigate() {
         let mut event = MouseClickEvent {
@@ -619,6 +626,66 @@ mod tests {
         event.down.button = MouseButton::Left;
         event.down.click_count = 2;
         assert!(!click_is_activation(&ClickEvent::Mouse(event)));
+    }
+    /// Links alone leave every other view's cache standing as the page
+    /// scrolls; the refresh is for taking an open overlay down.
+    #[gpui::test]
+    fn scrolling_refreshes_the_window_only_to_close_an_overlay(cx: &mut TestAppContext) {
+        struct Links;
+        impl Render for Links {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let text = gpui::StyledText::new("Docs");
+                LinkRanges {
+                    id: "links".into(),
+                    layout: text.layout().clone(),
+                    child: text.into_any_element(),
+                    links: vec![(0..4, LinkTarget::new("Docs", "https://example.com/docs"))],
+                    ui: None,
+                }
+            }
+        }
+        struct Probe(Rc<Cell<usize>>);
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.0.set(self.0.get() + 1);
+                gpui::Empty
+            }
+        }
+        struct Root(gpui::Entity<Links>, gpui::Entity<Probe>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let small = gpui::StyleRefinement::default().size(px(10.));
+                div()
+                    .size_full()
+                    .child(self.0.clone())
+                    .child(self.1.clone().cached(small))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+        });
+        let renders = Rc::new(Cell::new(0));
+        let probe = renders.clone();
+        let (_root, cx) =
+            cx.add_window_view(|_, cx| Root(cx.new(|_| Links), cx.new(|_| Probe(probe))));
+        let scroll = ScrollWheelEvent {
+            position: point(px(300.), px(300.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-20.))),
+            ..Default::default()
+        };
+
+        let before = renders.get();
+        cx.simulate_event(scroll.clone());
+        assert_eq!(renders.get(), before, "nothing was open");
+
+        let link = point(px(2.), px(8.));
+        cx.simulate_mouse_down(link, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(link, MouseButton::Right, gpui::Modifiers::default());
+        assert!(cx.debug_bounds("link-menu-copy-address").is_some());
+        cx.simulate_event(scroll);
+        assert!(cx.debug_bounds("link-menu-copy-address").is_none());
     }
     #[gpui::test]
     fn all_actions_keep_the_destination(cx: &mut TestAppContext) {
