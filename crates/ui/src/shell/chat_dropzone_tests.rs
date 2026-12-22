@@ -231,6 +231,11 @@ fn chat_tab_and_agent_row_drags_mention_the_chat(cx: &mut TestAppContext) {
 }
 
 fn drag(cx: &mut VisualTestContext, source: &'static str, to: Point<Pixels>) {
+    // A reused cached view leaves its debug bounds out of the frame.
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
     let from = cx.debug_bounds(source).unwrap().center();
     cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
     cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
