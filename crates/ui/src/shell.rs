@@ -2270,11 +2270,13 @@ pub struct Shell {
     chat_copy_left: bool,
     /// When this device's chats with a guest link were last asked for.
     guest_shared_read: Option<std::time::Instant>,
+    /// The read in flight, or the wait for the next while a chat is shared.
+    guest_shared_task: Option<Task<()>>,
     /// This device's chats with a guest link, as last read.
     guest_shared: std::collections::HashSet<String>,
-    /// Of those, the ones a guest joined signed in to: chat id → their
-    /// (name, photo), shown in the sidebar in place of the shared mark.
-    guest_avatars: std::collections::HashMap<String, (String, String)>,
+    /// Of those, the ones guests joined: chat id → each one's (name, photo
+    /// if signed in), shown in the sidebar in place of the link mark.
+    guest_joined: std::collections::HashMap<String, Vec<(String, Option<String>)>>,
     /// When this device's engine was last asked whether a newer one is
     /// installed ([`Self::refresh_engine_reload`]).
     engine_reload_read: Option<std::time::Instant>,
@@ -2817,8 +2819,9 @@ impl Shell {
             engine_reload: None,
             engine_reload_confirm: false,
             guest_shared_read: None,
+            guest_shared_task: None,
             guest_shared: Default::default(),
-            guest_avatars: Default::default(),
+            guest_joined: Default::default(),
             chat_rename: None,
             delete_confirm: None,
             worktree_cleanup: None,
@@ -5855,6 +5858,70 @@ impl Shell {
         self.track_chat_submenu_bounds(card, cx)
     }
 
+    /// A shared chat's mark: the guests who joined, their faces overlapping,
+    /// or a link while no one has opened theirs.
+    fn guest_mark(&self, chat_id: &str, row_id: &str, theme: &Theme) -> AnyElement {
+        /// Faces shown; the rest are a count.
+        const FACES: usize = 3;
+        /// A face with its rim, and how far the next one sits from it.
+        const FACE: f32 = SIDEBAR_ACTIVE_HARNESS_ICON_SIZE + 2.0;
+        const STEP: f32 = 9.0;
+        let guests = self.guest_joined.get(chat_id).map(Vec::as_slice).unwrap_or_default();
+        let names = guests.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+        let mark = div().id(SharedString::from(format!("{row_id}-guests"))).flex_none();
+        if guests.is_empty() {
+            return mark
+                .tooltip(crate::tooltip::text_tooltip("Shared by link, no one has joined yet"))
+                // Coloured, so shared with outsiders is seen at a glance. ponytail: the
+                // theme's function blue (indigo by default); the accent is grey by default,
+                // and amber already marks queued chats here.
+                .child(
+                    icon(icons::LUCIDE_LINK)
+                        .size(px(SIDEBAR_ACTIVE_HARNESS_ICON_SIZE))
+                        .text_color(theme.syntax.function),
+                )
+                .into_any_element();
+        }
+        mark.flex()
+            .items_center()
+            .tooltip(crate::tooltip::text_tooltip(format!("Shared with {names}")))
+            // Placed by hand: negative margins left the row too little room
+            // for the stack, and it covered the time.
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(px(FACE + STEP * (guests.len().min(FACES) - 1) as f32))
+                    .h(px(FACE))
+                    .children(guests.iter().take(FACES).enumerate().map(|(ix, (name, picture))| {
+                        // The rim parts a face from the one under it.
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(px(STEP * ix as f32))
+                            .rounded_full()
+                            .p(px(1.0))
+                            .bg(theme.bg)
+                            .child(crate::pull_requests::avatar(
+                                picture.clone(),
+                                name,
+                                SIDEBAR_ACTIVE_HARNESS_ICON_SIZE,
+                                theme,
+                            ))
+                    })),
+            )
+            .when(guests.len() > FACES, |el| {
+                el.child(
+                    div()
+                        .ml(px(2.0))
+                        .text_size(crate::typography::ui_rems(11.0))
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from(format!("+{}", guests.len() - FACES))),
+                )
+            })
+            .into_any_element()
+    }
+
     /// Ask the engine which of its chats are shared with guests, at most
     /// every few seconds: the chat menu's row and the sidebar's mark show
     /// once it answers.
@@ -5866,35 +5933,33 @@ impl Shell {
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
-        cx.spawn(async move |this, cx| {
+        self.guest_shared_task = Some(cx.spawn(async move |this, cx| {
             let reply = engine.client().call(methods::LIST_GUEST_SHARES, serde_json::json!({})).await.ok();
             let shared: std::collections::HashSet<String> = reply
                 .as_ref()
                 .and_then(|reply| serde_json::from_value(reply["chatIds"].clone()).ok())
                 .unwrap_or_default();
-            // Older engines don't send `avatars`: every shared chat keeps the mark.
-            let avatars: std::collections::HashMap<String, (String, String)> = reply
+            // Older engines don't send `joined`: every shared chat keeps the mark.
+            let joined: std::collections::HashMap<String, Vec<(String, Option<String>)>> = reply
                 .as_ref()
-                .and_then(|reply| reply["avatars"].as_object())
-                .map(|avatars| {
-                    avatars
-                        .iter()
-                        .filter_map(|(chat, a)| {
-                            Some((chat.clone(), (a["name"].as_str()?.to_owned(), a["picture"].as_str()?.to_owned())))
-                        })
-                        .collect()
-                })
+                .and_then(|reply| serde_json::from_value(reply["joined"].clone()).ok())
                 .unwrap_or_default();
+            let any = !shared.is_empty();
             this.update(cx, |this, cx| {
-                if this.guest_shared != shared || this.guest_avatars != avatars {
+                if this.guest_shared != shared || this.guest_joined != joined {
                     this.guest_shared = shared;
-                    this.guest_avatars = avatars;
+                    this.guest_joined = joined;
                     cx.notify();
                 }
             })
             .ok();
-        })
-        .detach();
+            // A window at rest renders nothing, and so asks nothing: look again
+            // for who has joined since.
+            if any {
+                cx.background_executor().timer(Duration::from_secs(10)).await;
+                this.update(cx, |this, cx| this.refresh_guest_shared(cx)).ok();
+            }
+        }));
     }
 
     /// Whether this device's engine waits to restart into a newer installed
@@ -9394,28 +9459,7 @@ impl Shell {
                         .into_any_element(),
                     })
                     .when(self.guest_shared.contains(&id), |el| {
-                        el.child(
-                            div()
-                                .id(SharedString::from(format!("{row_id}-guests")))
-                                .flex_none()
-                                .tooltip(crate::tooltip::text_tooltip("Shared with guests"))
-                                .child(match self.guest_avatars.get(&id) {
-                                    // A guest who signed in: their face says who's in the chat.
-                                    Some((name, picture)) => crate::pull_requests::avatar(
-                                        Some(picture.clone()),
-                                        name,
-                                        SIDEBAR_ACTIVE_HARNESS_ICON_SIZE,
-                                        theme,
-                                    ),
-                                    // Coloured, so shared with outsiders is seen at a glance. ponytail: the
-                                    // theme's function blue (indigo by default); the accent is grey by default,
-                                    // and amber already marks queued chats here.
-                                    None => icon(icons::LUCIDE_USERS)
-                                        .size(px(SIDEBAR_ACTIVE_HARNESS_ICON_SIZE))
-                                        .text_color(theme.syntax.function)
-                                        .into_any_element(),
-                                }),
-                        )
+                        el.child(self.guest_mark(&id, &row_id, theme))
                     })
                     .when(!compact && !show_label && remote, |el| {
                         el.child(

@@ -5322,16 +5322,12 @@ impl RpcService for EngineRpc {
             ),
             methods::LIST_GUEST_SHARES => {
                 let now = crate::guest_links::now_ms();
-                let (chat_ids, avatars) = self
+                let (chat_ids, joined) = self
                     .sessions
                     .labs()
-                    .map(|labs| (labs.guest_links().chat_ids(now), labs.guest_links().avatars(now)))
+                    .map(|labs| (labs.guest_links().chat_ids(now), labs.guest_links().joined(now)))
                     .unwrap_or_default();
-                let avatars: serde_json::Map<_, _> = avatars
-                    .into_iter()
-                    .map(|(chat, (name, picture))| (chat, serde_json::json!({ "name": name, "picture": picture })))
-                    .collect();
-                RpcReply::value(&serde_json::json!({ "chatIds": chat_ids, "avatars": avatars }))
+                RpcReply::value(&serde_json::json!({ "chatIds": chat_ids, "joined": joined }))
             }
             methods::SET_LABS_SETTINGS => {
                 let settings: commutator_proto::LabsSettings = parse_params(params)?;

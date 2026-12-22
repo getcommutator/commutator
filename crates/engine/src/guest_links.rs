@@ -345,17 +345,17 @@ impl GuestLinks {
         self.read(|shares| shares.iter().filter(|s| s.expires_at() > now).map(|s| s.chat_id.clone()).collect())
     }
 
-    /// Per shared chat, the first guest who joined signed in with a photo:
-    /// chat id → (name, picture). The sidebar shows it in place of the mark.
-    pub fn avatars(&self, now: i64) -> std::collections::HashMap<String, (String, String)> {
+    /// Per shared chat, everyone who joined by a link that still works, in
+    /// the order they were invited: chat id → (name, photo if signed in).
+    pub fn joined(&self, now: i64) -> HashMap<String, Vec<(String, Option<String>)>> {
         self.read(|shares| {
             shares
                 .iter()
-                .filter(|s| s.expires_at() > now)
-                .filter_map(|s| {
-                    let g = s.guests.iter().find(|g| g.expires_at > now && g.picture.is_some())?;
-                    Some((s.chat_id.clone(), (g.name.clone().unwrap_or_default(), g.picture.clone()?)))
+                .map(|s| {
+                    let joined = s.guests.iter().filter(|g| g.expires_at > now);
+                    (s.chat_id.clone(), joined.filter_map(|g| Some((g.name.clone()?, g.picture.clone()))).collect())
                 })
+                .filter(|(_, joined): &(_, Vec<_>)| !joined.is_empty())
                 .collect()
         })
     }
@@ -1215,6 +1215,25 @@ mod tests {
         let (moved, _) = guest_view(&share, &guest, &[said("c", "four"), said("b", "two, three")], &mut sent);
         assert!(ids(&moved).is_empty());
         assert_eq!(moved["order"], json!(["c", "b"]));
+    }
+
+    #[test]
+    fn joined_lists_those_who_opened_their_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let links = GuestLinks::open(dir.path());
+        let (_, ann, ann_link) = links.create("chat-1", "Fix the build", 1_000).unwrap();
+        let (_, _, bob_link) = links.create("chat-1", "Fix the build", 1_000).unwrap();
+        links.create("chat-1", "Fix the build", 1_000).unwrap();
+        assert!(links.joined(1_001).is_empty(), "links alone are no one");
+
+        links.join_as(&bob_link, "Bob", Some("https://example.test/bob.png"), 1_002).unwrap();
+        links.join(&ann_link, "Ann", 1_003).unwrap();
+        let bob = ("Bob".to_owned(), Some("https://example.test/bob.png".to_owned()));
+        assert_eq!(links.joined(1_004)["chat-1"], [("Ann".to_owned(), None), bob.clone()]);
+
+        links.remove_guest("chat-1", &ann.id, 1_005).unwrap();
+        assert_eq!(links.joined(1_006)["chat-1"], [bob]);
+        assert!(links.joined(1_000 + TTL_MS).is_empty(), "their links ended");
     }
 
     #[test]

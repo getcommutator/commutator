@@ -268,6 +268,7 @@ icon_assets![
     (LUCIDE_USER_ROUND_X, "lucide-user-round-x"),
     (LUCIDE_USER_ROUND, "lucide-user-round"),
     (LUCIDE_USERS, "lucide-users"),
+    (LUCIDE_LINK, "lucide-link"),
     (LUCIDE_LIST_FILTER, "lucide-list-filter"),
     (LUCIDE_ARROW_DOWN_UP, "lucide-arrow-down-up"),
     (LUCIDE_LAYERS, "lucide-layers"),
