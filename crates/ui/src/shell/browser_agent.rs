@@ -215,6 +215,7 @@ async fn carry_out(
         }
         "screenshot" => {
             let (id, browser) = find(this, &chat, tab.as_deref(), cx)?;
+            awake(&browser, cx).await;
             let shot = browser
                 .read_with(cx, |b, _| b.screenshot())
                 .ok_or("the tab has no page yet: browser_open loads one")?;
@@ -374,11 +375,26 @@ fn find(
         .map_err(|_| "the Commutator window closed".to_string())?
 }
 
+/// An agent's use keeps a hidden tab from being suspended, and reloads one
+/// that was (its console, network log and dialog answer start over).
+async fn awake(browser: &Entity<crate::browser::BrowserSurface>, cx: &mut gpui::AsyncWindowContext) {
+    #[cfg(target_os = "macos")]
+    if browser.update_in(cx, |b, window, cx| b.wake(window, cx)).unwrap_or(false) {
+        let started = std::time::Instant::now();
+        while browser.read_with(cx, |b, _| b.page.loading) && started.elapsed() < LOAD_WITHIN {
+            cx.background_executor().timer(POLL).await;
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (browser, cx);
+}
+
 async fn run_js(
     browser: &Entity<crate::browser::BrowserSurface>,
     script: &str,
     cx: &mut gpui::AsyncWindowContext,
 ) -> Result<String, String> {
+    awake(browser, cx).await;
     let answer = browser
         .read_with(cx, |b, _| b.agent_js(script))
         .ok_or("the tab has no page yet: browser_open loads one")?;

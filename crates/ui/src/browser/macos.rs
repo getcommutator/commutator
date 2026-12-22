@@ -745,6 +745,41 @@ impl NativePage {
         *host.observer.ivars().requested_url.borrow_mut() = Some(url.into());
         host.web.load_url(url).map_err(|e| e.to_string())
     }
+    /// The page's history and scroll position, for [`Self::restore`].
+    pub fn session(&self) -> Option<Retained<AnyObject>> {
+        unsafe { self.0.borrow().view.interactionState() }
+    }
+    /// Loads `url` as [`Self::load`] does, with the history `session` kept.
+    pub fn restore(&self, url: &str, session: &AnyObject) {
+        let host = self.0.borrow();
+        host.data.register_preview(url);
+        *host.observer.ivars().requested_url.borrow_mut() = Some(url.into());
+        unsafe { host.view.setInteractionState(Some(session)) };
+    }
+    /// Whether dropping the page would cost the person something: media
+    /// playing, a camera or microphone in use, or the inspector open.
+    pub fn in_use(&self) -> futures::channel::oneshot::Receiver<bool> {
+        use objc2_web_kit::{WKMediaCaptureState, WKMediaPlaybackState};
+        let host = self.0.borrow();
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let captures = unsafe {
+            host.view.cameraCaptureState() != WKMediaCaptureState::None
+                || host.view.microphoneCaptureState() != WKMediaCaptureState::None
+        };
+        if captures || host.web.is_devtools_open() {
+            let _ = tx.send(true);
+            return rx;
+        }
+        // WebKit's block is an `Fn`: it hands the one answer over once.
+        let tx = Cell::new(Some(tx));
+        let done = block2::RcBlock::new(move |state: WKMediaPlaybackState| {
+            if let Some(tx) = tx.take() {
+                let _ = tx.send(state == WKMediaPlaybackState::Playing);
+            }
+        });
+        unsafe { host.view.requestMediaPlaybackStateWithCompletionHandler(&done) };
+        rx
+    }
     pub fn reload(&self) {
         let host = self.0.borrow();
         host.observer.ivars().error.borrow_mut().take();

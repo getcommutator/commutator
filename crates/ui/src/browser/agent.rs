@@ -36,6 +36,10 @@ pub(super) const INSTRUMENT: &str = r#"(() => {
   }
   addEventListener('error', e => keep(A.log, { t: Date.now(), level: 'error', text: `Uncaught ${e.message} (${e.filename}:${e.lineno})` }));
   addEventListener('unhandledrejection', e => keep(A.log, { t: Date.now(), level: 'error', text: `Unhandled rejection: ${show(e.reason)}` }));
+  // A page with text typed into it is not suspended in a hidden tab.
+  // ponytail: this frame only; a form in an iframe isn't seen
+  addEventListener('input', () => { A.typed = true; }, true);
+  addEventListener('submit', () => { A.typed = false; }, true);
   const done = (e, status, type) => { e.status = status; e.ms = Date.now() - e.t; e.contentType = type || ''; };
   const F = window.fetch;
   if (F) window.fetch = function (input, init) {
@@ -127,6 +131,10 @@ pub(crate) fn console_script(clear: bool) -> String {
 })()"#
         .into()
 }
+
+/// Whether something was typed into the page since it loaded or sent a form.
+#[cfg(target_os = "macos")]
+pub(super) const TYPED: &str = "!!window.__commutatorAgent?.typed";
 
 /// How the page's next `confirm` and `prompt` are answered.
 pub(crate) fn dialog_script(accept: bool, text: Option<&str>) -> String {

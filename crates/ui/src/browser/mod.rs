@@ -214,7 +214,24 @@ pub struct BrowserSurface {
     /// The page's pointer cursor (Windows: GPUI owns the cursor).
     #[cfg(windows)]
     page_cursor: gpui::CursorStyle,
+    /// Last time the tab was on screen or an agent used it.
+    #[cfg(target_os = "macos")]
+    used_at: std::time::Instant,
+    /// Its WKWebView (and WebContent process) was dropped after
+    /// [`SUSPEND_AFTER`] hidden; showing or using the tab reloads `page.url`.
+    #[cfg(target_os = "macos")]
+    suspended: bool,
+    /// The suspended page's history and scroll position.
+    #[cfg(target_os = "macos")]
+    session: Option<objc2::rc::Retained<objc2::runtime::AnyObject>>,
+    #[cfg(target_os = "macos")]
+    suspend_task: Option<gpui::Task<()>>,
 }
+
+/// A hidden tab's page costs a WebContent process (300–700 MB seen); after
+/// this long unseen and unused by agents it is dropped and reloaded on return.
+#[cfg(target_os = "macos")]
+const SUSPEND_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 impl EventEmitter<BrowserEvent> for BrowserSurface {}
 impl Focusable for BrowserSurface {
@@ -305,6 +322,14 @@ impl BrowserSurface {
             favicon_task: None,
             #[cfg(any(target_os = "macos", windows))]
             favicon_generation: 0,
+            #[cfg(target_os = "macos")]
+            used_at: std::time::Instant::now(),
+            #[cfg(target_os = "macos")]
+            suspended: false,
+            #[cfg(target_os = "macos")]
+            session: None,
+            #[cfg(target_os = "macos")]
+            suspend_task: None,
             #[cfg(windows)]
             page_cursor: gpui::CursorStyle::Arrow,
         }
@@ -367,7 +392,75 @@ impl BrowserSurface {
         if let Some(native) = &mut self.native {
             native.present(presentation);
         }
+        #[cfg(target_os = "macos")]
+        {
+            self.used_at = std::time::Instant::now();
+            self.suspend_task = (presentation == Presentation::Hidden)
+                .then(|| self.schedule_suspend(cx));
+        }
         cx.notify();
+    }
+
+    /// Marks the tab used by an agent, waking a suspended page; true when it
+    /// had to reload (the caller waits for `page.loading` to clear).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn wake(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.used_at = std::time::Instant::now();
+        if !std::mem::take(&mut self.suspended) {
+            return false;
+        }
+        let Some(url) = self.page.url.clone() else {
+            return false;
+        };
+        let session = self.session.take();
+        self.navigate(&url, window, cx);
+        if let Some((native, session)) = self.native.as_ref().zip(session) {
+            native.restore(&url, &session);
+        }
+        true
+    }
+
+    /// Drops the page once it has been hidden and unused for
+    /// [`SUSPEND_AFTER`], keeping its history; one that plays something or
+    /// holds typed text is asked again after as long.
+    #[cfg(target_os = "macos")]
+    fn schedule_suspend(&self, cx: &mut Context<Self>) -> gpui::Task<()> {
+        cx.spawn(async move |this, cx| {
+            let mut wait = SUSPEND_AFTER;
+            loop {
+                cx.background_executor().timer(wait).await;
+                let Ok(idle) = this.read_with(cx, |this, _| this.used_at.elapsed()) else {
+                    return;
+                };
+                if idle < SUSPEND_AFTER {
+                    wait = SUSPEND_AFTER - idle;
+                    continue;
+                }
+                wait = SUSPEND_AFTER;
+                let Ok(Some((in_use, typed))) = this.read_with(cx, |this, _| {
+                    Some((this.native.as_ref()?.in_use(), this.agent_js(agent::TYPED)?))
+                }) else {
+                    return;
+                };
+                if in_use.await.unwrap_or(false) || typed.await.is_ok_and(|typed| typed == "true") {
+                    continue;
+                }
+                let done = this.update(cx, |this, cx| {
+                    // Used again while the page was answering.
+                    if this.used_at.elapsed() < SUSPEND_AFTER {
+                        return false;
+                    }
+                    this.session = this.native.take().and_then(|native| native.session());
+                    this.suspended = true;
+                    this.page.loading = false;
+                    cx.notify();
+                    true
+                });
+                if !matches!(done, Ok(false)) {
+                    return;
+                }
+            }
+        })
     }
 
     #[cfg(feature = "browser-fixture")]
@@ -448,6 +541,15 @@ impl BrowserSurface {
             }
         };
         self.validation = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.suspended = false;
+            self.session = None;
+            self.used_at = std::time::Instant::now();
+            // A tab an agent opens hidden was never shown, so nothing else arms this.
+            self.suspend_task = (self.presentation == Presentation::Hidden)
+                .then(|| self.schedule_suspend(cx));
+        }
         self.address
             .update(cx, |input, cx| input.set_text(url.clone(), cx));
         self.address_edited = false;

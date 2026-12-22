@@ -686,6 +686,12 @@ impl BrowserSurface {
 
 impl Render for BrowserSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "macos")]
+        if self.suspended && self.presentation != super::model::Presentation::Hidden {
+            cx.defer_in(window, |this, window, cx| {
+                this.wake(window, cx);
+            });
+        }
         let theme = Theme::of(cx).clone();
         #[cfg(target_os = "macos")]
         let persistence_notice = self.context.data.persistence_notice();
