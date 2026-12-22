@@ -8070,11 +8070,13 @@ impl Shell {
                     if depth > 0 && folded {
                         continue; // under its folded project
                     }
-                    let has_children = section_roots
-                        .iter()
-                        .filter(|r| r.as_deref() == Some(key.as_str()))
-                        .count()
-                        > 1;
+                    // Worktrees with no chats have no section, but fold too.
+                    let has_children = closed_worktrees.contains_key(key)
+                        || section_roots
+                            .iter()
+                            .filter(|r| r.as_deref() == Some(key.as_str()))
+                            .count()
+                            > 1;
                     // Tree lines: whether this row is the first under its
                     // parent, and whether its device's line runs on past it.
                     let first = match depth {
