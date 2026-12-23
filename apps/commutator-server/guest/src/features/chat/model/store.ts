@@ -87,13 +87,24 @@ export function loadOlder() {
   watch();
 }
 
+// While the host answers a join. The link is spent by the first one to reach
+// it, so a second press would only be told it's taken.
+export const joining = atom(false);
+
 // `asAccount`: as the account this browser is signed in to, which the
 // server tells the host (name and photo) instead of `name`.
 export function join(name: string, asAccount = false) {
+  if (joining.get()) return;
+  if (session()) return begin(); // joined in another tab meanwhile
+  joining.set(true);
   net.call<{ session: string }>("GuestJoin", { secret, name, asAccount }).then((reply) => {
     keepSession(reply.session);
     begin();
-  }, failed);
+  }, (error: Error) => {
+    // Another tab of this browser has the link: its session is this one's too.
+    if (session()) begin();
+    else failed(error);
+  }).finally(() => joining.set(false));
 }
 
 // A chat's pictures, read from the host in chunks (GuestImage) and kept as

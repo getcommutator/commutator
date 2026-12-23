@@ -2,6 +2,7 @@
   import { chatModel } from "@/features/chat/model";
   import { me, signInUrl, type Me } from "@/shared/api/link";
 
+  const { joining } = chatModel;
   let name = $state("");
   let account = $state<Me | null>(null);
   let typing = $state(false);
@@ -28,11 +29,11 @@
   <h2>Join the shared chat</h2>
   <p>The host sees your messages before the agent does. This link works in one browser for 24 hours.</p>
   {#if asAccount}
-    <button>Join as {account!.name}</button>
+    <button disabled={$joining}>{$joining ? "Joining…" : `Join as ${account!.name}`}</button>
     <button type="button" class="link" onclick={() => (typing = true)}>Use another name</button>
   {:else}
     <input bind:this={input} bind:value={name} maxlength="40" placeholder="Your name" autocomplete="name" required>
-    <button>Join</button>
+    <button disabled={$joining}>{$joining ? "Joining…" : "Join"}</button>
     {#if !account}
       <div class="or">or</div>
       <!-- ponytail: same marks as web.rs GOOGLE/APPLE -->
@@ -96,6 +97,9 @@
       font-weight: 500;
       text-decoration: none;
       box-sizing: border-box;
+    }
+    & button:disabled {
+      opacity: 0.6;
     }
     & .provider {
       display: flex;
