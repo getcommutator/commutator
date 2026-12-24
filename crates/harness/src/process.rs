@@ -632,7 +632,41 @@ fn started_as(argv: &[String], command: &str, args: &[String]) -> bool {
     (0..argv.len().min(3)).any(|i| {
         (argv[i] == command || (!wanted.is_empty() && name(&argv[i]) == wanted))
             && argv[i + 1..].starts_with(args)
-    })
+    }) || argv
+        .first()
+        .is_some_and(|title| titled_by_npm(title, &wanted, args))
+}
+
+/// Whether `title` is what npm wrote over its own argv for `npx args…` or
+/// `npm args…`: `npm exec <package> <its args>`, in one string, without the
+/// flags before the package and with secrets cut to `***`. Anything that
+/// doesn't match word for word (a title cut short) isn't.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn titled_by_npm(title: &str, command: &str, args: &[String]) -> bool {
+    let mut words = title.split_whitespace();
+    if words.next() != Some("npm") {
+        return false;
+    }
+    let args = match command {
+        "npx" if words.next() == Some("exec") => args,
+        // Its subcommand is in the title as given.
+        "npm" => match args.split_first() {
+            Some((sub, rest)) if words.next() == Some(sub) => rest,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let words: Vec<&str> = words.collect();
+    let same = |(shown, given): (&&str, &str)| match shown.split_once("***") {
+        Some((start, _)) => given.starts_with(start),
+        None => *shown == given,
+    };
+    // From the package on (flags before it aren't shown).
+    !words.is_empty()
+        && (0..args.len()).any(|i| {
+            let given: Vec<&str> = args[i..].iter().flat_map(|a| a.split_whitespace()).collect();
+            given.len() == words.len() && words.iter().zip(given).all(same)
+        })
 }
 
 /// Start times recorded by [`descendants`] snapshots, consulted before every
@@ -1047,6 +1081,26 @@ mod unexpected_descendants_tests {
             "npx",
             &[]
         ));
+    }
+
+    /// npm writes its title over its argv, so an `npx` server at rest no
+    /// longer reads as `npx …` (it held every idle agent open).
+    #[test]
+    fn a_server_npm_retitled_still_counts_as_configured() {
+        let argv = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let docs = argv(&["npm exec @up/docs-mcp --api-key key-***   ", "", ""]);
+        let configured = argv(&["-y", "@up/docs-mcp", "--api-key", "key-123"]);
+        assert!(started_as(&docs, "npx", &configured));
+        assert!(started_as(&docs, "/opt/homebrew/bin/npx", &configured));
+        assert!(started_as(&argv(&["npm exec server@latest"]), "npx", &argv(&["server@latest"])));
+        assert!(started_as(&argv(&["npm run mcp"]), "npm", &argv(&["run", "mcp"])));
+        // Another package, other args, another subcommand, another program.
+        assert!(!started_as(&docs, "npx", &argv(&["-y", "@up/other"])));
+        assert!(!started_as(&docs, "npx", &argv(&["-y", "@up/docs-mcp", "--port", "1"])));
+        assert!(!started_as(&docs, "node", &configured));
+        assert!(!started_as(&argv(&["npm run dev"]), "npx", &argv(&["dev"])));
+        assert!(!started_as(&argv(&["npm run dev"]), "npm", &argv(&["run", "mcp"])));
+        assert!(!started_as(&argv(&["npm exec"]), "npx", &[]));
     }
 
     /// An agent leading its own group (as Commutator starts them) whose shell ran
