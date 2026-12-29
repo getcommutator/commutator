@@ -11,6 +11,7 @@ use commutator_proto::{
 };
 
 use crate::constants::MSG_INLINE_MAX;
+use crate::schema::{MessageRole, SessionMessageEntry};
 
 /// Char cap for the tool-output SUMMARY persisted into the doc: first
 /// non-empty line, nothing more. The per-part 4KB cap (c951c3e) bounded each
@@ -204,6 +205,26 @@ pub fn diff_stat(diff: &ToolDiff) -> ToolDiffStat {
         additions,
         deletions,
     }
+}
+
+/// What an error card's "Retry" sends again: the person's newest text prompt
+/// in `before`, the entries ahead of the error. `None` (no button) without
+/// one, or when it holds an image part, which the text alone would lose.
+pub fn retry_prompt<E: std::borrow::Borrow<SessionMessageEntry>>(before: &[E]) -> Option<String> {
+    let entry = before.iter().rev().map(E::borrow).find(|e| e.role == MessageRole::User)?;
+    if entry.parts.iter().any(|part| matches!(part, MessagePart::Image { .. })) {
+        return None;
+    }
+    let prompt = entry
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            MessagePart::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!prompt.trim().is_empty()).then_some(prompt)
 }
 
 /// The files a turn's tools changed, one entry per path in first-touch

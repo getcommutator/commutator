@@ -64,11 +64,20 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         list.imageLoader = { [weak self] ref, iv in self?.source.loadImage(ref, into: iv) }
         list.imageFetcher = { [weak self] ref in await self?.source.image(ref) }
         // Hidden while following (the runway glide and tail spring travel).
-        // An error card's "Log in". ponytail: the phone's agent-account
+        // An error card's "Retry" (a usage limit) or "Log in". ponytail: the phone's agent-account
         // screens (Providers, tangled with Cloud) were cut; sign the
         // agent in on the machine until they come back.
         list.onAction = { [weak self] action in
-            guard let self, action == "sign-in" else { return }
+            guard let self else { return }
+            if action.hasPrefix("retry:") {
+                // A second tap while the first is on its way would send it twice.
+                guard !self.shown.running, self.shown.banner != .sending else { return }
+                if self.source.send(text: String(action.dropFirst("retry:".count)), images: [], mode: .queue) {
+                    self.list.beginOwnTurn()
+                }
+                return
+            }
+            guard action == "sign-in" else { return }
             Toast.show("Sign the agent in on \(self.app.host?.name ?? "the computer")", in: self.view.window)
         }
         list.onSubagent = { [weak self] doc, title, running in

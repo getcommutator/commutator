@@ -10361,28 +10361,7 @@ fn retry_prompt_before_error(
     error_entry_id: &str,
 ) -> Option<String> {
     let error_ix = entries.iter().position(|entry| entry.id == error_entry_id)?;
-    entries[..error_ix]
-        .iter()
-        .rev()
-        .find(|entry| entry.role == MessageRole::User)
-        .filter(|entry| {
-            !entry
-                .parts
-                .iter()
-                .any(|part| matches!(part, MessagePart::Image { .. }))
-        })
-        .map(|entry| {
-            entry
-                .parts
-                .iter()
-                .filter_map(|part| match part {
-                    MessagePart::Text { text, .. } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .filter(|prompt| !prompt.trim().is_empty())
+    commutator_doc::parts::retry_prompt(&entries[..error_ix])
 }
 
 /// The transcript ErrorChip — the shared [`notice_chip_with_action`] in its tile

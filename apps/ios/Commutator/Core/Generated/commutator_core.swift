@@ -21585,8 +21585,8 @@ public enum WidgetKind: Equatable, Hashable {
     case phoneWidget(widgetId: String, title: String
     )
     /**
-     * A button the app acts on: `action` names what (`sign-in`), `label`
-     * is its title (an error card's "Log in").
+     * A button the app acts on: `action` names what (`sign-in`, or `retry:`
+     * and the prompt to send again), `label` is its title.
      */
     case action(action: String, label: String
     )

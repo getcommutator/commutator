@@ -1642,7 +1642,7 @@ fn math_tables_keep_a_bounded_canvas() {
 }
 
 #[test]
-fn errors_render_as_cards_with_a_log_in_button_when_signing_in_fixes_them() {
+fn errors_render_as_cards_with_the_button_that_fixes_them() {
     use commutator_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
     let error = |id: &str, message: &str| {
         Arc::new(SessionMessageEntry {
@@ -1658,14 +1658,25 @@ fn errors_render_as_cards_with_a_log_in_button_when_signing_in_fixes_them() {
     };
     let mut w = worker(390.0);
     let mut input = debug_input(Vec::new(), false);
+    let mut prompt = SessionMessageEntry::clone(&error("asked", ""));
+    prompt.role = MessageRole::User;
+    let asked = "look at this\n\nAttached files:\n- /tmp/a.png";
+    prompt.parts = vec![MessagePart::Text { id: "t0".into(), text: asked.into() }];
     input.entries = vec![
         error("signed-out", "Claude Code isn't signed in on Cloud. Sign in with Claude, then send again."),
         error("limited", "Claude usage limit reached — try again after the limit resets."),
         error("other", "Claude is overloaded right now — try again shortly."),
     ];
+    // Nothing to send again: a limit has no button.
+    w.input = TranscriptInput { entries: input.entries.clone(), ..Default::default() };
+    let buttons = |d: &RowDisplay| d.widgets.iter().filter(|w| matches!(w.kind, display::WidgetKind::Action { .. })).count();
+    assert_eq!(buttons(&w.pass().display(1).unwrap()), 0);
+    // The prompt landing above (history arriving) brings it.
+    input.entries.insert(0, Arc::new(prompt));
     w.input = input;
     let frame = w.pass();
-    for (i, wants_button) in [(0, true), (1, true), (2, false)] {
+    let retry = format!("retry:{asked}");
+    for (i, wants) in [(1, Some(("sign-in", "Log in"))), (2, Some((retry.as_str(), "Retry"))), (3, None)] {
         let d = frame.display(i).unwrap();
         // The card: a red wash under lighter red text.
         assert!(d.boxes.iter().any(|b| b.color == display::ColorRole::DangerWash), "row {i}");
@@ -1678,9 +1689,8 @@ fn errors_render_as_cards_with_a_log_in_button_when_signing_in_fixes_them() {
                 _ => None,
             })
             .collect();
-        assert_eq!(actions.is_empty(), !wants_button, "row {i}: {actions:?}");
-        if wants_button {
-            assert_eq!(actions, [("sign-in", "Log in")]);
+        assert_eq!(actions, wants.into_iter().collect::<Vec<_>>(), "row {i}");
+        if wants.is_some() {
             // The button trails the text, never under it.
             let button = d.widgets.iter().find(|w| matches!(w.kind, display::WidgetKind::Action { .. })).unwrap();
             let text_right = d.runs.iter().map(|r| r.x + r.width).fold(0.0, f32::max);

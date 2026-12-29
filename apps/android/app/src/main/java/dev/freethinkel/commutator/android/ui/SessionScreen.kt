@@ -208,10 +208,22 @@ fun SessionScreen(
             showText = { title, text, mono -> sheet = TextSheet(title, text, mono) },
             openImage = open,
             openSubagent = { doc, title, running -> onOpenSubagent(chatId, doc, title, running) },
-            // An error card's "Log in": that agent's sign-in, started at once.
+            // An error card's "Retry" (a usage limit) sends its prompt again;
+            // its "Log in": that agent's sign-in.
             // ponytail: the phone's agent-account screens (tangled with Cloud) were
             // cut; sign the agent in on the machine until they come back.
-            act = { action -> if (action == "sign-in") model.toast("Sign the agent in on ${model.host?.name ?: "the computer"}") },
+            act = { action ->
+                if (action == "sign-in") model.toast("Sign the agent in on ${model.host?.name ?: "the computer"}")
+                val now = handle.composer()
+                // A second tap while the first is on its way would send it twice.
+                if (action.startsWith("retry:") && !now.live.turnRunning && now.sendState == null) {
+                    runCatching {
+                        handle.send(uniffi.commutator_core.SendRequest(action.removePrefix("retry:"), emptyList(), null, uniffi.commutator_core.BusyPolicy.QUEUE))
+                        model.noteDeliveryActivity()
+                        transcript.beginOwnTurn()
+                    }.onFailure { model.toast("Couldn't send: ${it.message}") }
+                }
+            },
         )
     }
     // The composer's draft outlives the panel that replaces it while the agent asks.

@@ -339,8 +339,8 @@ pub enum WidgetKind {
     /// A phone Home Screen widget's card, with Add to Home Screen: its
     /// content is `CoreClient::phone_widgets_json()`'s, by `widget_id`.
     PhoneWidget { widget_id: String, title: String },
-    /// A button the app acts on: `action` names what (`sign-in`), `label`
-    /// is its title (an error card's "Log in").
+    /// A button the app acts on: `action` names what (`sign-in`, or `retry:`
+    /// and the prompt to send again), `label` is its title.
     Action { action: String, label: String },
     /// A subagent spawn's card: opens the child's transcript (`doc_id`;
     /// `None` while the host hasn't bound one yet).

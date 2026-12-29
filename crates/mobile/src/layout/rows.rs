@@ -15,6 +15,7 @@ use commutator_doc::parts::MessagePart;
 use commutator_doc::parts::MessageStatus;
 use commutator_client::workspace::WorkspaceSnapshot;
 use commutator_doc::schema::{MessageRole, SessionMessageEntry};
+use commutator_proto::run_errors::{ProviderProblem, provider_problem};
 use commutator_markdown::parser::{IncrementalParser, TopBlock};
 use commutator_text::WhiteSpace;
 
@@ -104,11 +105,11 @@ pub(crate) struct Chip {
     pub text: PText,
 }
 
-/// An error, as a card: a red wash with lighter red text, and, when signing
-/// in fixes it (signed out, a usage limit), a button that starts that.
+/// An error, as a card: a red wash with lighter red text, and a button when
+/// something fixes it (signing in; sending again once a limit clears).
 pub(crate) struct Notice {
     pub text: PText,
-    pub action: Option<(&'static str, &'static str)>,
+    pub action: Option<(String, &'static str)>,
 }
 
 // Cores are built once and shared behind Arc; boxing variants only adds a hop.
@@ -264,10 +265,14 @@ impl RowBuilder {
         let mut live_entries: HashSet<&str> = HashSet::with_capacity(input.entries.len());
         let mut live_parts: HashSet<String> = HashSet::new();
         let mut prev_role: Option<MessageRole> = None;
-        for entry in &input.entries {
+        for (i, entry) in input.entries.iter().enumerate() {
             live_entries.insert(entry.id.as_str());
             let first = out.is_empty();
-            let sig = self.entry_sig(entry, first, prev_role, input.workspace.as_deref());
+            let retry = limit_reached(entry).then(|| commutator_doc::parts::retry_prompt(&input.entries[..i])).flatten();
+            let mut sig = self.entry_sig(entry, first, prev_role, input.workspace.as_deref());
+            if let Some(prompt) = &retry {
+                sig ^= quick_hash(prompt);
+            }
             let reuse = self
                 .entries
                 .get(&entry.id)
@@ -283,7 +288,7 @@ impl RowBuilder {
                     rows
                 }
                 None => {
-                    let rows = self.entry_rows(ctx, entry, first, prev_role, input.workspace.as_deref(), &mut live_parts);
+                    let rows = self.entry_rows(ctx, entry, first, prev_role, input.workspace.as_deref(), retry.as_deref(), &mut live_parts);
                     self.entries.insert(
                         entry.id.clone(),
                         EntryState {
@@ -397,6 +402,7 @@ impl RowBuilder {
         first: bool,
         prev: Option<MessageRole>,
         workspace: Option<&WorkspaceSnapshot>,
+        retry: Option<&str>,
         live_parts: &mut HashSet<String>,
     ) -> Vec<Placed> {
         let mut rows: Vec<Placed> = Vec::new();
@@ -555,7 +561,7 @@ impl RowBuilder {
                         }
                         MessagePart::Error { id, message } => {
                             let gap = gap_for(&rows, false);
-                            rows.push(Placed { core: Arc::new(notice_row(ctx, &entry.id, id, message)), gap });
+                            rows.push(Placed { core: Arc::new(notice_row(ctx, &entry.id, id, message, retry)), gap });
                         }
                         MessagePart::Fork { id, source_title, .. } => {
                             let gap = gap_for(&rows, false);
@@ -1035,11 +1041,24 @@ fn place_changes(c: &Changes, px: Px, x: f32, top: f32, cw: f32, out: Option<&mu
     h
 }
 
-fn notice_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, message: &str) -> RowCore {
+fn limit_reached(entry: &SessionMessageEntry) -> bool {
+    entry.parts.iter().any(|part| {
+        matches!(part, MessagePart::Error { message, .. } if provider_problem(message) == Some(ProviderProblem::LimitReached))
+    })
+}
+
+/// `retry`: the prompt a limit's "Retry" sends again; no button without one.
+fn notice_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, message: &str, retry: Option<&str>) -> RowCore {
     let (size, lh) = TYPE.small;
     let style = ctx.typo.style(Family::Sans, Weight::Medium, false, size);
     let lh = ctx.typo.px(lh);
-    let action = commutator_proto::run_errors::provider_problem(message).map(|problem| ("sign-in", problem.action_label()));
+    let action = provider_problem(message).and_then(|problem| {
+        let action = match problem {
+            ProviderProblem::SignedOut => "sign-in".to_owned(),
+            ProviderProblem::LimitReached => format!("retry:{}", retry?),
+        };
+        Some((action, problem.action_label()))
+    });
     RowCore {
         key: row_key(&format!("{entry_id}#{part_id}")),
         version: next_version(),
@@ -1250,7 +1269,7 @@ pub(crate) fn place_row(
             let icon = px.v(16.0);
             let gap = px.v(10.0);
             let text_x = x + pad + icon + gap;
-            let button = n.action.map(|_| (px.v(NOTICE_BUTTON_W), px.v(NOTICE_BUTTON)));
+            let button = n.action.as_ref().map(|_| (px.v(NOTICE_BUTTON_W), px.v(NOTICE_BUTTON)));
             let trailing = button.map_or(0.0, |(w, _)| w + gap);
             let text_w = (cw - (text_x - x) - pad - trailing).max(px.v(40.0));
             // Measure first (no output), then paint the card under the text.
@@ -1267,9 +1286,9 @@ pub(crate) fn place_row(
                 );
             }
             place_text(&n.text, text_x, text_y, text_w, out.as_deref_mut());
-            if let (Some((action, label)), Some((bw, bh)), Some(out)) = (n.action, button, out) {
+            if let (Some((action, label)), Some((bw, bh)), Some(out)) = (&n.action, button, out) {
                 out.widget(
-                    WidgetKind::Action { action: action.into(), label: label.into() },
+                    WidgetKind::Action { action: action.clone(), label: (*label).into() },
                     (x + cw - pad - bw, top + pad + (body - bh) / 2.0, bw, bh),
                     None,
                 );
