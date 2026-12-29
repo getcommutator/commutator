@@ -261,17 +261,29 @@ fn parse_devices(json: &str) -> Result<Vec<Device>, String> {
     Ok(found.into_iter().map(|(_, device)| device).collect())
 }
 
-/// Boots the device; one already running is fine.
+/// Boots the device, with its input ours; one already running is fine as it is.
 pub fn boot(dir: &Path, udid: &str) -> Result<(), String> {
     match xcrun(dir, &["simctl", "boot", udid], None) {
-        Err(e) if !e.contains("current state: Booted") => Err(e),
-        _ => Ok(()),
+        Err(e) if e.contains("current state: Booted") => return Ok(()),
+        booted => booted?,
+    };
+    // Until it is up: an open DeviceHub gets in while it boots.
+    xcrun(dir, &["simctl", "bootstatus", udid], None)?;
+    if dtuhidd_active(dir, udid) {
+        take_input(dir, udid)?;
     }
+    Ok(())
 }
 
-/// Puts `text` on the device's clipboard.
+/// Puts `text` on the device's clipboard, and makes sure it is there: `pbcopy`
+/// may succeed and change nothing (seen with Xcode 27.2), and a paste would
+/// then bring whatever the person copied last.
 pub fn set_clipboard(dir: &Path, udid: &str, text: &str) -> Result<(), String> {
-    xcrun(dir, &["simctl", "pbcopy", udid], Some(text)).map(drop)
+    xcrun(dir, &["simctl", "pbcopy", udid], Some(text))?;
+    if xcrun(dir, &["simctl", "pbpaste", udid], None)?.trim_end() != text.trim_end() {
+        return Err("The text didn't reach the simulator's clipboard, so nothing was pasted (`simctl pbcopy` had no effect).".into());
+    }
+    Ok(())
 }
 
 /// Turns the device the way Simulator.app did, with a GraphicsServices event.
@@ -325,28 +337,41 @@ fn orientation_event(port: u32, turn: Turn) -> [u32; 28] {
     message
 }
 
+/// The device's own note, for as long as it runs, that its input is ours.
+const OURS: &str = "COMMUTATOR_INPUT";
+/// Set to 1 by `dtuhidd`, which Xcode's DeviceHub starts in every device.
+const DTUHIDD: &str = "com.apple.coredevice.dtuhidd.active";
+
+fn spawn(dir: &Path, udid: &str, args: &[&str]) -> Result<String, String> {
+    xcrun(dir, &[&["simctl", "spawn", udid], args].concat(), None)
+}
+
+fn dtuhidd_active(dir: &Path, udid: &str) -> bool {
+    spawn(dir, udid, &["notifyutil", "-g", DTUHIDD]).is_ok_and(|said| said.trim().ends_with(" 1"))
+}
+
 /// Whether Xcode's DeviceHub got to this device's input first. Since iOS 27 its
-/// `dtuhidd` disconnects every Indigo channel not used yet, until the next
-/// boot; one used before (see [`connect_input`]) stays. The device remembers,
-/// for as long as it runs, that ours were.
+/// `dtuhidd` disconnects every Indigo channel not used yet, and the keyboard's
+/// and buttons' stay dead once reconnected; one used before (see
+/// [`connect_input`]) stays.
 pub fn input_taken(dir: &Path, udid: &str) -> bool {
-    const OURS: &str = "COMMUTATOR_INPUT";
-    let run = |args: &[&str]| {
-        let args = [&["simctl", "spawn", udid], args].concat();
-        xcrun(dir, &args, None).unwrap_or_default()
-    };
-    if run(&["launchctl", "getenv", OURS]).trim() == "1" {
+    if spawn(dir, udid, &["launchctl", "getenv", OURS]).is_ok_and(|said| said.trim() == "1") {
         return false;
     }
-    if run(&["notifyutil", "-g", "com.apple.coredevice.dtuhidd.active"]).trim().ends_with(" 1") {
+    if dtuhidd_active(dir, udid) {
         return true;
     }
-    run(&["launchctl", "setenv", OURS, "1"]);
+    let _ = spawn(dir, udid, &["launchctl", "setenv", OURS, "1"]);
     false
 }
 
-pub fn shutdown(dir: &Path, udid: &str) -> Result<(), String> {
-    xcrun(dir, &["simctl", "shutdown", udid], None).map(drop)
+/// Takes the input back: `backboardd` makes its channels anew, and with the
+/// state cleared keeps them. SpringBoard goes down with it, and open apps.
+/// DeviceHub's own input goes on working.
+pub fn take_input(dir: &Path, udid: &str) -> Result<(), String> {
+    spawn(dir, udid, &["notifyutil", "-s", DTUHIDD, "0"])?;
+    spawn(dir, udid, &["launchctl", "stop", "com.apple.backboardd"])?;
+    spawn(dir, udid, &["launchctl", "setenv", OURS, "1"]).map(drop)
 }
 
 /// Which edge of the picture the framebuffer's top lies along: iOS turns what
@@ -533,19 +558,27 @@ impl Screen {
         }
     }
 
+    /// The picture's width, height and RGBA bytes, as [`Screen::frame`] has it.
+    pub fn pixels(&mut self) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+        self.frame()?.map(|frame| rgba(&frame)).transpose()
+    }
+
     /// A touch at a point of the upright picture, as fractions from its top left.
     pub fn touch(&self, phase: Phase, at: (f64, f64)) {
         let at = self.turn().framebuffer((at.0.clamp(0.0, 1.0), at.1.clamp(0.0, 1.0)));
         let _ = self.input.send(Input::Touch(phase, at));
     }
 
+    /// A quick flick between two points of the upright picture.
+    pub fn swipe(&self, from: (f64, f64), to: (f64, f64)) {
+        let turn = self.turn();
+        let _ = self.input.send(Input::Swipe(turn.framebuffer(from), turn.framebuffer(to)));
+    }
+
     pub fn press(&self, button: Button) {
         let input = match button {
             // Without a home button, Home is the swipe up from the bottom.
-            Button::Home if !self.has_home_button() => {
-                let at = |y| self.turn().framebuffer((0.5, y));
-                Input::Swipe(at(0.995), at(0.4))
-            }
+            Button::Home if !self.has_home_button() => return self.swipe((0.5, 0.995), (0.5, 0.4)),
             button => Input::Button(button),
         };
         let _ = self.input.send(input);
@@ -713,6 +746,10 @@ type MouseMessage = unsafe extern "C-unwind" fn(*const Pair, *const Pair, u32, u
 type ButtonMessage = unsafe extern "C-unwind" fn(u32, u32, u32, u32) -> *mut c_void;
 type KeyMessage = unsafe extern "C-unwind" fn(u32, u32) -> *mut c_void;
 
+/// How often, and how many times, a fresh connection claims its input channels.
+const CLAIM_EVERY: Duration = Duration::from_millis(500);
+const CLAIMS: u32 = 40;
+
 /// Opens the device's input; the thread that sends it ends with the sender.
 fn connect_input(device: &Obj) -> Result<mpsc::Sender<Input>, String> {
     let symbol = |name: &CStr| {
@@ -781,13 +818,30 @@ fn connect_input(device: &Obj) -> Result<mpsc::Sender<Input>, String> {
                 });
             };
             // Nothing is down yet, so letting go changes nothing on the device;
-            // it only makes the three channels used ([`input_taken`]).
-            let claims = [
+            // it only makes the three channels used ([`input_taken`]). One that
+            // is still booting may miss it: again, until there is real input.
+            let claims = || [
                 Input::Touch(Phase::Up, (0.5, 0.5)),
                 Input::Release(Button::Lock),
                 Input::Key(MODIFIERS[1], false),
             ];
-            for input in claims.into_iter().chain(rx) {
+            let mut inputs: Vec<Input> = claims().into();
+            let mut claiming = CLAIMS;
+            loop {
+                if inputs.is_empty() {
+                    match rx.recv_timeout(if claiming > 0 { CLAIM_EVERY } else { Duration::MAX }) {
+                        Ok(input) => {
+                            claiming = 0;
+                            inputs.push(input);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            claiming -= 1;
+                            inputs.extend(claims());
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+                let input = inputs.remove(0);
                 let sent = guarded(|| {
                     match input {
                         Input::Touch(phase, at) => touch(phase, at),
@@ -896,6 +950,26 @@ fn upright(surface: &Obj, turn: Turn, reuse: Option<CVPixelBuffer>) -> Result<CV
     }
 }
 
+/// A BGRA buffer's width, height and RGBA bytes.
+fn rgba(frame: &CVPixelBuffer) -> Result<(u32, u32, Vec<u8>), String> {
+    use core_video::pixel_buffer::kCVPixelBufferLock_ReadOnly as READ_ONLY;
+    let (width, height, stride) = (frame.get_width(), frame.get_height(), frame.get_bytes_per_row());
+    if frame.lock_base_address(READ_ONLY) != 0 {
+        return Err("Couldn't read the simulator's screen.".into());
+    }
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    // SAFETY: locked, a BGRA buffer has `height` rows of `stride` bytes.
+    unsafe {
+        let base = frame.get_base_address().cast::<u8>();
+        for row in 0..if base.is_null() { 0 } else { height } {
+            pixels.extend_from_slice(std::slice::from_raw_parts(base.add(row * stride), width * 4));
+        }
+    }
+    frame.unlock_base_address(READ_ONLY);
+    pixels.chunks_exact_mut(4).for_each(|pixel| pixel.swap(0, 2));
+    Ok((width as u32, height as u32, pixels))
+}
+
 /// An empty BGRA surface.
 fn new_surface(width: usize, height: usize) -> Result<Obj, String> {
     use objc2_foundation::{NSDictionary, NSNumber};
@@ -911,6 +985,20 @@ fn new_surface(width: usize, height: usize) -> Result<Obj, String> {
         Retained::from_raw(send!(allocated, init, Retained::as_ptr(&properties).cast_mut().cast() => Id; Id))
     };
     surface.map(Obj).ok_or_else(|| "Couldn't allocate the simulator's picture.".into())
+}
+
+/// What Shift makes of the keys that aren't letters, on a US keyboard.
+const SHIFTED: &str = "!@#$%^&*()_+{}|:\"~<>?";
+
+/// The key that types `c` on a US keyboard, and whether Shift goes with it.
+pub fn typing_key(c: char) -> Option<(bool, u32)> {
+    let usage = match c {
+        '\n' => key_usage("enter"),
+        '\t' => key_usage("tab"),
+        ' ' => key_usage("space"),
+        c => key_usage(c.encode_utf8(&mut [0; 4])),
+    };
+    Some((c.is_ascii_uppercase() || SHIFTED.contains(c), usage?))
 }
 
 /// The USB HID usage (page 7) of GPUI's key, by its place on a US keyboard:
@@ -941,7 +1029,6 @@ pub fn key_usage(key: &str) -> Option<u32> {
         return None;
     };
     // GPUI names some keys by what Shift makes of them.
-    const SHIFTED: &str = "!@#$%^&*()_+{}|:\"~<>?";
     const PLAIN: &str = "1234567890-=[]\\;'`,./";
     let c = match SHIFTED.chars().position(|s| s == c) {
         Some(i) => PLAIN.chars().nth(i)?,
@@ -972,6 +1059,27 @@ pub const MODIFIERS: [u32; 4] = [0xe0, 0xe1, 0xe2, 0xe3];
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turned_screen_reads_upright() {
+        // Two pixels, one above the other: red, then blue.
+        let surface = new_surface(1, 2).unwrap();
+        unsafe {
+            IOSurfaceLock(surface.id(), 0, ptr::null_mut());
+            let (base, stride) = (IOSurfaceGetBaseAddress(surface.id()), IOSurfaceGetBytesPerRow(surface.id()));
+            base.cast::<[u8; 4]>().write([0, 0, 255, 255]);
+            base.cast::<u8>().add(stride).cast::<[u8; 4]>().write([255, 0, 0, 255]);
+            IOSurfaceUnlock(surface.id(), 0, ptr::null_mut());
+        }
+        let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+        let read = |turn| rgba(&upright(&surface, turn, None).unwrap()).unwrap();
+        assert_eq!(rgba(&wrap(&surface).unwrap()).unwrap(), (1, 2, [red, blue].concat()));
+        assert_eq!(read(Turn::Left), (2, 1, [red, blue].concat()));
+        assert_eq!(read(Turn::Down), (1, 2, [blue, red].concat()));
+        assert_eq!(read(Turn::Right), (2, 1, [blue, red].concat()));
+        // The point a touch goes to is the pixel seen there.
+        assert_eq!(Turn::Left.framebuffer((0.0, 0.5)), (0.5, 0.0));
+    }
 
     #[test]
     fn lists_running_devices_first_then_the_newest_ios() {

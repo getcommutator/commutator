@@ -66,6 +66,8 @@ use crate::transcript::{self, Transcript, TranscriptEvent};
 
 mod actions_ui;
 mod browser_agent;
+#[cfg(target_os = "macos")]
+mod simulator_agent;
 mod chat_dropzone;
 #[cfg(test)]
 mod chat_dropzone_tests;
@@ -4226,14 +4228,28 @@ impl Shell {
         if self.active_chat.is_empty() {
             return;
         }
+        let (surface, _) = self.add_simulator_surface_in(self.active_chat.clone(), window, cx);
+        self.focus_right_file_editor(surface, window, cx);
+    }
+
+    fn add_simulator_surface_in(
+        &mut self,
+        chat: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (RightSurface, Entity<crate::simulator::SimulatorSurface>) {
         self.simulator_seq += 1;
         let surface = RightSurface::Simulator(self.simulator_seq);
         let simulator = cx.new(|cx| crate::simulator::SimulatorSurface::new(window, cx));
         let titles = cx.subscribe(&simulator, |_, _, _: &crate::simulator::TitleChanged, cx| cx.notify());
-        self.simulators.insert(self.simulator_seq, (simulator, titles));
-        self.right_tabs.entry(self.active_chat.clone()).or_default().push(surface);
-        self.set_right_active(surface, cx);
-        self.focus_right_file_editor(surface, window, cx);
+        self.simulators.insert(self.simulator_seq, (simulator.clone(), titles));
+        self.right_tabs.entry(chat.clone()).or_default().push(surface);
+        if chat == self.active_chat {
+            self.set_right_active(surface, cx);
+        } else {
+            self.panels.update(&chat, |p| p.right_active = surface);
+        }
+        (surface, simulator)
     }
 
     /// The picker's Diffs card / the `+` menu's Diff row: every click opens a

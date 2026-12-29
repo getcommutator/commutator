@@ -8,7 +8,9 @@ mod device;
 mod view;
 
 #[cfg(target_os = "macos")]
-pub use view::{SimulatorSurface, available};
+pub use view::{SimulatorSurface, agent, available};
+#[cfg(target_os = "macos")]
+pub use device::Device;
 
 /// The tab's name changed.
 pub struct TitleChanged;

@@ -1,6 +1,8 @@
 //! The simulator tab: a list of the installed devices, then the chosen one's
 //! screen.
 
+pub mod agent;
+
 use std::{
     cell::Cell,
     path::PathBuf,
@@ -214,24 +216,24 @@ impl SimulatorSurface {
         .detach();
     }
 
-    /// Shuts the device down and opens it again, with its input back.
-    fn restart(&mut self, cx: &mut Context<Self>) {
+    /// Gets the input back from DeviceHub; the device's open apps close.
+    fn take_control(&mut self, cx: &mut Context<Self>) -> Task<Result<(), String>> {
         let Stage::Live(device, _) = &self.stage else {
-            return;
+            return Task::ready(Ok(()));
         };
-        let device = Device { booted: false, ..device.clone() };
-        self.notice = None;
-        self.set_stage(Stage::Starting(device.clone()), cx);
-        self.work = cx.spawn(async move |this, cx| {
-            let udid = device.udid.clone();
-            let off = cx
-                .background_spawn(async move { device::shutdown(&developer_dir()?, &udid) })
-                .await;
-            let _ = this.update(cx, |this, cx| match off {
-                Ok(()) => this.open(device, cx),
-                Err(error) => this.choose(Some(error), cx),
+        let udid = device.udid.clone();
+        let took = cx.background_spawn(async move { device::take_input(&developer_dir()?, &udid) });
+        cx.spawn(async move |this, cx| {
+            let took = took.await;
+            let _ = this.update(cx, |this, cx| match &took {
+                Ok(()) => {
+                    this.taken = false;
+                    cx.notify();
+                }
+                Err(error) => this.fail(error.clone(), cx),
             });
-        });
+            took
+        })
     }
 
     /// The point of the picture under a window position, as fractions of it.
@@ -391,11 +393,22 @@ impl SimulatorSurface {
 
     /// The Mac's clipboard goes to the device's, and ⌘V is pressed there.
     fn paste(&mut self, cx: &mut Context<Self>) {
-        let Stage::Live(device, _) = &self.stage else {
-            return;
-        };
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
+        };
+        let entered = self.enter(text, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = entered.await {
+                let _ = this.update(cx, |this, cx| this.fail(error, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Puts `text` on the device's clipboard, and presses ⌘V there.
+    fn enter(&self, text: String, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+        let Stage::Live(device, _) = &self.stage else {
+            return Task::ready(Ok(()));
         };
         let udid = device.udid.clone();
         let copied = cx.background_spawn({
@@ -403,19 +416,18 @@ impl SimulatorSurface {
             async move { device::set_clipboard(&developer_dir()?, &udid, &text) }
         });
         cx.spawn(async move |this, cx| {
-            let copied = copied.await;
-            let _ = this.update(cx, |this, cx| match (copied, &this.stage) {
-                (Ok(()), Stage::Live(device, screen)) if device.udid == udid => {
+            copied.await?;
+            let _ = this.update(cx, |this, _| match &this.stage {
+                Stage::Live(device, screen) if device.udid == udid => {
                     let (command, v) = (device::MODIFIERS[3], 0x19);
                     for (usage, down) in [(command, true), (v, true), (v, false), (command, false)] {
                         screen.key(usage, down);
                     }
                 }
-                (Err(error), _) => this.fail(error, cx),
                 _ => {}
             });
+            Ok(())
         })
-        .detach();
     }
 
     fn rotate(&mut self, cx: &mut Context<Self>) {
@@ -644,14 +656,14 @@ impl Render for SimulatorSurface {
                         .text_size(crate::typography::ui_rems(12.0))
                         .text_color(theme.text_muted)
                         .child(div().flex_1().min_w_0().child(
-                            "Xcode's DeviceHub controls this simulator, so clicks and keys may not reach it from here.",
+                            "Xcode's DeviceHub controls this simulator, so clicks and keys may not reach it from here. Taking control closes its open apps.",
                         ))
                         .child(
-                            text_action(&theme, ActionTone::Filled, "Restart Simulator")
-                                .id("simulator-restart")
+                            text_action(&theme, ActionTone::Filled, "Take Control")
+                                .id("simulator-take-control")
                                 .flex_none()
                                 .role(gpui::Role::Button)
-                                .on_click(cx.listener(|this, _, _, cx| this.restart(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.take_control(cx).detach())),
                         ),
                 )
             })

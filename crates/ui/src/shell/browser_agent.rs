@@ -333,6 +333,10 @@ async fn carry_out(
                 _ => Err(said),
             }
         }
+        #[cfg(target_os = "macos")]
+        op if op.starts_with("simulator_") => {
+            simulator_agent::carry_out(this, chat, op, &request, cx).await
+        }
         other => Err(format!("unknown browser call: {other}")),
     }
 }

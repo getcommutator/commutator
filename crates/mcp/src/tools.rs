@@ -32,6 +32,7 @@ mod phone_widgets;
 mod pull_requests;
 mod schedules;
 mod secrets;
+mod simulator;
 
 /// Default and ceiling for the blocking waits.
 const MAX_BATCH: usize = 32;
@@ -357,6 +358,7 @@ fn catalog() -> Vec<ToolDef> {
     });
     tools.extend(commands::catalog());
     tools.extend(browser::catalog());
+    tools.extend(simulator::catalog());
     tools.extend(mcp_servers::catalog());
     tools.extend(pull_requests::catalog());
     tools.extend(schedules::catalog());
@@ -974,6 +976,7 @@ impl Tools {
             .filter(|tool| match tool.name {
                 SHOW_VISUAL | SHOW_IMAGE => in_chat,
                 name if browser::NAMES.contains(&name) => in_chat && cfg!(target_os = "macos"),
+                name if simulator::NAMES.contains(&name) => in_chat && simulator::available(),
                 WAIT_ON_BACKGROUND => waits,
                 // Settings → Labs: off until the person turns them on.
                 name if pull_requests::IN_CHAT.contains(&name) => in_chat && labs.pull_request_watch,
@@ -1019,7 +1022,9 @@ impl Tools {
             SHOW_VISUAL => self.show_visual(parse(args)?).await,
             SHOW_IMAGE => self.show_image(parse(args)?).await,
             WAIT_ON_BACKGROUND => self.wait_on_background(parse(args)?).await,
-            tool if browser::NAMES.contains(&tool) => return self.browser(tool, args).await,
+            tool if browser::NAMES.contains(&tool) || simulator::NAMES.contains(&tool) => {
+                return self.browser(tool, args).await;
+            }
             command if commands::NAMES.contains(&command) => {
                 return self.commands(command, args).await;
             }

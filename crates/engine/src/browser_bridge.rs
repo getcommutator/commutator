@@ -1,4 +1,4 @@
-//! Agents' calls on the app's browser tabs. The browser lives in the app's
+//! Agents' calls on the app's browser and simulator tabs. These live in the app's
 //! window, not here: the app watches the requests ([`BrowserBridge::watch`]),
 //! carries each out on the chat's tabs and answers ([`BrowserBridge::reply`]);
 //! an agent's `BrowserCall` waits for that answer.
@@ -63,7 +63,7 @@ impl BrowserBridge {
             let mut inner = self.lock();
             inner.viewers.retain(|(_, viewer)| !viewer.is_closed());
             let Some((_, viewer)) = inner.viewers.last().cloned() else {
-                return Err("No Commutator window is open on this device to hold the browser.".into());
+                return Err("No Commutator window is open on this device to do that in.".into());
             };
             inner.next += 1;
             let id = inner.next;
@@ -76,7 +76,7 @@ impl BrowserBridge {
         match answer {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) => Err("The app went away before it answered.".into()),
-            Err(_) => Err(format!("The browser didn't answer within {}s.", ANSWER_WITHIN.as_secs())),
+            Err(_) => Err(format!("The Commutator window didn't answer within {}s.", ANSWER_WITHIN.as_secs())),
         }
     }
 

@@ -37,7 +37,7 @@ fn tab() -> Value {
     json!({ "type": "string", "description": "The tab's id from browser_tabs. Omit for the tab the chat shows, else its newest." })
 }
 
-fn object(properties: Value, required: &[&str]) -> Value {
+pub(super) fn object(properties: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": properties, "required": required })
 }
 
@@ -137,13 +137,14 @@ pub(super) fn catalog() -> Vec<ToolDef> {
 }
 
 impl Tools {
+    /// A `browser_*` call, or a `simulator_*` one, whose op keeps its full name.
     pub(super) async fn browser(&self, tool: &str, args: Value) -> Result<Value, String> {
         let chat_id = self
             .commutator
             .origin()
             .chat_id
             .clone()
-            .ok_or("The browser tools only work from an agent Commutator launched in a chat.")?;
+            .ok_or("This tool only works from an agent Commutator launched in a chat.")?;
         let op = tool.strip_prefix("browser_").unwrap_or(tool);
         let mut request = match args {
             Value::Object(map) => Value::Object(map),
