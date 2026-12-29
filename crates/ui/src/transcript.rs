@@ -2893,6 +2893,10 @@ pub(crate) struct TranscriptPreparation {
     live_parsers: HashMap<String, IncrementalParser>,
     tree_cache: HashMap<String, (usize, Arc<BlockTree>)>,
     baseline: Option<commutator_doc::TranscriptBaseline>,
+    /// Only the newest entries so far: not a transcript to ask changes from.
+    partial: bool,
+    /// A frame didn't fit: ask for the whole transcript next.
+    pub(crate) desynced: bool,
 }
 
 pub(crate) struct PreparedTranscript {
@@ -2904,6 +2908,100 @@ pub(crate) struct PreparedTranscript {
 }
 
 impl TranscriptPreparation {
+    /// Start from a complete transcript that's already shown, with the rows
+    /// built for it.
+    pub(crate) fn resume(
+        entries: Vec<SessionMessageEntry>,
+        prepared: Option<Arc<PreparedTranscript>>,
+    ) -> Self {
+        Self {
+            entries,
+            cache: prepared.map(|p| p.rows.clone()).unwrap_or_default(),
+            ..Self::default()
+        }
+    }
+
+    /// `WatchDocMessages` params for what's held now: what changed since it,
+    /// or the newest entries and then the rest. An engine that doesn't know
+    /// an option sends the whole transcript, which works the same.
+    pub(crate) fn watch_params(&mut self, chat_id: &str) -> serde_json::Value {
+        let mut params = serde_json::json!({ "chatId": chat_id, "partPatches": true });
+        if std::mem::take(&mut self.desynced) {
+            *self = Self::default();
+        } else if self.partial || self.entries.is_empty() {
+            *self = Self::default();
+            params["openingTail"] = true.into();
+        } else {
+            // What's held is history by the time the answer comes.
+            self.baseline = Some(commutator_doc::TranscriptBaseline::capture(&self.entries));
+            let known: Vec<_> = self
+                .entries
+                .iter()
+                .map(|e| (&e.id, commutator_doc::entry_sum_of(e)))
+                .collect();
+            params["known"] = serde_json::json!(known);
+        }
+        params
+    }
+
+    /// Take one frame off the wire. The update comes back as one the shown
+    /// transcript applies as it stands, with whether it's only an opening
+    /// tail. `Err`: it didn't fit, and the next [`Self::watch_params`] ask for
+    /// the whole transcript.
+    pub(crate) fn take(
+        &mut self,
+        frame: serde_json::Value,
+    ) -> Result<(commutator_doc::TranscriptUpdate, bool, Arc<PreparedTranscript>), String> {
+        let taken = self.take_frame(frame);
+        self.desynced = taken.is_err();
+        taken
+    }
+
+    fn take_frame(
+        &mut self,
+        frame: serde_json::Value,
+    ) -> Result<(commutator_doc::TranscriptUpdate, bool, Arc<PreparedTranscript>), String> {
+        use commutator_doc::TranscriptFrame;
+        let mut partial = frame["historyPending"] == true;
+        let mut since = frame["since"] == true;
+        let order = frame["orderSum"].as_u64();
+        let mut update: commutator_doc::TranscriptUpdate =
+            serde_json::from_value(frame).map_err(|e| e.to_string())?;
+        // The newest changes ahead of the rest, for rows already held: each
+        // held one replaced where it is, new ones after them all.
+        if partial
+            && !self.entries.is_empty()
+            && let TranscriptFrame::Reset { reset } = &update.frame
+        {
+            let mut next = self.entries.clone();
+            for entry in reset {
+                match next.iter_mut().find(|e| e.id == entry.id) {
+                    Some(held) => *held = entry.clone(),
+                    None => next.push(entry.clone()),
+                }
+            }
+            update.frame = commutator_doc::diff_transcript(&self.entries, &next);
+            (partial, since) = (false, true);
+        }
+        // Its cutoff is only for what it carries; held rows keep theirs.
+        if since
+            && let Some(held) = &self.baseline
+            && let Some(sent) = &mut update.replay_baseline
+        {
+            for (id, parts) in &held.entries {
+                sent.entries.entry(id.clone()).or_insert_with(|| parts.clone());
+            }
+        }
+        let prepared = self.prepare(&update).map_err(|e| e.to_string())?;
+        if order.is_some_and(|order| {
+            order != commutator_doc::order_sum(self.entries.iter().map(|e| e.id.as_str()))
+        }) {
+            return Err("entries in another order than the engine's".into());
+        }
+        self.partial = partial;
+        Ok((update, partial, prepared))
+    }
+
     pub(crate) fn prepare(
         &mut self,
         update: &commutator_doc::TranscriptUpdate,
@@ -2918,9 +3016,10 @@ impl TranscriptPreparation {
                 upsert,
                 append,
                 remove,
+                parts,
                 ..
             } => {
-                if !upsert.is_empty() {
+                if !upsert.is_empty() || !parts.is_empty() {
                     self.tree_cache.clear();
                 }
                 for id in upsert
@@ -2928,6 +3027,7 @@ impl TranscriptPreparation {
                     .map(|u| &u.entry.id)
                     .chain(append.iter().map(|a| &a.entry))
                     .chain(remove.iter())
+                    .chain(parts.iter().map(|p| &p.entry))
                 {
                     self.cache.remove(id);
                 }
@@ -12730,6 +12830,56 @@ mod tests {
         assert!(Arc::ptr_eq(&first.rows["b"], &next.rows["b"]));
         assert!(!Arc::ptr_eq(&first.rows["a"], &next.rows["a"]));
         assert!(diff_rows(&first.rows["a"], &next.rows["a"]).is_some());
+    }
+
+    #[test]
+    fn a_resumed_preparation_rebuilds_only_what_changed() {
+        use commutator_doc::{
+            DiffOptions, TranscriptBaseline, TranscriptFrame, TranscriptUpdate, delta_from_known,
+            diff_transcript_with,
+        };
+        let text = |id: &str| {
+            let part = MessagePart::Text { id: "p".into(), text: format!("text {id}") };
+            assistant(id, MessageStatus::Complete, vec![part])
+        };
+        let wire = |frame, baseline: Option<&[SessionMessageEntry]>| {
+            serde_json::to_value(TranscriptUpdate {
+                frame,
+                context_usage: None,
+                prompt_suggestion: None,
+                replay_baseline: baseline.map(TranscriptBaseline::capture),
+            })
+            .unwrap()
+        };
+        let mut now: Vec<_> = ["a", "b", "c", "d", "e"].map(text).into();
+        let (_, _, first) = TranscriptPreparation::default()
+            .take(wire(TranscriptFrame::reset(&now), Some(&now)))
+            .unwrap();
+
+        let mut worker = TranscriptPreparation::resume(now.clone(), Some(first.clone()));
+        let params = worker.watch_params("chat");
+        let known: Vec<(String, u64)> = serde_json::from_value(params["known"].clone()).unwrap();
+        now[4] = assistant("e", MessageStatus::Streaming, vec![tool_part("t1", "pwd")]);
+        let mut since = wire(delta_from_known(&known, &now), Some(&now[4..]));
+        since["since"] = true.into();
+        let (update, partial, next) = worker.take(since).unwrap();
+        assert!(!partial);
+        assert!(Arc::ptr_eq(&first.rows["a"], &next.rows["a"]));
+        assert!(!Arc::ptr_eq(&first.rows["e"], &next.rows["e"]));
+        // Nothing of it animates in: not what came, nor what was there.
+        let baseline = update.replay_baseline.unwrap();
+        assert!(now.iter().all(|entry| baseline.covers(entry)));
+        assert_eq!(next.fully_historical.len(), now.len());
+
+        // A tool in the running reply arrives as that part alone.
+        let before = now.clone();
+        now[4].parts.push(tool_part("t2", "ls"));
+        let patch = diff_transcript_with(&before, &now, DiffOptions { part_patches: true });
+        assert!(matches!(&patch, TranscriptFrame::Delta { parts, .. } if parts.len() == 1));
+        let (_, _, patched) = worker.take(wire(patch, None)).unwrap();
+        assert!(Arc::ptr_eq(&next.rows["a"], &patched.rows["a"]));
+        assert!(!Arc::ptr_eq(&next.rows["e"], &patched.rows["e"]));
+        assert!(!patched.fully_historical.contains("e"), "a live tool is news");
     }
 
     #[gpui::test]

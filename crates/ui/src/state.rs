@@ -66,11 +66,14 @@ impl WatchPreparation {
             executor,
         }
     }
+    fn worker(&mut self) -> &mut crate::transcript::TranscriptPreparation {
+        self.worker.as_mut().unwrap()
+    }
     fn prepare(
         &mut self,
         update: &commutator_doc::TranscriptUpdate,
     ) -> Result<Arc<crate::transcript::PreparedTranscript>, TranscriptDesync> {
-        self.worker.as_mut().unwrap().prepare(update)
+        self.worker().prepare(update)
     }
 }
 impl Drop for WatchPreparation {
@@ -860,8 +863,8 @@ pub(crate) struct TranscriptTextChanged {
 impl gpui::EventEmitter<TranscriptTextChanged> for AppState {}
 
 fn is_text_append(frame: &TranscriptFrame) -> bool {
-    matches!(frame, TranscriptFrame::Delta { upsert, append, remove, .. }
-        if upsert.is_empty() && remove.is_empty() && !append.is_empty())
+    matches!(frame, TranscriptFrame::Delta { upsert, append, remove, parts, .. }
+        if upsert.is_empty() && remove.is_empty() && parts.is_empty() && !append.is_empty())
 }
 
 /// Each session's presence at `now` (the lease-dependent part of a frame).
@@ -1653,6 +1656,28 @@ impl AppState {
             self.transcript_replayed = false;
         }
         Ok(())
+    }
+
+    /// The selected chat's whole transcript as shown, for its next watch to
+    /// start from. `None` when it's only a preview, or nothing.
+    // ponytail: copies the entries on the UI thread, once per opening; share
+    // them (`Arc`) if a whale's copy ever shows up in a profile.
+    fn held_transcript(
+        &self,
+        chat_id: &str,
+    ) -> Option<(
+        Vec<SessionMessageEntry>,
+        Option<Arc<crate::transcript::PreparedTranscript>>,
+    )> {
+        (self.selected_chat.as_deref() == Some(chat_id)
+            && self.transcript_replayed
+            && !self.transcript.is_empty())
+        .then(|| {
+            (
+                self.transcript.clone(),
+                self.prepared_transcripts.get(chat_id).cloned(),
+            )
+        })
     }
 
     /// A subagent doc's current transcript copy (empty until its watch's
@@ -3584,7 +3609,7 @@ fn spawn_transcript_watch(
     // otherwise a deselected chat would retain its protected sync slot.
     cx.spawn(async move |this, cx| {
         // Outer loop: a delta desync (missed frame) resubscribes immediately
-        // and the fresh stream's opening reset heals the copy; a subscribe
+        // for the whole transcript, which heals the copy; a subscribe
         // failure, malformed frame, or stream end retries on a delay. Every
         // path re-enters the loop — a return here freezes the transcript
         // with no banner and no heal short of an app restart (this watch and
@@ -3592,16 +3617,41 @@ fn spawn_transcript_watch(
         // task itself is dropped by select_chat/apply_chats when the chat is
         // deselected or deleted, so retrying can't outlive relevance.
         const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+        // Rows already shown (a chat come back to, an engine attached again)
+        // stay, and the engine sends what changed since.
+        let mut preparation = WatchPreparation::new(cx.background_executor().clone());
+        match this.update(cx, |state, _| state.held_transcript(&chat_id)) {
+            Ok(Some((entries, prepared))) => {
+                *preparation.worker() =
+                    crate::transcript::TranscriptPreparation::resume(entries, prepared);
+            }
+            Ok(None) => {}
+            Err(_) => return,
+        }
+        // Kept while the engine can't be reached: they sum up every entry.
+        let mut params = None;
         'resubscribe: loop {
-            let params = serde_json::json!({ "chatId": chat_id, "openingTail": true });
+            let ask = match params.take() {
+                Some(ask) => ask,
+                None => {
+                    let chat_id = chat_id.clone();
+                    let (ask, next) = cx
+                        .background_executor()
+                        .spawn(async move { (preparation.worker().watch_params(&chat_id), preparation) })
+                        .await;
+                    preparation = next;
+                    ask
+                }
+            };
             let mut rx = match handle
                 .client()
-                .subscribe_checked(methods::WATCH_DOC_MESSAGES, params)
+                .subscribe_checked(methods::WATCH_DOC_MESSAGES, ask.clone())
                 .await
             {
                 Ok(rx) => rx,
                 Err(err) => {
                     tracing::warn!(%chat_id, error = %err, "transcript watch failed; retrying");
+                    params = Some(ask);
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
@@ -3609,34 +3659,24 @@ fn spawn_transcript_watch(
                     continue 'resubscribe;
                 }
             };
-            let mut preparation = WatchPreparation::new(cx.background_executor().clone());
             while let Some(value) = rx.recv().await {
-                let history_pending = value
-                    .get("historyPending")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let decoded = cx
+                let (decoded, next) = cx
                     .background_executor()
-                    .spawn(async move {
-                        let update: commutator_doc::TranscriptUpdate =
-                            serde_json::from_value(value).map_err(|e| e.to_string())?;
-                        let prepared = preparation.prepare(&update).map_err(|e| e.to_string())?;
-                        Ok::<_, String>((update, prepared, preparation))
-                    })
+                    .spawn(async move { (preparation.worker().take(value), preparation) })
                     .await;
-                let (update, prepared, next_preparation) = match decoded {
+                preparation = next;
+                let (update, history_pending, prepared) = match decoded {
                     Ok(frame) => frame,
                     Err(err) => {
                         // Schema skew (a newer peer's entry shape arriving
                         // through sync): a skipped frame is a silently stale
                         // copy, so resubscribe for a fresh reset — delayed,
                         // in case the reset itself is what can't parse.
-                        tracing::warn!(error = %err, "malformed transcript frame; resubscribing");
+                        tracing::warn!(error = %err, "transcript frame didn't fit; resubscribing");
                         cx.background_executor().timer(RETRY_DELAY).await;
                         continue 'resubscribe;
                     }
                 };
-                preparation = next_preparation;
                 let mut desync = false;
                 let alive = this.update(cx, |state, cx| {
                     // Guard against a stale pump racing a newer selection.
@@ -3658,6 +3698,7 @@ fn spawn_transcript_watch(
                     return;
                 }
                 if desync {
+                    preparation.worker().desynced = true;
                     continue 'resubscribe;
                 }
             }
@@ -3743,7 +3784,7 @@ fn spawn_subagent_watch(
     cx.spawn(async move |this, cx| {
         const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
         'resubscribe: loop {
-            let params = serde_json::json!({ "chatId": doc_id });
+            let params = serde_json::json!({ "chatId": doc_id, "partPatches": true });
             let mut rx = match handle
                 .client()
                 .subscribe_checked(methods::WATCH_DOC_MESSAGES, params)
@@ -4487,6 +4528,117 @@ mod tests {
                 "revisit must preserve the cache"
             );
         });
+    }
+
+    /// A chat come back to, and a stream that ended under an open one, ask
+    /// for what changed since the rows they hold; rows that then don't add up
+    /// ask for the whole transcript.
+    #[gpui::test]
+    fn a_held_transcript_asks_only_for_what_changed(cx: &mut gpui::TestAppContext) {
+        use commutator_doc::{delta_from_known, order_sum};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let (out, mut requests) = tokio::sync::mpsc::channel::<String>(256);
+        let (replies, inbound) = tokio::sync::mpsc::channel::<String>(256);
+        let state = cx.new(|_| AppState::new());
+        state.update(cx, |state, cx| {
+            state.set_test_engine(EngineHandle::from_test_client(RpcClient::new(out, inbound)));
+            state.select_chat(Some("a".into()), cx);
+        });
+        let settle = |cx: &mut gpui::TestAppContext| {
+            for _ in 0..4 {
+                cx.run_until_parked();
+                runtime.block_on(async { tokio::task::yield_now().await });
+            }
+            cx.run_until_parked();
+        };
+        // The newest subscription to chat `a`'s transcript.
+        let mut asked = || {
+            let mut asked = None;
+            while let Ok(frame) = requests.try_recv() {
+                let frame: commutator_rpc::ClientFrame = serde_json::from_str(&frame).unwrap();
+                if frame.method.as_deref() == Some(methods::WATCH_DOC_MESSAGES)
+                    && frame.params["chatId"] == "a"
+                {
+                    asked = Some(frame);
+                }
+            }
+            asked.expect("a transcript subscription")
+        };
+        let send = |id: u64, item: Option<serde_json::Value>| {
+            let frame = commutator_rpc::ServerFrame {
+                id,
+                done: item.is_none(),
+                item,
+                ..Default::default()
+            };
+            replies.try_send(serde_json::to_string(&frame).unwrap()).unwrap();
+        };
+        let shown = |cx: &mut gpui::TestAppContext| state.read_with(cx, |s, _| s.transcript.clone());
+        // An engine's answer to `known`, for the transcript as it is now.
+        let since = |frame: &commutator_rpc::ClientFrame, now: &[SessionMessageEntry]| {
+            let known: Vec<(String, u64)> =
+                serde_json::from_value(frame.params["known"].clone()).unwrap();
+            let mut item = serde_json::to_value(delta_from_known(&known, now)).unwrap();
+            assert!(item.get("reset").is_none(), "only what changed");
+            item["since"] = true.into();
+            item["orderSum"] = order_sum(now.iter().map(|e| e.id.as_str())).into();
+            item
+        };
+
+        settle(cx);
+        let first = asked();
+        assert_eq!(first.params["openingTail"], true);
+        assert!(first.params.get("known").is_none());
+        let mut now: Vec<_> = (0..8).map(|i| user_entry(&format!("m{i}"))).collect();
+        send(first.id, Some(serde_json::json!({ "reset": now })));
+        settle(cx);
+        assert_eq!(shown(cx), now);
+
+        // Away and back, a message came.
+        state.update(cx, |state, cx| {
+            state.select_chat(None, cx);
+            state.select_chat(Some("a".into()), cx);
+        });
+        settle(cx);
+        let back = asked();
+        assert!(back.params.get("openingTail").is_none());
+        now.push(user_entry("m8"));
+        send(back.id, Some(since(&back, &now)));
+        settle(cx);
+        assert_eq!(shown(cx), now);
+
+        // The connection dropped, and the newest changes come first.
+        send(back.id, None);
+        settle(cx);
+        cx.executor().advance_clock(std::time::Duration::from_secs(3));
+        settle(cx);
+        let again = asked();
+        assert_eq!(again.params["known"].as_array().unwrap().len(), 9);
+        now.push(user_entry("m9"));
+        send(
+            again.id,
+            Some(serde_json::json!({ "reset": [now[9]], "historyPending": true })),
+        );
+        settle(cx);
+        assert_eq!(shown(cx), now, "newest first, the rest kept");
+        // Then rows in another order than the engine's: all of it, asked anew.
+        send(
+            again.id,
+            Some(serde_json::json!({ "since": true, "count": 10, "orderSum": 1 })),
+        );
+        settle(cx);
+        cx.executor().advance_clock(std::time::Duration::from_secs(3));
+        settle(cx);
+        let whole = asked();
+        assert_eq!(whole.params, serde_json::json!({ "chatId": "a", "partPatches": true }));
+        now.swap(0, 1);
+        send(whole.id, Some(serde_json::json!({ "reset": now })));
+        settle(cx);
+        assert_eq!(shown(cx), now);
     }
 
     #[gpui::test]
