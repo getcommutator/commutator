@@ -205,6 +205,7 @@ icon_assets![
     // Locations rail; the set has neither.
     (HARD_DRIVE, "hard-drive"),
     (HOME, "home"),
+    (LOCK, "lock"),
     (STOP, "stop"),
     (CHECK, "check"),
     // Shepherd's `status-question`: a chat waiting on you (a question or

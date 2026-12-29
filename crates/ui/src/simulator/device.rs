@@ -1,0 +1,1045 @@
+//! An iOS simulator's screen and input, through Xcode's own frameworks.
+//!
+//! CoreSimulator hands out the IOSurface a booted device draws into, and
+//! SimulatorKit sends touches and keys as Indigo HID messages, the way
+//! Simulator.app does. Both are private: they are opened at run time from the
+//! selected Xcode, every selector is checked before it is sent, and what they
+//! throw is caught, so another Xcode gives a message and not a crash.
+//!
+//! The calls and message layouts follow leaf's `src/simulator.swift`
+//! (https://github.com/DeepanshuMishraa/leaf, MIT, © 2026 Deepanshu Mishra).
+
+use std::{
+    ffi::{CStr, CString, c_char, c_void},
+    io::Write as _,
+    panic::AssertUnwindSafe,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    ptr,
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
+
+use block2::{ManualBlockEncoding, RcBlock};
+use core_foundation::base::TCFType as _;
+use core_video::pixel_buffer::{CVPixelBuffer, CVPixelBufferRef};
+use objc2::{
+    rc::{Retained, autoreleasepool},
+    runtime::{AnyClass, AnyObject, Bool, Sel},
+};
+use objc2_foundation::{NSString, NSUUID};
+
+type Id = *mut AnyObject;
+
+/// Sends a message without objc2's signature checks: CoreSimulator's displays
+/// are remote proxies whose class doesn't implement what they forward.
+macro_rules! send {
+    ($to:expr, $sel:expr $(, $arg:expr => $ty:ty)* ; $ret:ty) => {{
+        let imp: unsafe extern "C-unwind" fn(Id, Sel $(, $ty)*) -> $ret =
+            std::mem::transmute(objc2::ffi::objc_msgSend as *const c_void);
+        imp($to, $sel $(, $arg)*)
+    }};
+}
+
+#[link(name = "IOSurface", kind = "framework")]
+unsafe extern "C" {
+    fn IOSurfaceGetPixelFormat(surface: Id) -> u32;
+    fn IOSurfaceGetWidth(surface: Id) -> usize;
+    fn IOSurfaceGetHeight(surface: Id) -> usize;
+    fn IOSurfaceGetBytesPerRow(surface: Id) -> usize;
+    fn IOSurfaceGetBaseAddress(surface: Id) -> *mut c_void;
+    fn IOSurfaceLock(surface: Id, options: u32, seed: *mut u32) -> i32;
+    fn IOSurfaceUnlock(surface: Id, options: u32, seed: *mut u32) -> i32;
+}
+
+#[link(name = "CoreVideo", kind = "framework")]
+unsafe extern "C" {
+    fn CVPixelBufferCreateWithIOSurface(
+        allocator: *const c_void,
+        surface: Id,
+        attributes: *const c_void,
+        out: *mut CVPixelBufferRef,
+    ) -> i32;
+    fn CVPixelBufferGetIOSurface(buffer: CVPixelBufferRef) -> Id;
+}
+
+#[repr(C)]
+struct VImage {
+    data: *mut c_void,
+    height: usize,
+    width: usize,
+    row_bytes: usize,
+}
+
+#[link(name = "Accelerate", kind = "framework")]
+unsafe extern "C" {
+    fn vImageRotate90_ARGB8888(
+        src: *const VImage,
+        dst: *const VImage,
+        quarters: u8,
+        back: *const u8,
+        flags: u32,
+    ) -> isize;
+}
+
+unsafe extern "C" {
+    fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> Id;
+}
+unsafe extern "C" {
+    fn mach_msg(
+        message: *mut u32,
+        option: i32,
+        send_size: u32,
+        receive_size: u32,
+        receive_name: u32,
+        timeout: u32,
+        notify: u32,
+    ) -> i32;
+}
+
+const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
+
+/// A retained object of the private frameworks. They are used from several
+/// threads by Simulator.app too; ours only read properties and send input.
+#[derive(Clone)]
+struct Obj(Retained<AnyObject>);
+unsafe impl Send for Obj {}
+unsafe impl Sync for Obj {}
+
+fn sel(name: &CStr) -> Sel {
+    Sel::register(name)
+}
+
+impl Obj {
+    unsafe fn retain(raw: Id) -> Option<Obj> {
+        unsafe { Retained::retain(raw) }.map(Obj)
+    }
+
+    fn id(&self) -> Id {
+        Retained::as_ptr(&self.0).cast_mut()
+    }
+
+    fn responds(&self, name: &CStr) -> bool {
+        unsafe { send!(self.id(), sel(c"respondsToSelector:"), sel(name) => Sel; Bool) }.as_bool()
+    }
+
+    /// The object-valued property `name`; `None` when there is no such one.
+    fn get(&self, name: &CStr) -> Option<Obj> {
+        self.responds(name)
+            .then(|| unsafe { Obj::retain(send!(self.id(), sel(name); Id)) })
+            .flatten()
+    }
+
+    fn text(&self, name: &CStr) -> Option<String> {
+        self.get(name)?.0.downcast::<NSString>().ok().map(|s| s.to_string())
+    }
+
+    fn items(&self) -> Vec<Obj> {
+        let count = unsafe { send!(self.id(), sel(c"count"); usize) };
+        (0..count)
+            .filter_map(|i| unsafe {
+                Obj::retain(send!(self.id(), sel(c"objectAtIndex:"), i => usize; Id))
+            })
+            .collect()
+    }
+}
+
+/// Runs calls into the private frameworks; what they throw is the error.
+fn guarded<R>(calls: impl FnOnce() -> Result<R, String>) -> Result<R, String> {
+    autoreleasepool(|_| objc2::exception::catch(AssertUnwindSafe(calls))).unwrap_or_else(|thrown| {
+        Err(match thrown {
+            Some(e) => format!("Xcode's simulator frameworks failed: {e:?}"),
+            None => "Xcode's simulator frameworks failed.".into(),
+        })
+    })
+}
+
+fn unsupported(what: &str) -> String {
+    format!("This Xcode's simulator frameworks have no {what}, which showing a simulator needs.")
+}
+
+fn reason(error: Id) -> String {
+    unsafe { Obj::retain(error) }
+        .and_then(|e| e.text(c"localizedDescription"))
+        .unwrap_or_else(|| "no reason given".into())
+}
+
+/// The full Xcode's developer folder: the selected one, else the usual place.
+/// The Command Line Tools alone have no simulators.
+pub fn developer_dir() -> Option<PathBuf> {
+    [
+        std::env::var_os("DEVELOPER_DIR").map(PathBuf::from),
+        std::fs::read_link("/var/db/xcode_select_link").ok(),
+        Some("/Applications/Xcode.app/Contents/Developer".into()),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|dir| dir.join("usr/bin/simctl").exists())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    pub udid: String,
+    pub name: String,
+    /// "iOS 27.2"
+    pub runtime: String,
+    pub booted: bool,
+}
+
+/// Runs `xcrun …` of Xcode at `dir`: its output, or its last line of error.
+fn xcrun(dir: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
+    let failed = |e: std::io::Error| format!("Couldn't run xcrun: {e}");
+    let mut child = Command::new("/usr/bin/xcrun")
+        .args(args)
+        .env("DEVELOPER_DIR", dir)
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        stdin.write_all(input.as_bytes()).map_err(failed)?;
+    }
+    let output = child.wait_with_output().map_err(failed)?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    let error = String::from_utf8_lossy(&output.stderr);
+    Err(match error.lines().rev().find(|line| !line.trim().is_empty()) {
+        Some(line) => line.trim().to_string(),
+        None => format!("xcrun {} failed", args.join(" ")),
+    })
+}
+
+/// The installed iPhones and iPads: running first, then the newest iOS.
+pub fn list(dir: &Path) -> Result<Vec<Device>, String> {
+    parse_devices(&xcrun(dir, &["simctl", "list", "devices", "available", "-j"], None)?)
+}
+
+fn parse_devices(json: &str) -> Result<Vec<Device>, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Row {
+        udid: String,
+        name: String,
+        state: String,
+        #[serde(default)]
+        device_type_identifier: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct List {
+        devices: std::collections::HashMap<String, Vec<Row>>,
+    }
+    let list: List =
+        serde_json::from_str(json).map_err(|e| format!("Couldn't read simctl's list: {e}"))?;
+    let mut found = Vec::new();
+    for (runtime, rows) in list.devices {
+        let Some((_, version)) = runtime.split_once("SimRuntime.iOS-") else {
+            continue;
+        };
+        // "27-2", or "27-2-iPhone19-4" for one device's own runtime.
+        let version: Vec<u32> = version.split('-').map_while(|part| part.parse().ok()).collect();
+        let label = version.iter().map(u32::to_string).collect::<Vec<_>>().join(".");
+        for row in rows {
+            // ponytail: the Duo's second screen needs a digitizer of its own
+            // (leaf's `registerDigitizer`); without one a touch kills its iOS.
+            if row.device_type_identifier.contains("Duo") {
+                continue;
+            }
+            let device = Device {
+                booted: row.state == "Booted",
+                udid: row.udid,
+                name: row.name,
+                runtime: format!("iOS {label}"),
+            };
+            found.push((std::cmp::Reverse(version.clone()), device));
+        }
+    }
+    found.sort_by(|(va, a), (vb, b)| {
+        (!a.booted, va, &a.name, &a.udid).cmp(&(!b.booted, vb, &b.name, &b.udid))
+    });
+    Ok(found.into_iter().map(|(_, device)| device).collect())
+}
+
+/// Boots the device; one already running is fine.
+pub fn boot(dir: &Path, udid: &str) -> Result<(), String> {
+    match xcrun(dir, &["simctl", "boot", udid], None) {
+        Err(e) if !e.contains("current state: Booted") => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Puts `text` on the device's clipboard.
+pub fn set_clipboard(dir: &Path, udid: &str, text: &str) -> Result<(), String> {
+    xcrun(dir, &["simctl", "pbcopy", udid], Some(text)).map(drop)
+}
+
+/// Turns the device the way Simulator.app did, with a GraphicsServices event.
+/// Not `devicectl`: that starts `dtuhidd`, which cuts Indigo input off
+/// ([`input_taken`]).
+pub fn rotate(dir: &Path, udid: &str, turn: Turn) -> Result<(), String> {
+    guarded(|| {
+        let device = find_device(dir, udid)?;
+        let lookup = c"lookup:error:";
+        if !device.responds(lookup) {
+            return Err(unsupported("rotation"));
+        }
+        let name = NSString::from_str("PurpleWorkspacePort");
+        let mut error: Id = ptr::null_mut();
+        let port = unsafe {
+            send!(device.id(), sel(lookup), Retained::as_ptr(&name).cast_mut().cast() => Id,
+                &mut error => *mut Id; u32)
+        };
+        if port == 0 {
+            return Err(reason(error));
+        }
+        let mut message = orientation_event(port, turn);
+        let size = size_of_val(&message) as u32;
+        const SEND: i32 = 0x1;
+        const SEND_TIMEOUT: i32 = 0x10;
+        match unsafe {
+            mach_msg(message.as_mut_ptr(), SEND | SEND_TIMEOUT, size, 0, 0, 1000, 0)
+        } {
+            0 => Ok(()),
+            code => Err(format!("its workspace didn't answer ({code:#x})")),
+        }
+    })
+}
+
+/// A mach message to `port` with a GSEvent: a device orientation change,
+/// marked as coming from the host.
+fn orientation_event(port: u32, turn: Turn) -> [u32; 28] {
+    let mut message = [0; 28];
+    message[0] = 17; // MACH_MSG_TYPE_MOVE_SEND: the send right goes along.
+    message[1] = size_of_val(&message) as u32;
+    message[2] = port;
+    message[5] = 0x7b; // the GSEvent message
+    message[6] = 50 | 0x20000;
+    message[18] = 4; // bytes of the record that follows
+    message[19] = match turn {
+        Turn::Up => 1, // UIDeviceOrientation
+        Turn::Down => 2,
+        Turn::Left => 3,
+        Turn::Right => 4,
+    };
+    message
+}
+
+/// Whether Xcode's DeviceHub got to this device's input first. Since iOS 27 its
+/// `dtuhidd` disconnects every Indigo channel not used yet, until the next
+/// boot; one used before (see [`connect_input`]) stays. The device remembers,
+/// for as long as it runs, that ours were.
+pub fn input_taken(dir: &Path, udid: &str) -> bool {
+    const OURS: &str = "COMMUTATOR_INPUT";
+    let run = |args: &[&str]| {
+        let args = [&["simctl", "spawn", udid], args].concat();
+        xcrun(dir, &args, None).unwrap_or_default()
+    };
+    if run(&["launchctl", "getenv", OURS]).trim() == "1" {
+        return false;
+    }
+    if run(&["notifyutil", "-g", "com.apple.coredevice.dtuhidd.active"]).trim().ends_with(" 1") {
+        return true;
+    }
+    run(&["launchctl", "setenv", OURS, "1"]);
+    false
+}
+
+pub fn shutdown(dir: &Path, udid: &str) -> Result<(), String> {
+    xcrun(dir, &["simctl", "shutdown", udid], None).map(drop)
+}
+
+/// Which edge of the picture the framebuffer's top lies along: iOS turns what
+/// it draws, not the framebuffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Turn {
+    #[default]
+    Up,
+    Left,
+    Down,
+    Right,
+}
+
+impl Turn {
+    /// From a `UIInterfaceOrientation`.
+    fn from_ui(orientation: u32) -> Turn {
+        match orientation {
+            2 => Turn::Down,
+            3 => Turn::Right,
+            4 => Turn::Left,
+            _ => Turn::Up,
+        }
+    }
+
+    /// After the device turns a quarter to the left.
+    pub fn left(self) -> Turn {
+        match self {
+            Turn::Up => Turn::Left,
+            Turn::Left => Turn::Down,
+            Turn::Down => Turn::Right,
+            Turn::Right => Turn::Up,
+        }
+    }
+
+    /// Where a point of the upright picture is in the framebuffer, both as
+    /// fractions from the top left.
+    fn framebuffer(self, (x, y): (f64, f64)) -> (f64, f64) {
+        match self {
+            Turn::Up => (x, y),
+            Turn::Left => (1.0 - y, x),
+            Turn::Down => (1.0 - x, 1.0 - y),
+            Turn::Right => (y, 1.0 - x),
+        }
+    }
+
+    /// vImage's quarters counterclockwise that stand the picture up.
+    fn quarters(self) -> u8 {
+        match self {
+            Turn::Up => 0,
+            Turn::Left => 1,
+            Turn::Down => 2,
+            Turn::Right => 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Down,
+    Moved,
+    Up,
+}
+
+/// The hardware buttons, by their HID usages on the consumer page: Menu and
+/// Power. (iOS 27 ignores the older `IndigoHIDMessageForButton`.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Home = 0x40,
+    Lock = 0x30,
+}
+
+enum Input {
+    Touch(Phase, (f64, f64)),
+    /// A quick flick from one point to another.
+    Swipe((f64, f64), (f64, f64)),
+    Button(Button),
+    Release(Button),
+    Key(u32, bool),
+}
+
+#[derive(Default)]
+struct Shown {
+    surface: Option<Obj>,
+    turn: Turn,
+}
+
+/// What CoreSimulator's callbacks tell the view, from their own queue.
+#[derive(Default)]
+struct Feed {
+    shown: Mutex<Shown>,
+    changed: tokio::sync::Notify,
+}
+
+impl Feed {
+    fn update(&self, change: impl FnOnce(&mut Shown)) {
+        change(&mut self.shown.lock().unwrap_or_else(|e| e.into_inner()));
+        self.changed.notify_one();
+    }
+}
+
+/// A new frame, or a change of size or orientation; frames missed while the
+/// view was busy count once.
+#[derive(Clone)]
+pub struct Changes(Arc<Feed>);
+
+impl Changes {
+    pub async fn next(&self) {
+        self.0.changed.notified().await
+    }
+
+    /// False once the device shut down.
+    pub fn has_picture(&self) -> bool {
+        self.0.shown.lock().unwrap_or_else(|e| e.into_inner()).surface.is_some()
+    }
+}
+
+/// A running device's screen, followed until it is dropped.
+pub struct Screen {
+    display: Obj,
+    callbacks: Obj,
+    feed: Arc<Feed>,
+    input: mpsc::Sender<Input>,
+    /// The surface as a pixel buffer, by the surface's address.
+    buffer: Option<(Id, CVPixelBuffer)>,
+    /// The upright copy, while the device lies on its side.
+    upright: Option<CVPixelBuffer>,
+}
+
+// SAFETY: the surface's address is only compared, and a CVPixelBuffer is a
+// CoreFoundation object, retained and released from any thread.
+unsafe impl Send for Screen {}
+
+impl Screen {
+    /// Attaches to a device; `None` until it has booted far enough to have a
+    /// screen. Slow (it talks to CoreSimulator's service): not on the main thread.
+    pub fn attach(dir: &Path, udid: &str) -> Result<Option<Screen>, String> {
+        guarded(|| {
+            let device = find_device(dir, udid)?;
+            let Some(display) = built_in_display(&device) else {
+                return Ok(None);
+            };
+            let Some(surface) = display.get(c"framebufferSurface") else {
+                return Ok(None);
+            };
+            let turn = display.get(c"screenProperties").map(|p| turn_of(&p)).unwrap_or_default();
+            let feed = Arc::new(Feed::default());
+            feed.update(|shown| *shown = Shown { surface: Some(surface), turn });
+            let input = connect_input(&device)?;
+            let callbacks = follow(&display, &feed)?;
+            Ok(Some(Screen { display, callbacks, feed, input, buffer: None, upright: None }))
+        })
+    }
+
+    pub fn changes(&self) -> Changes {
+        Changes(self.feed.clone())
+    }
+
+    pub fn turn(&self) -> Turn {
+        self.feed.shown.lock().unwrap_or_else(|e| e.into_inner()).turn
+    }
+
+    /// The picture as it is now, upright; `None` once the device shut down.
+    pub fn frame(&mut self) -> Result<Option<CVPixelBuffer>, String> {
+        let (surface, turn) = {
+            let shown = self.feed.shown.lock().unwrap_or_else(|e| e.into_inner());
+            (shown.surface.clone(), shown.turn)
+        };
+        let Some(surface) = surface else {
+            return Ok(None);
+        };
+        if turn != Turn::Up {
+            let upright = upright(&surface, turn, self.upright.take())?;
+            self.upright = Some(upright.clone());
+            return Ok(Some(upright));
+        }
+        self.upright = None;
+        match &self.buffer {
+            Some((id, buffer)) if *id == surface.id() => Ok(Some(buffer.clone())),
+            _ => {
+                let buffer = wrap(&surface)?;
+                self.buffer = Some((surface.id(), buffer.clone()));
+                Ok(Some(buffer))
+            }
+        }
+    }
+
+    /// A touch at a point of the upright picture, as fractions from its top left.
+    pub fn touch(&self, phase: Phase, at: (f64, f64)) {
+        let at = self.turn().framebuffer((at.0.clamp(0.0, 1.0), at.1.clamp(0.0, 1.0)));
+        let _ = self.input.send(Input::Touch(phase, at));
+    }
+
+    pub fn press(&self, button: Button) {
+        let input = match button {
+            // Without a home button, Home is the swipe up from the bottom.
+            Button::Home if !self.has_home_button() => {
+                let at = |y| self.turn().framebuffer((0.5, y));
+                Input::Swipe(at(0.995), at(0.4))
+            }
+            button => Input::Button(button),
+        };
+        let _ = self.input.send(input);
+    }
+
+    /// Only the iPhones with one are 16:9; every iPad takes the swipe too.
+    fn has_home_button(&self) -> bool {
+        let shown = self.feed.shown.lock().unwrap_or_else(|e| e.into_inner());
+        shown.surface.as_ref().is_some_and(|surface| {
+            let (w, h) = unsafe { (IOSurfaceGetWidth(surface.id()), IOSurfaceGetHeight(surface.id())) };
+            (1.6..1.9).contains(&(h.max(w) as f64 / h.min(w).max(1) as f64))
+        })
+    }
+
+    /// A key going down or up, by its USB HID usage ([`key_usage`]).
+    pub fn key(&self, usage: u32, down: bool) {
+        let _ = self.input.send(Input::Key(usage, down));
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = guarded(|| {
+            let name = c"unregisterScreenCallbacksWithUUID:";
+            if self.display.responds(name) {
+                unsafe { send!(self.display.id(), sel(name), self.callbacks.id() => Id; ()) };
+            }
+            Ok(())
+        });
+    }
+}
+
+fn find_device(dir: &Path, udid: &str) -> Result<Obj, String> {
+    let open = |path: &Path| {
+        CString::new(path.as_os_str().as_encoded_bytes())
+            .is_ok_and(|path| !unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW) }.is_null())
+    };
+    if !open(Path::new("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator")) {
+        return Err("CoreSimulator isn't installed. Open Xcode once so it finishes installing, then try again.".into());
+    }
+    let kit = "SimulatorKit.framework/SimulatorKit";
+    let kits = [
+        dir.join("../SharedFrameworks").join(kit),
+        dir.join("Library/PrivateFrameworks").join(kit),
+    ];
+    if !kits.iter().any(|kit| open(kit)) {
+        return Err(format!("Couldn't open SimulatorKit of the Xcode at {}.", dir.display()));
+    }
+    let context = AnyClass::get(c"SimServiceContext").ok_or_else(|| unsupported("SimServiceContext"))?;
+    let context = unsafe { Obj::retain(ptr::from_ref(context).cast::<AnyObject>().cast_mut()) }
+        .ok_or_else(|| unsupported("SimServiceContext"))?;
+    let shared = c"sharedServiceContextForDeveloperDir:error:";
+    if !context.responds(shared) {
+        return Err(unsupported("sharedServiceContextForDeveloperDir:"));
+    }
+    let path = NSString::from_str(&dir.to_string_lossy());
+    let mut error: Id = ptr::null_mut();
+    let context = unsafe {
+        Obj::retain(send!(context.id(), sel(shared),
+            Retained::as_ptr(&path) => *const NSString, &mut error => *mut Id; Id))
+    }
+    .ok_or_else(|| format!("CoreSimulator didn't start: {}", reason(error)))?;
+    let default_set = c"defaultDeviceSetWithError:";
+    if !context.responds(default_set) {
+        return Err(unsupported("defaultDeviceSetWithError:"));
+    }
+    let set = unsafe {
+        Obj::retain(send!(context.id(), sel(default_set), &mut error => *mut Id; Id))
+    }
+    .ok_or_else(|| format!("CoreSimulator didn't open its devices: {}", reason(error)))?;
+    set.get(c"devices")
+        .ok_or_else(|| unsupported("devices"))?
+        .items()
+        .into_iter()
+        .find(|device| {
+            let id = device.get(c"UDID").and_then(|id| id.0.downcast::<NSUUID>().ok());
+            id.is_some_and(|id| id.UUIDString().to_string().eq_ignore_ascii_case(udid))
+        })
+        .ok_or_else(|| "This simulator is no longer installed.".into())
+}
+
+/// The device's own screen, not CarPlay's or an external one.
+fn built_in_display(device: &Obj) -> Option<Obj> {
+    let ports = device.get(c"io")?.get(c"ioPorts")?.items();
+    let mut displays: Vec<Obj> = ports
+        .iter()
+        .filter_map(|port| port.get(c"descriptor"))
+        .filter(|descriptor| descriptor.responds(c"framebufferSurface"))
+        .collect();
+    let own = displays.iter().position(|display| {
+        display.get(c"state").is_some_and(|state| {
+            state.responds(c"displayClass")
+                && unsafe { send!(state.id(), sel(c"displayClass"); u16) } == 0
+        })
+    });
+    (!displays.is_empty()).then(|| displays.swap_remove(own.unwrap_or(0)))
+}
+
+fn turn_of(properties: &Obj) -> Turn {
+    match properties.responds(c"uiOrientation") {
+        true => Turn::from_ui(unsafe { send!(properties.id(), sel(c"uiOrientation"); u32) }),
+        false => Turn::Up,
+    }
+}
+
+/// The callbacks' type signatures: the display is another process's, and
+/// CoreSimulator refuses a block it can't tell the arguments of.
+macro_rules! signature {
+    ($name:ident, $args:ty, $encoding:expr) => {
+        struct $name;
+        // SAFETY: what clang writes for a 64-bit block with these arguments.
+        unsafe impl ManualBlockEncoding for $name {
+            type Arguments = $args;
+            type Return = ();
+            const ENCODING_CSTR: &'static CStr = $encoding;
+        }
+    };
+}
+signature!(OnFrame, (), c"v8@?0");
+signature!(OnSurfaces, (Id, Id), cr#"v24@?0@"IOSurface"8@"IOSurface"16"#);
+signature!(OnProperties, (Id,), c"v16@?0@8");
+
+/// Has the display report into `feed`; the id to stop it by.
+fn follow(display: &Obj, feed: &Arc<Feed>) -> Result<Obj, String> {
+    let name = c"registerScreenCallbacksWithUUID:callbackQueue:frameCallback:surfacesChangedCallback:propertiesChangedCallback:";
+    if !display.responds(name) {
+        return Err(unsupported("screen callbacks"));
+    }
+    let id = Obj(Retained::into_super(Retained::into_super(NSUUID::new())));
+    // Created once and kept: the callbacks can outlast a view.
+    static QUEUE: std::sync::OnceLock<Obj> = std::sync::OnceLock::new();
+    let queue = QUEUE.get_or_init(|| unsafe {
+        let queue = dispatch_queue_create(c"commutator.simulator".as_ptr(), ptr::null());
+        Obj(Retained::from_raw(queue).expect("a dispatch queue"))
+    });
+    let on_frame = feed.clone();
+    let frame = RcBlock::with_encoding::<_, _, _, OnFrame>(move || on_frame.changed.notify_one());
+    let on_surfaces = feed.clone();
+    let surfaces = RcBlock::with_encoding::<_, _, _, OnSurfaces>(move |surface: Id, _masked: Id| {
+        let surface = unsafe { Obj::retain(surface) };
+        on_surfaces.update(|shown| shown.surface = surface);
+    });
+    let on_properties = feed.clone();
+    let properties = RcBlock::with_encoding::<_, _, _, OnProperties>(move |properties: Id| {
+        if let Some(properties) = unsafe { Obj::retain(properties) } {
+            on_properties.update(|shown| shown.turn = turn_of(&properties));
+        }
+    });
+    unsafe {
+        send!(display.id(), sel(name),
+            id.id() => Id,
+            queue.id() => Id,
+            RcBlock::as_ptr(&frame) => *mut block2::Block<dyn Fn()>,
+            RcBlock::as_ptr(&surfaces) => *mut block2::Block<dyn Fn(Id, Id)>,
+            RcBlock::as_ptr(&properties) => *mut block2::Block<dyn Fn(Id)>; ());
+    }
+    Ok(id)
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Pair(f64, f64);
+
+type MouseMessage = unsafe extern "C-unwind" fn(*const Pair, *const Pair, u32, usize, Pair, usize) -> *mut c_void;
+type ButtonMessage = unsafe extern "C-unwind" fn(u32, u32, u32, u32) -> *mut c_void;
+type KeyMessage = unsafe extern "C-unwind" fn(u32, u32) -> *mut c_void;
+
+/// Opens the device's input; the thread that sends it ends with the sender.
+fn connect_input(device: &Obj) -> Result<mpsc::Sender<Input>, String> {
+    let symbol = |name: &CStr| {
+        let found = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+        (!found.is_null()).then_some(found).ok_or_else(|| unsupported(&name.to_string_lossy()))
+    };
+    let mouse = symbol(c"IndigoHIDMessageForMouseNSEvent")?;
+    let button = symbol(c"IndigoHIDMessageForHIDArbitrary")?;
+    let key = symbol(c"IndigoHIDMessageForKeyboardArbitrary")?;
+    let (mouse, button, key) = unsafe {
+        (
+            std::mem::transmute::<*mut c_void, MouseMessage>(mouse),
+            std::mem::transmute::<*mut c_void, ButtonMessage>(button),
+            std::mem::transmute::<*mut c_void, KeyMessage>(key),
+        )
+    };
+    let class = AnyClass::get(c"SimulatorKit.SimDeviceLegacyHIDClient")
+        .or_else(|| AnyClass::get(c"_TtC12SimulatorKit24SimDeviceLegacyHIDClient"))
+        .ok_or_else(|| unsupported("SimDeviceLegacyHIDClient"))?;
+    let (init, deliver) = (
+        sel(c"initWithDevice:error:"),
+        sel(c"sendWithMessage:freeWhenDone:completionQueue:completion:"),
+    );
+    if class.instance_method(init).is_none() || class.instance_method(deliver).is_none() {
+        return Err(unsupported("simulator input"));
+    }
+    let mut error: Id = ptr::null_mut();
+    let client = unsafe {
+        let class = ptr::from_ref(class).cast::<AnyObject>().cast_mut();
+        let allocated = send!(class, sel(c"alloc"); Id);
+        Retained::from_raw(send!(allocated, init, device.id() => Id, &mut error => *mut Id; Id))
+    }
+    .map(Obj)
+    .ok_or_else(|| format!("The simulator takes no input: {}", reason(error)))?;
+
+    let (tx, rx) = mpsc::channel::<Input>();
+    std::thread::Builder::new()
+        .name("simulator-input".into())
+        .spawn(move || {
+            let client = client;
+            // The client frees the message. A null one is a move too soon
+            // after the last, which Indigo drops.
+            let post = |message: *mut c_void| unsafe {
+                if !message.is_null() {
+                    send!(client.id(), deliver, message => *mut c_void, Bool::YES => Bool,
+                        ptr::null_mut() => Id, ptr::null_mut() => Id; ());
+                }
+            };
+            // Indigo's targets: the built-in touch screen, the buttons.
+            const SCREEN: u32 = 0x32;
+            const BUTTONS: u32 = 0x33;
+            const CONSUMER_PAGE: u32 = 0x0c;
+            let mut edge = 0;
+            let mut touch = |phase: Phase, at: (f64, f64)| {
+                // NSEventTypeLeftMouseDown, Dragged and Up.
+                let event = match phase {
+                    Phase::Down => {
+                        edge = edge_at(at);
+                        1
+                    }
+                    Phase::Moved => 6,
+                    Phase::Up => 2,
+                };
+                post(unsafe {
+                    mouse(&Pair(at.0, at.1), ptr::null(), SCREEN, event, Pair(1.0, 1.0), edge)
+                });
+            };
+            // Nothing is down yet, so letting go changes nothing on the device;
+            // it only makes the three channels used ([`input_taken`]).
+            let claims = [
+                Input::Touch(Phase::Up, (0.5, 0.5)),
+                Input::Release(Button::Lock),
+                Input::Key(MODIFIERS[1], false),
+            ];
+            for input in claims.into_iter().chain(rx) {
+                let sent = guarded(|| {
+                    match input {
+                        Input::Touch(phase, at) => touch(phase, at),
+                        Input::Swipe(from, to) => {
+                            touch(Phase::Down, from);
+                            for step in 1..=14 {
+                                // Indigo drops moves closer than 16 ms.
+                                std::thread::sleep(Duration::from_millis(17));
+                                let t = f64::from(step) / 14.0;
+                                let at = |from: f64, to: f64| from + (to - from) * t;
+                                touch(Phase::Moved, (at(from.0, to.0), at(from.1, to.1)));
+                            }
+                            touch(Phase::Up, to);
+                        }
+                        Input::Button(source) => {
+                            post(unsafe { button(BUTTONS, CONSUMER_PAGE, source as u32, 1) });
+                            std::thread::sleep(Duration::from_millis(80));
+                            post(unsafe { button(BUTTONS, CONSUMER_PAGE, source as u32, 2) });
+                        }
+                        Input::Release(source) => {
+                            post(unsafe { button(BUTTONS, CONSUMER_PAGE, source as u32, 2) });
+                        }
+                        Input::Key(usage, down) => {
+                            post(unsafe { key(usage, if down { 1 } else { 2 }) });
+                        }
+                    }
+                    Ok(())
+                });
+                if let Err(error) = sent {
+                    tracing::warn!("simulator input: {error}");
+                }
+            }
+        })
+        .map_err(|e| format!("Couldn't start simulator input: {e}"))?;
+    Ok(tx)
+}
+
+/// Indigo's name for the framebuffer edge a touch begins on, 0 for none: iOS
+/// takes its own gestures (Home, Notification Center) only from marked touches.
+fn edge_at((x, y): (f64, f64)) -> usize {
+    const WIDTH: f64 = 0.02;
+    match () {
+        _ if y > 1.0 - WIDTH => 3,
+        _ if y < WIDTH => 1,
+        _ if x < WIDTH => 2,
+        _ if x > 1.0 - WIDTH => 4,
+        _ => 0,
+    }
+}
+
+/// `surface` as the pixel buffer GPUI draws, without a copy.
+fn wrap(surface: &Obj) -> Result<CVPixelBuffer, String> {
+    // GPUI draws BGRA; it panics on a format it doesn't know.
+    let format = unsafe { IOSurfaceGetPixelFormat(surface.id()) };
+    if format != BGRA {
+        return Err(format!("This simulator's screen has a pixel format that can't be shown ({format:#x})."));
+    }
+    let mut buffer: CVPixelBufferRef = ptr::null_mut();
+    let status = unsafe {
+        CVPixelBufferCreateWithIOSurface(ptr::null(), surface.id(), ptr::null(), &mut buffer)
+    };
+    if status != 0 || buffer.is_null() {
+        return Err(format!("Couldn't show the simulator's screen (CoreVideo {status})."));
+    }
+    Ok(unsafe { CVPixelBuffer::wrap_under_create_rule(buffer) })
+}
+
+/// A copy of `surface` turned upright, into `reuse` when it fits.
+fn upright(surface: &Obj, turn: Turn, reuse: Option<CVPixelBuffer>) -> Result<CVPixelBuffer, String> {
+    if unsafe { IOSurfaceGetPixelFormat(surface.id()) } != BGRA {
+        return wrap(surface);
+    }
+    let (w, h) = unsafe { (IOSurfaceGetWidth(surface.id()), IOSurfaceGetHeight(surface.id())) };
+    let (width, height) = if turn == Turn::Down { (w, h) } else { (h, w) };
+    let target = match reuse.filter(|b| b.get_width() == width && b.get_height() == height) {
+        Some(buffer) => buffer,
+        None => wrap(&new_surface(width, height)?)?,
+    };
+    let to = unsafe { CVPixelBufferGetIOSurface(target.as_concrete_TypeRef()) };
+    let image = |surface: Id, width, height| unsafe {
+        VImage {
+            data: IOSurfaceGetBaseAddress(surface),
+            height,
+            width,
+            row_bytes: IOSurfaceGetBytesPerRow(surface),
+        }
+    };
+    const READ_ONLY: u32 = 1;
+    let turned = unsafe {
+        IOSurfaceLock(surface.id(), READ_ONLY, ptr::null_mut());
+        IOSurfaceLock(to, 0, ptr::null_mut());
+        let turned = vImageRotate90_ARGB8888(
+            &image(surface.id(), w, h),
+            &image(to, width, height),
+            turn.quarters(),
+            [0u8; 4].as_ptr(),
+            0,
+        );
+        IOSurfaceUnlock(to, 0, ptr::null_mut());
+        IOSurfaceUnlock(surface.id(), READ_ONLY, ptr::null_mut());
+        turned
+    };
+    match turned {
+        0 => Ok(target),
+        error => Err(format!("Couldn't turn the simulator's screen (vImage {error}).")),
+    }
+}
+
+/// An empty BGRA surface.
+fn new_surface(width: usize, height: usize) -> Result<Obj, String> {
+    use objc2_foundation::{NSDictionary, NSNumber};
+    let keys = ["IOSurfaceWidth", "IOSurfaceHeight", "IOSurfaceBytesPerElement", "IOSurfacePixelFormat"]
+        .map(NSString::from_str);
+    let values = [width, height, 4, BGRA as usize].map(NSNumber::new_usize);
+    let properties = NSDictionary::from_retained_objects(&keys.each_ref().map(|k| &**k), &values);
+    let surface = unsafe {
+        let class = AnyClass::get(c"IOSurface").ok_or("There is no IOSurface class.")?;
+        let class = ptr::from_ref(class).cast::<AnyObject>().cast_mut();
+        let allocated = send!(class, sel(c"alloc"); Id);
+        let init = sel(c"initWithProperties:");
+        Retained::from_raw(send!(allocated, init, Retained::as_ptr(&properties).cast_mut().cast() => Id; Id))
+    };
+    surface.map(Obj).ok_or_else(|| "Couldn't allocate the simulator's picture.".into())
+}
+
+/// The USB HID usage (page 7) of GPUI's key, by its place on a US keyboard:
+/// the device types it in its own layout, as with a real one.
+pub fn key_usage(key: &str) -> Option<u32> {
+    let named = match key {
+        "enter" => 0x28,
+        "escape" => 0x29,
+        "backspace" => 0x2a,
+        "tab" => 0x2b,
+        "space" => 0x2c,
+        "home" => 0x4a,
+        "pageup" => 0x4b,
+        "delete" => 0x4c,
+        "end" => 0x4d,
+        "pagedown" => 0x4e,
+        "right" => 0x4f,
+        "left" => 0x50,
+        "down" => 0x51,
+        "up" => 0x52,
+        _ => 0,
+    };
+    if named != 0 {
+        return Some(named);
+    }
+    let mut chars = key.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    // GPUI names some keys by what Shift makes of them.
+    const SHIFTED: &str = "!@#$%^&*()_+{}|:\"~<>?";
+    const PLAIN: &str = "1234567890-=[]\\;'`,./";
+    let c = match SHIFTED.chars().position(|s| s == c) {
+        Some(i) => PLAIN.chars().nth(i)?,
+        None => c.to_ascii_lowercase(),
+    };
+    Some(match c {
+        'a'..='z' => 0x04 + (c as u32 - 'a' as u32),
+        '1'..='9' => 0x1e + (c as u32 - '1' as u32),
+        '0' => 0x27,
+        '-' => 0x2d,
+        '=' => 0x2e,
+        '[' => 0x2f,
+        ']' => 0x30,
+        '\\' => 0x31,
+        ';' => 0x33,
+        '\'' => 0x34,
+        '`' => 0x35,
+        ',' => 0x36,
+        '.' => 0x37,
+        '/' => 0x38,
+        _ => return None,
+    })
+}
+
+/// The left-hand modifiers' usages: Control, Shift, Option, Command.
+pub const MODIFIERS: [u32; 4] = [0xe0, 0xe1, 0xe2, 0xe3];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_running_devices_first_then_the_newest_ios() {
+        let json = r#"{"devices": {
+            "com.apple.CoreSimulator.SimRuntime.iOS-18-6": [
+                {"udid": "A", "name": "iPhone 16", "state": "Booted"}],
+            "com.apple.CoreSimulator.SimRuntime.watchOS-11-5": [
+                {"udid": "W", "name": "Watch", "state": "Booted"}],
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4": [
+                {"udid": "D", "name": "iPhone Duo", "state": "Shutdown",
+                 "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"}],
+            "com.apple.CoreSimulator.SimRuntime.iOS-9-3": [
+                {"udid": "O", "name": "iPad", "state": "Shutdown"}],
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-2": [
+                {"udid": "C", "name": "iPhone 18", "state": "Shutdown"},
+                {"udid": "B", "name": "iPad", "state": "Shutdown"}]
+        }}"#;
+        let devices = parse_devices(json).unwrap();
+        let order: Vec<_> = devices.iter().map(|d| (d.udid.as_str(), d.runtime.as_str())).collect();
+        assert_eq!(order, [("A", "iOS 18.6"), ("B", "iOS 27.2"), ("C", "iOS 27.2"), ("O", "iOS 9.3")]);
+        assert!(devices[0].booted);
+    }
+
+    /// The turned copy and a touch on it agree on where a point is.
+    #[test]
+    fn a_touch_lands_on_the_pixel_shown_there() {
+        let (w, h) = (3usize, 5usize);
+        let surface = new_surface(w, h).unwrap();
+        let pixel = |surface: Id, x: usize, y: usize| unsafe {
+            IOSurfaceGetBaseAddress(surface)
+                .cast::<u8>()
+                .add(y * IOSurfaceGetBytesPerRow(surface) + x * 4)
+        };
+        unsafe {
+            IOSurfaceLock(surface.id(), 0, ptr::null_mut());
+            for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x))) {
+                *pixel(surface.id(), x, y) = (y * w + x) as u8;
+            }
+            IOSurfaceUnlock(surface.id(), 0, ptr::null_mut());
+        }
+        for turn in [Turn::Left, Turn::Down, Turn::Right] {
+            let picture = upright(&surface, turn, None).unwrap();
+            let shown = unsafe { CVPixelBufferGetIOSurface(picture.as_concrete_TypeRef()) };
+            let (pw, ph) = (picture.get_width(), picture.get_height());
+            for (y, x) in (0..ph).flat_map(|y| (0..pw).map(move |x| (y, x))) {
+                let at = ((x as f64 + 0.5) / pw as f64, (y as f64 + 0.5) / ph as f64);
+                let (fx, fy) = turn.framebuffer(at);
+                let (fx, fy) = ((fx * w as f64) as usize, (fy * h as f64) as usize);
+                assert_eq!(unsafe { *pixel(shown, x, y) }, (fy * w + fx) as u8, "{turn:?} {x},{y}");
+            }
+        }
+    }
+
+    /// Home in landscape begins on a side of the framebuffer.
+    #[test]
+    fn the_bottom_of_the_picture_is_the_edge_ios_expects() {
+        let edges = [Turn::Up, Turn::Left, Turn::Down, Turn::Right]
+            .map(|turn| edge_at(turn.framebuffer((0.5, 0.995))));
+        assert_eq!(edges, [3, 2, 1, 4]);
+        assert_eq!(edge_at((0.5, 0.5)), 0);
+    }
+
+    #[test]
+    fn keys_map_by_their_place_on_a_us_keyboard() {
+        for (key, usage) in [("a", 0x04), ("Z", 0x1d), ("1", 0x1e), ("!", 0x1e), ("0", 0x27), (")", 0x27), ("?", 0x38), ("enter", 0x28)] {
+            assert_eq!(key_usage(key), Some(usage), "{key}");
+        }
+        assert_eq!(key_usage("f5"), None);
+        assert_eq!(key_usage("й"), None);
+    }
+}

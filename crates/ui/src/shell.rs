@@ -842,6 +842,8 @@ pub enum RightSurface {
     SideChat(u64),
     /// A pull request opened from the chat — keys [`Shell::chat_pull_requests`].
     PullRequest(u64),
+    /// An iOS simulator of this Mac — keys [`Shell::simulators`].
+    Simulator(u64),
 }
 
 fn push_unique_right_surface(tabs: &mut Vec<RightSurface>, surface: RightSurface) -> bool {
@@ -2206,6 +2208,8 @@ pub struct Shell {
     /// Pull request tabs in session panes, keyed like the other surfaces.
     chat_pull_requests: std::collections::HashMap<u64, chat_pull_requests::ChatPullRequest>,
     chat_pull_request_seq: u64,
+    simulators: std::collections::HashMap<u64, (Entity<crate::simulator::SimulatorSurface>, Subscription)>,
+    simulator_seq: u64,
     browser_context: crate::browser::BrowserContext,
     browser_profile: Option<crate::browser::profile::BrowserProfile>,
     /// Ordered surface tabs per panel key (drag-reorderable; stale entries —
@@ -2771,6 +2775,8 @@ impl Shell {
             browser_seq: 0,
             chat_pull_requests: std::collections::HashMap::new(),
             chat_pull_request_seq: 0,
+            simulators: std::collections::HashMap::new(),
+            simulator_seq: 0,
             browser_context: crate::browser::BrowserContext::default(),
             browser_profile: None,
             right_tabs: std::collections::HashMap::new(),
@@ -3669,6 +3675,10 @@ impl Shell {
                 RightSurface::PullRequest(id) => self
                     .chat_pull_request_title(*id, cx)
                     .map(|(title, detail)| (*surface, title, false, Some(detail))),
+                RightSurface::Simulator(id) => self
+                    .simulators
+                    .get(id)
+                    .map(|(simulator, _)| (*surface, simulator.read(cx).title(), false, None)),
                 RightSurface::Picker => None,
             })
             .collect()
@@ -3722,7 +3732,8 @@ impl Shell {
             | RightSurface::SideChat(_)
             | RightSurface::Subagent(_)
             | RightSurface::Browser(_)
-            | RightSurface::PullRequest(_) => {
+            | RightSurface::PullRequest(_)
+            | RightSurface::Simulator(_) => {
                 return None;
             }
         };
@@ -3863,8 +3874,10 @@ impl Shell {
                     });
                 }
             }
-            RightSurface::Subagent(_) | RightSurface::Browser(_) | RightSurface::PullRequest(_) => {
-            }
+            RightSurface::Subagent(_)
+            | RightSurface::Browser(_)
+            | RightSurface::PullRequest(_)
+            | RightSurface::Simulator(_) => {}
             RightSurface::Picker => {}
         }
         self.sync_explorer_selection(cx);
@@ -3880,6 +3893,13 @@ impl Shell {
         if let RightSurface::Browser(id) = surface {
             if let Some(browser) = self.browsers.get(&id).cloned() {
                 browser.update(cx, |browser, cx| browser.focus_address(window, cx));
+            }
+            return;
+        }
+        if let RightSurface::Simulator(id) = surface {
+            if let Some((simulator, _)) = self.simulators.get(&id) {
+                let focus = simulator.focus_handle(cx);
+                window.focus(&focus, cx);
             }
             return;
         }
@@ -4190,6 +4210,30 @@ impl Shell {
             }
         });
         id
+    }
+
+    /// This Mac's simulators belong beside a chat that runs on this Mac.
+    fn simulator_offered(&self, cx: &App) -> bool {
+        let state = self.state.read(cx);
+        crate::simulator::available()
+            && state.chats.iter().any(|chat| {
+                chat.id == self.active_chat
+                    && Some(chat.device_id.as_str()) == state.local_device_id.as_deref()
+            })
+    }
+
+    fn add_simulator_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_chat.is_empty() {
+            return;
+        }
+        self.simulator_seq += 1;
+        let surface = RightSurface::Simulator(self.simulator_seq);
+        let simulator = cx.new(|cx| crate::simulator::SimulatorSurface::new(window, cx));
+        let titles = cx.subscribe(&simulator, |_, _, _: &crate::simulator::TitleChanged, cx| cx.notify());
+        self.simulators.insert(self.simulator_seq, (simulator, titles));
+        self.right_tabs.entry(self.active_chat.clone()).or_default().push(surface);
+        self.set_right_active(surface, cx);
+        self.focus_right_file_editor(surface, window, cx);
     }
 
     /// The picker's Diffs card / the `+` menu's Diff row: every click opens a
@@ -4982,6 +5026,10 @@ impl Shell {
                 // `PullRequestCache::submissions`.
                 self.chat_pull_requests.remove(&id);
             }
+            // The device goes on running, as with Simulator.app's window.
+            RightSurface::Simulator(id) => {
+                self.simulators.remove(&id);
+            }
             RightSurface::Terminal(tab) => {
                 let panel = self.right_terminal_panel(cx);
                 panel.update(cx, |panel, cx| panel.close_tab_by_key(tab, window, cx));
@@ -5091,6 +5139,7 @@ impl Shell {
             match self.resolved_right_active(cx) {
                 RightSurface::Browser(_) => self.add_browser_surface(None, window, cx),
                 RightSurface::Terminal(_) => self.add_terminal_surface(cx),
+                RightSurface::Simulator(_) => self.add_simulator_surface(window, cx),
                 RightSurface::Diff(_) | RightSurface::Picker => {}
                 RightSurface::File(_)
                 | RightSurface::SideChat(_)
@@ -7147,6 +7196,9 @@ impl Shell {
                     RightSurface::PullRequest(id) => {
                         self.chat_pull_requests.remove(&id);
                     }
+                    RightSurface::Simulator(id) => {
+                        self.simulators.remove(&id);
+                    }
                     RightSurface::Subagent(id) => {
                         if let Some(tab) = self.subagent_tabs.remove(&id) {
                             self.state
@@ -7189,6 +7241,9 @@ impl Shell {
                 }
                 if let RightSurface::PullRequest(id) = surface {
                     self.chat_pull_requests.remove(id);
+                }
+                if let RightSurface::Simulator(id) = surface {
+                    self.simulators.remove(id);
                 }
             }
         }
@@ -12617,6 +12672,10 @@ impl Shell {
                     panel.into_any_element()
                 }
                 RightSurface::SideChat(id) => self.render_side_chat(id, cx),
+                RightSurface::Simulator(id) => match self.simulators.get(&id) {
+                    Some((simulator, _)) => simulator.clone().into_any_element(),
+                    None => self.render_surface_picker(cx),
+                },
                 RightSurface::PullRequest(id) => self
                     .render_chat_pull_request(id, cx)
                     .unwrap_or_else(|| self.render_surface_picker(cx)),
@@ -12727,6 +12786,7 @@ impl Shell {
         let border = theme.border;
         let border_strong = theme.border_strong;
         let has_pull_request = self.focused_chat_pull_request(cx).is_some();
+        let simulator_offered = self.simulator_offered(cx);
         let row_with = move |id: &'static str,
                              icon_path: &'static str,
                              title: &'static str,
@@ -12785,6 +12845,15 @@ impl Shell {
                             }),
                         ),
                     )
+                    .when(simulator_offered, |el| {
+                        el.child(
+                            row("surface-card-simulator", icons::SMARTPHONE, "iOS Simulator").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.add_simulator_surface(window, cx);
+                                }),
+                            ),
+                        )
+                    })
                     // Git surfaces only where there IS git — the pane itself
                     // no longer gates on it (terminals work anywhere).
                     .when(self.space_git_detected(cx), |el| {
@@ -12932,6 +13001,7 @@ impl Shell {
                 RightSurface::Terminal(_) => icons::TERMINAL,
                 RightSurface::Browser(_) => icons::GLOBE,
                 RightSurface::PullRequest(_) => icons::PULL_REQUEST,
+                RightSurface::Simulator(_) => icons::SMARTPHONE,
                 RightSurface::Picker => icons::PLUS,
             };
             // Working chats and subagents swap their harness icon for the
@@ -13216,6 +13286,22 @@ impl Shell {
                                 )
                                 .child(SharedString::from("Terminal")),
                         )
+                        .when(self.simulator_offered(cx), |menu| {
+                            menu.child(
+                                popover::menu_row(&theme, false, "right-plus-simulator")
+                                    .id("right-plus-simulator-row")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.add_simulator_surface(window, cx);
+                                        this.close_right_plus(cx);
+                                    }))
+                                    .child(
+                                        icon(icons::SMARTPHONE)
+                                            .size(px(13.0))
+                                            .text_color(theme.text_muted),
+                                    )
+                                    .child(SharedString::from("iOS Simulator")),
+                            )
+                        })
                         .when(self.space_git_detected(cx), |menu| {
                             menu.child(
                                 popover::menu_row(&theme, false, "right-plus-diff")
