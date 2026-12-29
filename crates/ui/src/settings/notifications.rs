@@ -9,32 +9,66 @@ use gpui::{Context, EventEmitter, SharedString, Window, div, prelude::*, px};
 
 use crate::icons;
 use crate::popover;
-use crate::settings::widgets;
+use crate::settings::{UiSettings, widgets};
 use crate::theme::Theme;
 
-#[derive(Debug, Clone)]
-pub enum NotificationsEvent {
-    /// A toggle flipped — persist the complete notification preference set.
-    Changed {
-        sound: bool,
-        completion_sound: bool,
-        input_sound: bool,
-        attention_sound: bool,
-        desktop: bool,
-        background_only: bool,
-        agent_updates: bool,
-    },
-}
-
-pub struct NotificationsPage {
-    scroll: widgets::PageScroll,
+/// Every switch on the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotificationPrefs {
     sound: bool,
     completion_sound: bool,
     input_sound: bool,
     attention_sound: bool,
     desktop: bool,
+    completion_banner: bool,
+    input_banner: bool,
+    failure_banner: bool,
+    connection_banner: bool,
     background_only: bool,
     agent_updates: bool,
+}
+
+impl NotificationPrefs {
+    pub fn of(settings: &UiSettings) -> Self {
+        Self {
+            sound: settings.sound_enabled,
+            completion_sound: settings.sound_completion_enabled,
+            input_sound: settings.sound_input_enabled,
+            attention_sound: settings.sound_attention_enabled,
+            desktop: settings.notifications_enabled,
+            completion_banner: settings.notifications_completion_enabled,
+            input_banner: settings.notifications_input_enabled,
+            failure_banner: settings.notifications_failure_enabled,
+            connection_banner: settings.notifications_connection_enabled,
+            background_only: settings.notifications_background_only,
+            agent_updates: settings.agent_update_notifications,
+        }
+    }
+
+    pub fn store(self, settings: &mut UiSettings) {
+        settings.sound_enabled = self.sound;
+        settings.sound_completion_enabled = self.completion_sound;
+        settings.sound_input_enabled = self.input_sound;
+        settings.sound_attention_enabled = self.attention_sound;
+        settings.notifications_enabled = self.desktop;
+        settings.notifications_completion_enabled = self.completion_banner;
+        settings.notifications_input_enabled = self.input_banner;
+        settings.notifications_failure_enabled = self.failure_banner;
+        settings.notifications_connection_enabled = self.connection_banner;
+        settings.notifications_background_only = self.background_only;
+        settings.agent_update_notifications = self.agent_updates;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum NotificationsEvent {
+    /// A toggle flipped — persist the complete notification preference set.
+    Changed(NotificationPrefs),
+}
+
+pub struct NotificationsPage {
+    scroll: widgets::PageScroll,
+    prefs: NotificationPrefs,
 }
 
 impl EventEmitter<NotificationsEvent> for NotificationsPage {}
@@ -46,6 +80,10 @@ enum NotificationPreference {
     InputSound,
     AttentionSound,
     Desktop,
+    CompletionBanner,
+    InputBanner,
+    FailureBanner,
+    ConnectionBanner,
     BackgroundOnly,
     AgentUpdates,
 }
@@ -76,52 +114,30 @@ fn interactive_switch(
 }
 
 impl NotificationsPage {
-    pub fn new(
-        sound: bool,
-        completion_sound: bool,
-        input_sound: bool,
-        attention_sound: bool,
-        desktop: bool,
-        background_only: bool,
-        agent_updates: bool,
-        _cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(prefs: NotificationPrefs) -> Self {
         Self {
             scroll: widgets::PageScroll::default(),
-            sound,
-            completion_sound,
-            input_sound,
-            attention_sound,
-            desktop,
-            background_only,
-            agent_updates,
+            prefs,
         }
     }
 
-    fn emit(&self, cx: &mut Context<Self>) {
-        cx.emit(NotificationsEvent::Changed {
-            sound: self.sound,
-            completion_sound: self.completion_sound,
-            input_sound: self.input_sound,
-            attention_sound: self.attention_sound,
-            desktop: self.desktop,
-            background_only: self.background_only,
-            agent_updates: self.agent_updates,
-        });
-    }
-
     fn toggle(&mut self, preference: NotificationPreference, cx: &mut Context<Self>) {
+        let prefs = &mut self.prefs;
         let value = match preference {
-            NotificationPreference::Sound => &mut self.sound,
-            NotificationPreference::CompletionSound => &mut self.completion_sound,
-            NotificationPreference::InputSound => &mut self.input_sound,
-            NotificationPreference::AttentionSound => &mut self.attention_sound,
-            NotificationPreference::Desktop => &mut self.desktop,
-            NotificationPreference::BackgroundOnly => &mut self.background_only,
-            NotificationPreference::AgentUpdates => &mut self.agent_updates,
+            NotificationPreference::Sound => &mut prefs.sound,
+            NotificationPreference::CompletionSound => &mut prefs.completion_sound,
+            NotificationPreference::InputSound => &mut prefs.input_sound,
+            NotificationPreference::AttentionSound => &mut prefs.attention_sound,
+            NotificationPreference::Desktop => &mut prefs.desktop,
+            NotificationPreference::CompletionBanner => &mut prefs.completion_banner,
+            NotificationPreference::InputBanner => &mut prefs.input_banner,
+            NotificationPreference::FailureBanner => &mut prefs.failure_banner,
+            NotificationPreference::ConnectionBanner => &mut prefs.connection_banner,
+            NotificationPreference::BackgroundOnly => &mut prefs.background_only,
+            NotificationPreference::AgentUpdates => &mut prefs.agent_updates,
         };
         *value = !*value;
-        self.emit(cx);
+        cx.emit(NotificationsEvent::Changed(self.prefs));
         cx.notify();
     }
 
@@ -146,13 +162,19 @@ impl Render for NotificationsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).for_settings_surface();
         let accent = theme.accent;
-        let sound = self.sound;
-        let completion_sound = self.completion_sound;
-        let input_sound = self.input_sound;
-        let attention_sound = self.attention_sound;
-        let desktop = self.desktop;
-        let background_only = self.background_only;
-        let agent_updates = self.agent_updates;
+        let NotificationPrefs {
+            sound,
+            completion_sound,
+            input_sound,
+            attention_sound,
+            desktop,
+            completion_banner,
+            input_banner,
+            failure_banner,
+            connection_banner,
+            background_only,
+            agent_updates,
+        } = self.prefs;
         let toggle = |id: &'static str, label: &'static str, enabled: bool, interactive: bool| {
             // Keep the visual inside its 56×40 activation target.
             // Disabled subordinate controls remain named switches in the
@@ -275,6 +297,51 @@ impl Render for NotificationsPage {
                         }),
                     ),
             );
+        // One per kind, named as the phones' Settings name them.
+        let kinds = [
+            (
+                "notifications-completion-toggle",
+                "Run finished",
+                icons::LUCIDE_CIRCLE_CHECK,
+                completion_banner,
+                NotificationPreference::CompletionBanner,
+            ),
+            (
+                "notifications-input-toggle",
+                "Waiting on your input",
+                icons::STATUS_QUESTION,
+                input_banner,
+                NotificationPreference::InputBanner,
+            ),
+            (
+                "notifications-failure-toggle",
+                "Run failed",
+                icons::DANGER_TRIANGLE,
+                failure_banner,
+                NotificationPreference::FailureBanner,
+            ),
+            (
+                "notifications-connection-toggle",
+                "Connection lost",
+                icons::WIFI_OFF,
+                connection_banner,
+                NotificationPreference::ConnectionBanner,
+            ),
+        ]
+        .map(|(id, title, icon, enabled, preference)| {
+            widgets::card_row(&theme, false)
+                .when(!desktop, |el| el.opacity(0.55))
+                .child(widgets::row_tile(&theme, icon))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(widgets::row_title(&theme, title)),
+                )
+                .child(toggle(id, title, enabled, desktop).when(desktop, |el| {
+                    interactive_switch(el, accent, preference, cx)
+                }))
+        });
         let desktop_card = widgets::section_card(&theme)
             .mt_0()
             .child(
@@ -299,6 +366,7 @@ impl Render for NotificationsPage {
                         cx,
                     )),
             )
+            .children(kinds)
             .child(
                 widgets::card_row(&theme, false)
                     .when(!desktop, |el| el.opacity(0.55))
@@ -397,7 +465,34 @@ impl Render for NotificationsPage {
 
 #[cfg(test)]
 mod tests {
-    use super::is_switch_activation;
+    use super::{NotificationPrefs, is_switch_activation};
+    use crate::settings::UiSettings;
+
+    #[test]
+    fn every_switch_is_stored_where_it_was_read_from() {
+        let on = NotificationPrefs::of(&UiSettings::default());
+        let mut one_off = [on; 11];
+        for (ix, prefs) in one_off.iter_mut().enumerate() {
+            let flag = match ix {
+                0 => &mut prefs.sound,
+                1 => &mut prefs.completion_sound,
+                2 => &mut prefs.input_sound,
+                3 => &mut prefs.attention_sound,
+                4 => &mut prefs.desktop,
+                5 => &mut prefs.completion_banner,
+                6 => &mut prefs.input_banner,
+                7 => &mut prefs.failure_banner,
+                8 => &mut prefs.connection_banner,
+                9 => &mut prefs.background_only,
+                _ => &mut prefs.agent_updates,
+            };
+            assert!(*flag, "every switch starts on");
+            *flag = false;
+            let mut settings = UiSettings::default();
+            prefs.store(&mut settings);
+            assert_eq!(NotificationPrefs::of(&settings), *prefs);
+        }
+    }
 
     #[test]
     fn switches_accept_enter_or_space_once_per_press() {

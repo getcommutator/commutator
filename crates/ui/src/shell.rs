@@ -47,7 +47,7 @@ use crate::settings::browser::BrowserSettingsPage;
 use crate::settings::devices::DevicesPage;
 use crate::settings::files::{FilesSettingsEvent, FilesSettingsPage};
 use crate::settings::harnesses::HarnessesPage;
-use crate::settings::notifications::{NotificationsEvent, NotificationsPage};
+use crate::settings::notifications::{NotificationPrefs, NotificationsEvent, NotificationsPage};
 use crate::settings::shortcuts::{ShortcutsEvent, ShortcutsPage};
 use crate::settings::{
     self, CHAT_PANEL_MIN, ComposerSendBehavior, FILES_PANEL_MIN, JUMP_SLOTS, KeymapConfig,
@@ -3143,7 +3143,7 @@ impl Shell {
                         }
                     }
                     if !engine_posts
-                        && self.settings.notifications_enabled
+                        && self.settings.session_banner_enabled(sound)
                         && !(self.settings.notifications_background_only && app_focused)
                     {
                         let title = title.unwrap_or_else(|| "New session".into());
@@ -3170,6 +3170,7 @@ impl Shell {
                 }
                 if !engine_posts
                     && self.settings.notifications_enabled
+                    && self.settings.notifications_connection_enabled
                     && !(self.settings.notifications_background_only && app_focused)
                 {
                     let body = match connectivity {
@@ -6508,38 +6509,14 @@ impl Shell {
             }
             SettingsSection::Notifications => {
                 if self.notifications_page.is_none() {
-                    let page = cx.new(|cx| {
-                        NotificationsPage::new(
-                            self.settings.sound_enabled,
-                            self.settings.sound_completion_enabled,
-                            self.settings.sound_input_enabled,
-                            self.settings.sound_attention_enabled,
-                            self.settings.notifications_enabled,
-                            self.settings.notifications_background_only,
-                            self.settings.agent_update_notifications,
-                            cx,
-                        )
-                    });
+                    let page =
+                        cx.new(|_| NotificationsPage::new(NotificationPrefs::of(&self.settings)));
                     // Persist the flags whenever the page flips one.
                     self.notifications_sub = Some(cx.subscribe(
                         &page,
                         |this: &mut Shell, _, event: &NotificationsEvent, cx| {
-                            let NotificationsEvent::Changed {
-                                sound,
-                                completion_sound,
-                                input_sound,
-                                attention_sound,
-                                desktop,
-                                background_only,
-                                agent_updates,
-                            } = *event;
-                            this.settings.sound_enabled = sound;
-                            this.settings.sound_completion_enabled = completion_sound;
-                            this.settings.sound_input_enabled = input_sound;
-                            this.settings.sound_attention_enabled = attention_sound;
-                            this.settings.notifications_enabled = desktop;
-                            this.settings.notifications_background_only = background_only;
-                            this.settings.agent_update_notifications = agent_updates;
+                            let NotificationsEvent::Changed(prefs) = *event;
+                            prefs.store(&mut this.settings);
                             this.schedule_save(cx);
                             cx.notify();
                         },

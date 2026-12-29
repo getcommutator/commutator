@@ -1235,6 +1235,15 @@ pub struct UiSettings {
     /// Desktop banner notifications on the same transitions.
     /// `COMMUTATOR_DISABLE_NOTIFICATIONS` overrides.
     pub notifications_enabled: bool,
+    /// Banner when a run finishes. The engine reads these keys too
+    /// (`desktop_notify::Prefs`).
+    pub notifications_completion_enabled: bool,
+    /// Banner when an agent is waiting for user input.
+    pub notifications_input_enabled: bool,
+    /// Banner when a run fails.
+    pub notifications_failure_enabled: bool,
+    /// Banner when the connection goes away.
+    pub notifications_connection_enabled: bool,
     /// Suppress the banner while a Commutator window is focused (the chime covers
     /// the foreground case).
     pub notifications_background_only: bool,
@@ -1449,6 +1458,10 @@ impl Default for UiSettings {
             sound_input_enabled: true,
             sound_attention_enabled: true,
             notifications_enabled: true,
+            notifications_completion_enabled: true,
+            notifications_input_enabled: true,
+            notifications_failure_enabled: true,
+            notifications_connection_enabled: true,
             notifications_background_only: true,
             files_panel_width: FILES_PANEL_DEFAULT,
             agent_update_notifications: true,
@@ -2029,6 +2042,16 @@ impl UiSettings {
             }
     }
 
+    /// Whether this session event may post a banner.
+    pub fn session_banner_enabled(&self, sound: crate::sound::Sound) -> bool {
+        self.notifications_enabled
+            && match sound {
+                crate::sound::Sound::Done => self.notifications_completion_enabled,
+                crate::sound::Sound::Request => self.notifications_input_enabled,
+                crate::sound::Sound::Attention => self.notifications_failure_enabled,
+            }
+    }
+
     /// Three-way merge for a view that keeps a working copy of the settings:
     /// fields `edited` changed since `base` win, every other field keeps
     /// `current`. A stale copy therefore never reverts a choice another
@@ -2079,6 +2102,10 @@ impl UiSettings {
             sound_input_enabled,
             sound_attention_enabled,
             notifications_enabled,
+            notifications_completion_enabled,
+            notifications_input_enabled,
+            notifications_failure_enabled,
+            notifications_connection_enabled,
             notifications_background_only,
             files_panel_width,
             agent_update_notifications,
@@ -3020,6 +3047,10 @@ mod tests {
             sound_input_enabled: true,
             sound_attention_enabled: false,
             notifications_enabled: false,
+            notifications_completion_enabled: false,
+            notifications_input_enabled: true,
+            notifications_failure_enabled: false,
+            notifications_connection_enabled: false,
             notifications_background_only: false,
             files_panel_width: 310.0,
             agent_update_notifications: false,

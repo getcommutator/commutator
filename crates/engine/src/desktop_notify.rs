@@ -10,8 +10,10 @@
 //!   so a boot or replay never rings;
 //! - side chats keep their baselines current but never ring;
 //! - preferences come from the app's `ui-settings.json` (read when a banner
-//!   is due, so changes apply at once): `notificationsEnabled`,
-//!   `notificationsBackgroundOnly`, `agentUpdateNotifications`;
+//!   is due, so changes apply at once): `notificationsEnabled`, one per kind
+//!   (`notificationsCompletionEnabled`, `…Input…`, `…Failure…`,
+//!   `…Connection…`), `notificationsBackgroundOnly`,
+//!   `agentUpdateNotifications`;
 //! - "background only" holds banners while any app window is focused, as
 //!   viewports report through `SetViewportFocus` (the app's chime covers
 //!   the foreground case).
@@ -201,11 +203,24 @@ impl ViewportFocus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Prefs {
     enabled: bool,
+    completion: bool,
+    input: bool,
+    failure: bool,
+    connection: bool,
     background_only: bool,
     agent_updates: bool,
 }
 
 impl Prefs {
+    /// Whether a session's `ping` may show, by its kind.
+    fn wants(&self, ping: Ping) -> bool {
+        match ping {
+            Ping::Done => self.completion,
+            Ping::Request => self.input,
+            Ping::Attention => self.failure,
+        }
+    }
+
     fn read(data_dir: &Path) -> Self {
         let value = std::fs::read(data_dir.join("ui-settings.json"))
             .ok()
@@ -222,6 +237,10 @@ impl Prefs {
         };
         Self {
             enabled: flag("notificationsEnabled"),
+            completion: flag("notificationsCompletionEnabled"),
+            input: flag("notificationsInputEnabled"),
+            failure: flag("notificationsFailureEnabled"),
+            connection: flag("notificationsConnectionEnabled"),
             background_only: flag("notificationsBackgroundOnly"),
             agent_updates: flag("agentUpdateNotifications"),
         }
@@ -529,10 +548,14 @@ impl Notifier {
                 phone(*ping, title, ping_body(*ping), chat_id);
             }
         }
-        if due.is_empty() || self.allowed().is_none() {
+        if due.is_empty() {
             return;
         }
+        let Some(prefs) = self.allowed() else { return };
         for (title, ping, chat_id) in due {
+            if !prefs.wants(ping) {
+                continue;
+            }
             let body = ping_body(ping);
             tracing::info!(chat = %chat_id, body, "desktop banner");
             (self.post)(&title, body, Some(&chat_id));
@@ -540,7 +563,9 @@ impl Notifier {
     }
 
     fn connectivity(&mut self, state: ConnectivityState, now: Instant) {
-        if self.connectivity.update(state, true, now).is_none() || self.allowed().is_none() {
+        if self.connectivity.update(state, true, now).is_none()
+            || !self.allowed().is_some_and(|prefs| prefs.connection)
+        {
             return;
         }
         let body = match state {
@@ -969,6 +994,10 @@ mod tests {
             Prefs::from_value(None),
             Prefs {
                 enabled: true,
+                completion: true,
+                input: true,
+                failure: true,
+                connection: true,
                 background_only: true,
                 agent_updates: true
             }
@@ -976,12 +1005,17 @@ mod tests {
         let value = serde_json::json!({
             "notificationsEnabled": false,
             "notificationsBackgroundOnly": false,
+            "notificationsCompletionEnabled": false,
             "theme": "dark",
         });
         assert_eq!(
             Prefs::from_value(Some(&value)),
             Prefs {
                 enabled: false,
+                completion: false,
+                input: true,
+                failure: true,
+                connection: true,
                 background_only: false,
                 agent_updates: true
             }
@@ -1150,6 +1184,48 @@ mod tests {
         assert_eq!(posted.lock().unwrap()[0].1, "Waiting on your input");
     }
 
+    /// Each kind has its own switch: with finishes off, a question and a
+    /// failure still show; the connection's is apart from a run's failure.
+    #[test]
+    fn each_kind_of_banner_turns_off_alone() {
+        let kinds = [
+            ("notificationsCompletionEnabled", "Run finished"),
+            ("notificationsInputEnabled", "Waiting on your input"),
+            ("notificationsFailureEnabled", "Run failed"),
+            ("notificationsConnectionEnabled", "Your device is offline"),
+        ];
+        for (key, silenced) in kinds {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut notifier, posted, _) = notifier(dir.path());
+            std::fs::write(
+                dir.path().join("ui-settings.json"),
+                serde_json::json!({ key: false }).to_string(),
+            )
+            .unwrap();
+            let chats = [chat("a", "Fix the build", None)];
+            let now = chrono::Utc::now();
+            let t0 = Instant::now();
+            notifier.connectivity(ConnectivityState::Connected, t0);
+            notifier.connectivity(ConnectivityState::Connected, t0 + Duration::from_secs(6));
+            notifier.connectivity(ConnectivityState::Offline, t0 + Duration::from_secs(7));
+            notifier.sessions(&[session("a", Some("t1"), now)], &chats, now);
+            notifier.sessions(&[session("a", Some("t2"), now)], &chats, now);
+            notifier.flush(now + DONE_SETTLE);
+            for status in [
+                commutator_proto::SessionStatus::AwaitingInput,
+                commutator_proto::SessionStatus::Errored,
+            ] {
+                let mut row = working("a", Some("t2"), now);
+                row.status = status;
+                notifier.sessions(&[row], &chats, now);
+            }
+            let shown: Vec<String> = posted.lock().unwrap().iter().map(|p| p.1.clone()).collect();
+            for (_, body) in kinds {
+                assert_eq!(shown.iter().any(|s| s == body), body != silenced, "{key}: {shown:?}");
+            }
+        }
+    }
+
     /// Phones get the pings even with the desktop's banners off or a window
     /// in front: they have their own settings.
     #[test]
@@ -1185,8 +1261,10 @@ mod tests {
         }));
         let mut a = chat("a", "Fix the build", None);
         a.cwd = Some("/src/commutator".into());
-        let chats = [a, chat("side", "Side", Some("a"))];
         let now = chrono::Utc::now();
+        // Not looked at yet: a finish already seen goes off the card.
+        a.last_message_at = Some(now);
+        let chats = [a, chat("side", "Side", Some("a"))];
         notifier.sessions(&[session("a", Some("t1"), now), working("side", None, now)], &chats, now);
         notifier.sessions(&[working("a", Some("t1"), now), working("side", None, now)], &chats, now);
         notifier.sessions(&[session("a", Some("t2"), now)], &chats, now);
