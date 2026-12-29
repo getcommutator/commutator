@@ -810,7 +810,7 @@ impl RowBuilder {
         self.thoughts.get(key).and_then(|s| s.body.clone())
     }
 
-    /// One group of consecutive tool / thought parts (`{msg}#g{n}`).
+    /// One group of consecutive tool / thought parts (`{msg}#g:{first part}`).
     pub(crate) fn tool_row(&mut self, ctx: &mut Ctx, entry_id: &str, id: &str, parts: &[&MessagePart], live: bool, agents: bool) -> RowCore {
         let key = row_key(id);
         let calls: Vec<(ToolCall, bool)> = parts

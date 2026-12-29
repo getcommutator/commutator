@@ -1,6 +1,6 @@
 //! Transcript entries → rows. One row per top-level markdown block, user
 //! message, tool group, chip or image (desktop's `rows_for_entry` model), with
-//! stable keys (`{msg}#{part}.{block}`, `{msg}#g{n}`) so rows survive reparses
+//! stable keys (`{msg}#{part}.{block}`, `{msg}#g:{part}`) so rows survive reparses
 //! and optimistic sends swap to host echoes without flicker.
 //!
 //! Everything here is width-independent: [`RowCore`]s hold prepared text and
@@ -431,13 +431,11 @@ impl RowBuilder {
         }
         let streaming = entry.status == Some(MessageStatus::Streaming);
         let mut tools: Vec<&MessagePart> = Vec::new();
-        let mut group_ix = 0usize;
-        let flush_tools = |this: &mut Self, ctx: &mut Ctx, rows: &mut Vec<Placed>, tools: &mut Vec<&MessagePart>, group_ix: &mut usize, tail: bool| {
-            if tools.is_empty() {
-                return;
-            }
-            let id = format!("{}#g{}", entry.id, group_ix);
-            *group_ix += 1;
+        let flush_tools = |this: &mut Self, ctx: &mut Ctx, rows: &mut Vec<Placed>, tools: &mut Vec<&MessagePart>, tail: bool| {
+            let Some(first) = tools.first() else { return };
+            // By its first part, not its number: a chat opens on the end of
+            // a long message, and its earlier groups land later.
+            let id = format!("{}#g:{}", entry.id, first.id());
             let gap = gap_for(rows, false);
             let agents = tools.iter().any(|p| matches!(p, MessagePart::Tool { call, .. } if call.is_subagent_spawn()));
             let row = this.tool_row(ctx, &entry.id, &id, tools, streaming && tail, agents);
@@ -455,7 +453,7 @@ impl RowBuilder {
                     // A message to another chat reads as one line naming the
                     // recipient, not a tool: it leaves the group, one line
                     // per recipient.
-                    flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
+                    flush_tools(self, ctx, &mut rows, &mut tools, false);
                     for (mi, message) in sent.iter().enumerate() {
                         let gap = gap_for(&rows, false);
                         let row = self.outgoing_row(ctx, &entry.id, &format!("{id}.m{mi}"), message, !*resolved, *is_error, workspace);
@@ -469,20 +467,20 @@ impl RowBuilder {
                         _ => spawn,
                     });
                     if genus_flip {
-                        flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
+                        flush_tools(self, ctx, &mut rows, &mut tools, false);
                     }
                     tools.push(part);
                 }
                 MessagePart::Reasoning { text, .. } if !text.trim().is_empty() => {
                     if tools.iter().any(|p| matches!(p, MessagePart::Tool { call, .. } if call.is_subagent_spawn())) {
-                        flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
+                        flush_tools(self, ctx, &mut rows, &mut tools, false);
                     }
                     live_parts.insert(format!("{}#{}", entry.id, part.id()));
                     tools.push(part);
                 }
                 MessagePart::Reasoning { .. } => {}
                 _ => {
-                    flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
+                    flush_tools(self, ctx, &mut rows, &mut tools, false);
                     match part {
                         MessagePart::Text { id, text } => {
                             let pkey = format!("{}#{}", entry.id, id);
@@ -582,7 +580,7 @@ impl RowBuilder {
                 }
             }
         }
-        flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, true);
+        flush_tools(self, ctx, &mut rows, &mut tools, true);
         if !streaming {
             let stats = commutator_doc::turn_diff_stats(&entry.parts);
             if !stats.is_empty() {

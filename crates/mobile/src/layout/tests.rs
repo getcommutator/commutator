@@ -526,7 +526,7 @@ fn thinking_renders_styled_markdown_not_markers() {
     let folded = w.pass();
     let key = folded.placement(0).unwrap().key;
     w.builder.expanded.insert(key);
-    w.builder.detail_open.insert(rows::row_key("a#g0/r0"), true);
+    w.builder.detail_open.insert(rows::row_key("a#g:r0/r0"), true);
     w.builder.invalidate(key);
     let frame = w.pass();
     let d = frame.display(0).unwrap();
@@ -565,7 +565,7 @@ fn thinking_renders_styled_markdown_not_markers() {
         };
         let key = w.pass().placement(0).unwrap().key;
         w.builder.expanded.insert(key);
-        w.builder.detail_open.insert(rows::row_key("a#g0/r0"), true);
+        w.builder.detail_open.insert(rows::row_key("a#g:r0/r0"), true);
         w.builder.invalidate(key);
         let frame = w.pass();
         let d = frame.display(0).unwrap();
@@ -606,7 +606,7 @@ fn streaming_thought_markdown_settles_to_the_fresh_parse() {
         assert!(!frame.display(0).unwrap().text.contains("**"), "mend holds while streaming");
     }
     live.builder.expanded.insert(key);
-    live.builder.detail_open.insert(rows::row_key("a#g0/r0"), true);
+    live.builder.detail_open.insert(rows::row_key("a#g:r0/r0"), true);
     live.builder.invalidate(key);
     live.input = TranscriptInput { entries: vec![entry(MessageStatus::Complete, text)], ..Default::default() };
     let streamed = live.pass();
@@ -617,7 +617,7 @@ fn streaming_thought_markdown_settles_to_the_fresh_parse() {
     let fresh_key = folded.placement(0).unwrap().key;
     assert_eq!(key, fresh_key);
     fresh.builder.expanded.insert(fresh_key);
-    fresh.builder.detail_open.insert(rows::row_key("a#g0/r0"), true);
+    fresh.builder.detail_open.insert(rows::row_key("a#g:r0/r0"), true);
     fresh.builder.invalidate(fresh_key);
     let settled = fresh.pass();
 
@@ -654,7 +654,7 @@ fn open_thought(width: f32, text: &str) -> RowDisplay {
     w.input = thought_input(text, false);
     let key = w.pass().placement(0).unwrap().key;
     w.builder.expanded.insert(key);
-    w.builder.detail_open.insert(rows::row_key("a#g0/r0"), true);
+    w.builder.detail_open.insert(rows::row_key("a#g:r0/r0"), true);
     w.builder.invalidate(key);
     w.pass().display(0).unwrap()
 }

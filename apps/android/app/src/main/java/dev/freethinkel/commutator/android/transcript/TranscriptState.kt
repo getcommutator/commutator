@@ -151,11 +151,19 @@ class TranscriptState {
         }
         ownTurn?.let { turn -> if (turn.key == null) newUserRow(new, turn.before)?.let { ownTurn = OwnTurn(it, turn.before) } }
         motion = motionFor(old, new)
+        val height = contentHeight
         frame = new
-        if (first && new.rowCount() > 0u) {
+        // A chat opens on its newest messages and the rest lands above them.
+        val historyLanded = contentHeight - height > viewport * 1.5f
+        if ((first && new.rowCount() > 0u) || historyLanded) {
             for (i in 0u until new.rowCount()) new.placement(i)?.let { knownKeys.add(it.key) }
+        }
+        if (first && new.rowCount() > 0u) {
             offset = maxOffset
             settled = true
+        } else if (historyLanded && following && !dragging) {
+            // The follow spring would fly through all of it.
+            offset = maxOffset
         } else if (!following) {
             anchor?.let { (key, delta) ->
                 new.indexOf(key)?.let { i -> new.placement(i)?.let { p -> offset = (p.y + delta).coerceIn(0f, maxOffset) } }

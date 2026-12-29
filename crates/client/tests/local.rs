@@ -346,3 +346,97 @@ fn a_failed_image_upload_fails_the_send_and_retries() {
     assert!(err.contains("no longer available"), "{err}");
     client.shutdown();
 }
+
+/// A proxy to the engine that counts what the engine sends, and can cut every
+/// connection made so far.
+struct Meter {
+    port: u16,
+    received: Arc<std::sync::atomic::AtomicUsize>,
+    open: Arc<std::sync::Mutex<Vec<std::net::TcpStream>>>,
+}
+
+impl Meter {
+    fn before(engine: u16) -> Self {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let meter = Self {
+            port: listener.local_addr().unwrap().port(),
+            received: Arc::default(),
+            open: Arc::default(),
+        };
+        let (received, open) = (meter.received.clone(), meter.open.clone());
+        std::thread::spawn(move || {
+            for phone in listener.incoming() {
+                let phone = phone.unwrap();
+                let Ok(engine) = std::net::TcpStream::connect(("127.0.0.1", engine)) else { continue };
+                open.lock().unwrap().extend([phone.try_clone().unwrap(), engine.try_clone().unwrap()]);
+                let (mut from, mut to) = (phone.try_clone().unwrap(), engine.try_clone().unwrap());
+                std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+                let (mut from, mut to, received) = (engine, phone, received.clone());
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 65536];
+                    while let Ok(n @ 1..) = from.read(&mut buf) {
+                        received.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+                        if to.write_all(&buf[..n]).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        meter
+    }
+
+    fn received(&self) -> usize {
+        self.received.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn cut(&self) {
+        for stream in self.open.lock().unwrap().drain(..) {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+/// An open chat whose connection drops asks only for what changed: what comes
+/// after a reconnect doesn't grow with the chat, and the chat is whole.
+#[test]
+fn a_reconnect_does_not_send_the_chat_again() {
+    let engine_dir = tempfile::tempdir().unwrap();
+    let client_dir = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let engine_rt = start_engine(engine_dir.path(), port);
+    let meter = Meter::before(port);
+    let client = connect(client_dir.path(), engine_dir.path(), meter.port);
+    let host = engine_device(&client);
+    let session = client.open_session(&mock_chat(&client, &host, "Long")).unwrap();
+
+    let ask = |text: &str| {
+        let sent = session.send(SendRequest::text(text)).unwrap();
+        let SendOutcome::Started { message_id } = sent else {
+            panic!("an idle chat starts a turn: {sent:?}");
+        };
+        wait_for("the turn", Duration::from_secs(30), || {
+            engine_message(&session, &message_id).is_some()
+                && !session.composer().live.turn_running
+                && session.snapshot().transcript().last().is_some_and(|e| {
+                    e.message.role == MessageRole::Assistant && !e.is_streaming()
+                })
+        });
+        message_id
+    };
+    const LONG: usize = 1_000_000;
+    let long = ask(&"long ".repeat(LONG / 5));
+    assert!(meter.received() > LONG, "the chat came over the metered connection");
+
+    let before = meter.received();
+    meter.cut();
+    let short = ask("and after the cut?");
+    let after = meter.received() - before;
+    assert!(after < LONG / 4, "{after} bytes after a reconnect");
+    assert!(engine_message(&session, &long).is_some_and(|t| t.len() > LONG));
+    assert!(engine_message(&session, &short).is_some());
+
+    client.shutdown();
+    drop(engine_rt);
+}

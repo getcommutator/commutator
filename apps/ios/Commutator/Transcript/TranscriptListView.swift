@@ -441,17 +441,22 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         }
         let animation = rowAnimation(old: old, new: frame)
         let height = contentHeight(for: frame)
+        // A chat opens on its newest messages and the rest lands above them.
+        let historyLanded = height - contentSize.height > bounds.height * 1.5
         if contentSize.height != height || contentSize.width != layoutWidth {
             contentSize = CGSize(width: layoutWidth, height: height)
         }
-        if first {
+        if first || historyLanded {
             for i in 0..<frame.rowCount() { if let p = frame.placement(index: i) { knownKeys.insert(p.key) } }
+        }
+        if first {
             contentOffset.y = maxOffsetY
         } else if following {
             // A reflow for a new width (rotation, iPhone Duo folding) lands
             // on the tail at once; the follow spring visibly glided there
-            // under the system's fold animation.
-            if let old, old.width() != frame.width() {
+            // under the system's fold animation. So does history landing
+            // above: the spring would fly through all of it.
+            if let old, old.width() != frame.width() || (historyLanded && !isTracking) {
                 stopSpring()
                 contentOffset.y = maxOffsetY
             } else if !isTracking {

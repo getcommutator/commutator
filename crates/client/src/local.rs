@@ -10,9 +10,9 @@
 //! - registry: `WatchChats` / `WatchDevices` / `WatchSpaces` / `WatchSessions`
 //!   (whole lists) folded into the replica; the engine's device beats presence
 //!   while the socket is up;
-//! - transcript: `WatchDocMessages` frames applied with
-//!   [`commutator_doc::transcript_delta::apply_transcript_frame`], then written
-//!   into the chat's doc; the queue mirrors `WatchQueue`;
+//! - transcript: `WatchDocMessages` frames ([`Transcript`]: the newest entries
+//!   first when a chat opens, only what changed after a reconnect), then
+//!   written into the chat's doc; the queue mirrors `WatchQueue`;
 //! - writes: commands the session writes into its doc go out as `QueueCommand`,
 //!   queue rows as `QueueMessage`, a new chat as `Mutate createChat` — through
 //!   one ordered outbox, so a chat exists before its first message; every other
@@ -29,7 +29,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
-use commutator_doc::transcript_delta::{TranscriptUpdate, apply_transcript_frame};
+use commutator_doc::transcript_delta::{
+    TranscriptFrame, TranscriptUpdate, apply_transcript_frame, entry_sum_of, order_sum,
+};
 use commutator_doc::{QueuedMessage, SessionCommandStatus, SessionDoc, SessionMessageEntry};
 use commutator_proto::{Chat, Device, Session, SidebarPinChange, SidebarPreferencesState, Space};
 use commutator_rpc::{LinkCache, RpcClient, RpcError, methods};
@@ -241,7 +243,7 @@ impl LocalHost {
             methods::WATCH_SIDEBAR_PREFERENCES,
         ] {
             let host = Arc::downgrade(self);
-            self.spawn_watch(self.cancel.clone(), method, json!({}), move |item| {
+            self.spawn_watch(self.cancel.clone(), method, || json!({}), move |item| {
                 if let Some(host) = host.upgrade() {
                     host.registry_frame(method, item);
                 }
@@ -606,12 +608,13 @@ impl LocalHost {
     }
 
     /// Run `method` for as long as `cancel` lives, resubscribing on every
-    /// reconnect. `on_item` returning `false` resubscribes now (a desync).
+    /// reconnect, with `params` as they are then. `on_item` returning `false`
+    /// resubscribes now (a desync).
     fn spawn_watch(
         self: &Arc<Self>,
         cancel: CancellationToken,
         method: &'static str,
-        params: Value,
+        params: impl Fn() -> Value + Send + 'static,
         mut on_item: impl FnMut(Value) -> bool + Send + 'static,
     ) {
         let host = Arc::downgrade(self);
@@ -627,7 +630,7 @@ impl LocalHost {
                         Err(_) => return,
                     },
                 };
-                let mut stream = match rpc.subscribe_scoped(method, params.clone()).await {
+                let mut stream = match rpc.subscribe_scoped(method, params()).await {
                     Ok(stream) => stream,
                     Err(err) => {
                         tracing::debug!(method, error = %err, "local watch failed");
@@ -804,28 +807,24 @@ impl LocalHost {
         let chat = core.chat_id.clone();
 
         let weak = Arc::downgrade(core);
-        let mut entries: Vec<SessionMessageEntry> = Vec::new();
+        let transcript = Arc::new(Mutex::new(Transcript::default()));
+        let held = transcript.clone();
+        let chat_id = chat.clone();
         self.spawn_watch(
             cancel.clone(),
             methods::WATCH_DOC_MESSAGES,
-            json!({ "chatId": chat }),
+            move || lock(&held).params(&chat_id),
             move |item| {
                 let Some(core) = weak.upgrade() else {
                     return true;
                 };
-                let Ok(update) = serde_json::from_value::<TranscriptUpdate>(item) else {
+                let mut transcript = lock(&transcript);
+                let Some(taken) = transcript.take(item) else {
                     return false;
                 };
-                let before = std::mem::take(&mut entries);
-                let mut next = before.clone();
-                if apply_transcript_frame(&mut next, update.frame).is_err() {
-                    // Resubscribe: the next frame is a reset.
-                    entries = before;
-                    return false;
-                }
                 let written = core.write(|doc| {
-                    write_entries(doc, &before, &next)?;
-                    match &update.context_usage {
+                    write_entries(doc, &taken.before, &transcript.entries)?;
+                    match &taken.context_usage {
                         Some(usage) => doc.update_context_usage(usage.tokens, usage.window),
                         None => Ok(()),
                     }
@@ -833,8 +832,10 @@ impl LocalHost {
                 if let Err(err) = written {
                     tracing::warn!(chat = %core.chat_id, error = %err, "transcript not mirrored");
                 }
-                entries = next;
-                core.set_hydrated();
+                // Its newest entries alone don't say whether it's empty.
+                if !taken.history_pending {
+                    core.set_hydrated();
+                }
                 core.schedule_refresh();
                 true
             },
@@ -845,7 +846,7 @@ impl LocalHost {
         self.spawn_watch(
             cancel,
             methods::WATCH_QUEUE,
-            json!({ "chatId": chat }),
+            move || json!({ "chatId": chat }),
             move |item| {
                 let (Some(core), Some(host)) = (weak.upgrade(), host.upgrade()) else {
                     return true;
@@ -995,24 +996,103 @@ impl LocalHost {
     }
 }
 
-/// Rewrite the doc's `messages` from the first entry that changed (a streamed
-/// reply touches only the last).
-// ponytail: whole entries from the first change; per-part patches
-// (`partPatches`) if a long streamed reply's rewrites ever show up in a profile.
+/// A chat's transcript as the engine sent it, kept across subscriptions so a
+/// reconnect asks only for what changed.
+#[derive(Default)]
+struct Transcript {
+    entries: Vec<SessionMessageEntry>,
+    /// A frame didn't apply: ask for the whole transcript next.
+    desynced: bool,
+}
+
+/// What [`Transcript::take`] took in.
+struct Taken {
+    before: Vec<SessionMessageEntry>,
+    context_usage: Option<commutator_proto::ContextUsage>,
+    /// Only the newest entries so far; the rest follows.
+    history_pending: bool,
+}
+
+impl Transcript {
+    /// `WatchDocMessages` params for what's held now. An engine that doesn't
+    /// know an option sends the whole transcript, which works the same.
+    fn params(&self, chat: &str) -> Value {
+        let mut params = json!({ "chatId": chat, "partPatches": true });
+        if self.desynced {
+            // The whole of it, in one frame.
+        } else if self.entries.is_empty() {
+            params["openingTail"] = json!(true);
+        } else {
+            let known: Vec<_> = self.entries.iter().map(|e| (&e.id, entry_sum_of(e))).collect();
+            params["known"] = json!(known);
+        }
+        params
+    }
+
+    /// Take one frame in. `None`: it didn't fit, nothing changed, and the next
+    /// [`Self::params`] ask for the whole transcript.
+    fn take(&mut self, item: Value) -> Option<Taken> {
+        let taken = self.apply(item);
+        self.desynced = taken.is_none();
+        taken
+    }
+
+    fn apply(&mut self, item: Value) -> Option<Taken> {
+        let history_pending = item["historyPending"] == true;
+        let order = item["orderSum"].as_u64();
+        let update = serde_json::from_value::<TranscriptUpdate>(item).ok()?;
+        let mut next = self.entries.clone();
+        match update.frame {
+            // Newest entries ahead of the rest: each held one replaced where
+            // it is, new ones after them all.
+            TranscriptFrame::Reset { reset } if history_pending => {
+                for entry in reset {
+                    match next.iter_mut().find(|e| e.id == entry.id) {
+                        Some(held) => *held = entry,
+                        None => next.push(entry),
+                    }
+                }
+            }
+            frame => apply_transcript_frame(&mut next, frame).ok()?,
+        }
+        if order.is_some_and(|order| order != order_sum(next.iter().map(|e| e.id.as_str()))) {
+            return None;
+        }
+        Some(Taken {
+            before: std::mem::replace(&mut self.entries, next),
+            context_usage: update.context_usage,
+            history_pending,
+        })
+    }
+}
+
+/// Rewrite the doc's `messages` between the entries both ends share (a
+/// streamed reply touches only the last; history lands before the newest).
+// ponytail: whole entries, not the changed parts alone, if a long streamed
+// reply's rewrites ever show up in a profile.
 fn write_entries(
     doc: &SessionDoc,
     before: &[SessionMessageEntry],
     next: &[SessionMessageEntry],
 ) -> std::result::Result<(), commutator_doc::DocError> {
-    let same = before.iter().zip(next).take_while(|(a, b)| a == b).count();
     let list = doc.doc().get_list("messages");
-    if list.len() > same {
-        list.delete(same, list.len() - same)?;
+    // A write that failed halfway: all of it again.
+    let before = if list.len() == before.len() { before } else { &[] };
+    let same = before.iter().zip(next).take_while(|(a, b)| a == b).count();
+    let tail = before[same..]
+        .iter()
+        .rev()
+        .zip(next[same..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let stale = list.len() - same - tail;
+    if stale > 0 {
+        list.delete(same, stale)?;
         doc.commit();
     }
-    next[same..]
+    next[same..next.len() - tail]
         .iter()
-        .try_for_each(|entry| doc.push_message(entry))
+        .try_for_each(|entry| doc.insert_message_before_last(tail, entry))
 }
 
 #[cfg(test)]
@@ -1069,5 +1149,69 @@ mod tests {
         assert_eq!(doc.read_entries().unwrap(), b);
         write_entries(&doc, &b, &b[..1]).unwrap();
         assert_eq!(doc.read_entries().unwrap(), b[..1].to_vec());
+    }
+
+    #[test]
+    fn history_lands_before_the_newest_entries_without_rewriting_them() {
+        use loro::ContainerTrait;
+        let doc = SessionDoc::init("c").unwrap();
+        let whole: Vec<_> = (0..6).map(|i| entry(&i.to_string(), "text")).collect();
+        write_entries(&doc, &[], &whole[4..]).unwrap();
+        let ids = || -> Vec<_> {
+            let list = doc.doc().get_list("messages");
+            (0..list.len())
+                .map(|i| list.get(i).unwrap().into_container().unwrap().id())
+                .collect()
+        };
+        let newest = ids();
+        write_entries(&doc, &whole[4..], &whole).unwrap();
+        assert_eq!(doc.read_entries().unwrap(), whole);
+        assert_eq!(ids()[4..], newest);
+        // The doc holds something else than thought: written whole.
+        write_entries(&doc, &whole[..2], &whole[..3]).unwrap();
+        assert_eq!(doc.read_entries().unwrap(), whole[..3]);
+    }
+
+    #[test]
+    fn a_reconnect_asks_only_for_what_changed() {
+        use commutator_doc::transcript_delta::{delta_from_known, tail_since_known};
+        let known = |params: &Value| -> Vec<(String, u64)> {
+            serde_json::from_value(params["known"].clone()).unwrap()
+        };
+        let mut held = Transcript::default();
+        assert_eq!(held.params("c")["openingTail"], true);
+
+        // A chat opens: its newest entries, then all of it.
+        let mut whole: Vec<_> = (0..20).map(|i| entry(&i.to_string(), "text")).collect();
+        let tail = held
+            .take(json!({ "reset": whole[15..], "historyPending": true }))
+            .unwrap();
+        assert!(tail.history_pending);
+        assert_eq!(held.entries, whole[15..]);
+        assert!(!held.take(json!({ "reset": whole })).unwrap().history_pending);
+
+        // Away, an old entry and the newest changed, and two came.
+        let params = held.params("c");
+        assert!(params.get("openingTail").is_none());
+        whole[3] = entry("3", "edited");
+        whole[19] = entry("19", "grown");
+        whole.extend([entry("20", "new"), entry("21", "new")]);
+        let (newest, holds) = tail_since_known(&known(&params), &whole[16..]);
+        held.take(json!({ "reset": newest, "historyPending": true })).unwrap();
+        let mut since = serde_json::to_value(delta_from_known(&holds, &whole)).unwrap();
+        assert_eq!(since["upsert"].as_array().unwrap().len(), 1);
+        since["orderSum"] = json!(order_sum(whole.iter().map(|e| e.id.as_str())));
+        held.take(since.clone()).unwrap();
+        assert_eq!(held.entries, whole);
+        assert_eq!(known(&held.params("c")).len(), 22);
+
+        // Rows in another order than the engine's: the whole transcript next,
+        // then changes again.
+        since["orderSum"] = json!(1);
+        assert!(held.take(since).is_none());
+        assert_eq!(held.entries, whole, "nothing taken");
+        assert_eq!(held.params("c"), json!({ "chatId": "c", "partPatches": true }));
+        held.take(json!({ "reset": whole })).unwrap();
+        assert!(held.params("c").get("known").is_some());
     }
 }
