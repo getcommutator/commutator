@@ -8,8 +8,8 @@
 //! composer, pending echoes) runs unchanged. The engine is the host:
 //!
 //! - registry: `WatchChats` / `WatchDevices` / `WatchSpaces` / `WatchSessions`
-//!   (whole lists) folded into the replica; the engine's device beats presence
-//!   while the socket is up;
+//!   (the whole lists once, then the rows that change) folded into the replica;
+//!   the engine's device beats presence while the socket is up;
 //! - transcript: `WatchDocMessages` frames ([`Transcript`]: the newest entries
 //!   first when a chat opens, only what changed after a reconnect), then
 //!   written into the chat's doc; the queue mirrors `WatchQueue`;
@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -34,7 +35,7 @@ use commutator_doc::transcript_delta::{
 };
 use commutator_doc::{QueuedMessage, SessionCommandStatus, SessionDoc, SessionMessageEntry};
 use commutator_proto::{Chat, Device, Session, SidebarPinChange, SidebarPreferencesState, Space};
-use commutator_rpc::{LinkCache, RpcClient, RpcError, methods};
+use commutator_rpc::{LinkCache, ListWatch, RpcClient, RpcError, methods};
 
 use crate::client::ClientInner;
 use crate::connectivity::SyncPhase;
@@ -243,9 +244,11 @@ impl LocalHost {
             methods::WATCH_SIDEBAR_PREFERENCES,
         ] {
             let host = Arc::downgrade(self);
-            self.spawn_watch(self.cancel.clone(), method, || json!({}), move |item| {
+            let mut list = ListWatch::new(method);
+            let params = list.params(json!({}));
+            self.spawn_watch(self.cancel.clone(), method, move || params.clone(), move |item| {
                 if let Some(host) = host.upgrade() {
-                    host.registry_frame(method, item);
+                    host.registry_frame(method, list.take(item));
                 }
                 true
             });
@@ -666,13 +669,13 @@ impl LocalHost {
 
     // ── registry ───────────────────────────────────────────────────────────
 
-    fn registry_frame(&self, method: &str, item: Value) {
+    fn registry_frame(&self, method: &str, item: &Value) {
         let Some(client) = self.client.upgrade() else {
             return;
         };
         let written = match method {
             methods::WATCH_CHATS => {
-                let Ok(chats) = serde_json::from_value::<Vec<Chat>>(item) else {
+                let Ok(chats) = Vec::<Chat>::deserialize(item) else {
                     return;
                 };
                 let listed: HashSet<String> = chats.iter().map(|c| c.id.clone()).collect();
@@ -700,25 +703,25 @@ impl LocalHost {
                 written
             }
             methods::WATCH_DEVICES => {
-                let Ok(devices) = serde_json::from_value::<Vec<Device>>(item) else {
+                let Ok(devices) = Vec::<Device>::deserialize(item) else {
                     return;
                 };
                 client.registry_write(|doc| devices.iter().try_for_each(|d| doc.upsert_device(d)))
             }
             methods::WATCH_SPACES => {
-                let Ok(spaces) = serde_json::from_value::<Vec<Space>>(item) else {
+                let Ok(spaces) = Vec::<Space>::deserialize(item) else {
                     return;
                 };
                 client.registry_write(|doc| spaces.iter().try_for_each(|s| doc.upsert_space(s)))
             }
             methods::WATCH_SESSIONS => {
-                let Ok(sessions) = serde_json::from_value::<Vec<Session>>(item) else {
+                let Ok(sessions) = Vec::<Session>::deserialize(item) else {
                     return;
                 };
                 client.registry_write(|doc| sessions.iter().try_for_each(|s| doc.upsert_session(s)))
             }
             methods::WATCH_SIDEBAR_PREFERENCES => {
-                let Ok(state) = serde_json::from_value::<SidebarPreferencesState>(item) else {
+                let Ok(state) = SidebarPreferencesState::deserialize(item) else {
                     return;
                 };
                 self.engine_pins(Some(state), false);

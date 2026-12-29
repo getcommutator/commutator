@@ -23,6 +23,7 @@ mod caller;
 mod client;
 pub mod device_room;
 pub mod ipc_auth;
+mod list_watch;
 pub mod secret_box;
 mod server;
 pub mod stream;
@@ -36,6 +37,7 @@ pub use device_room::{
     NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken, TokenError, TokenSource,
     decode_device_frame, device_room_ws_url, encode_device_frame, is_liveness_probe, peer_service,
 };
+pub use list_watch::ListWatch;
 pub use server::{agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped};
 
 /// RPC method names — single source of truth for both ends.

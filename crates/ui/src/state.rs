@@ -25,7 +25,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use gpui::{App, Context, Entity, Task};
 use gpui_tokio::Tokio;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize as _, de::DeserializeOwned};
 
 use crate::comments::ReviewComment;
 use commutator_doc::{SessionMessageEntry, TranscriptDesync, TranscriptFrame};
@@ -34,7 +34,7 @@ use commutator_proto::{
     AuthState, ChangeRequestSummary, Chat, ChatIndicator, CheckoutChangeRequestStatus, Device,
     EngineInfo, HarnessId, Session, SidebarPreferencesState, Space, WorkspaceScope,
 };
-use commutator_rpc::{RpcClient, RpcError, memory_client, methods};
+use commutator_rpc::{ListWatch, RpcClient, RpcError, memory_client, methods};
 
 use crate::change_requests::{
     ChangeRequestClientState, ChangeRequestWatchKey, desired_watch_targets, watch_params,
@@ -3366,10 +3366,11 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
         // the sidebar until app restart — new chats, renames and archives
         // from every device silently stopped arriving.
         const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+        let mut list = ListWatch::new(methods::WATCH_CHATS);
         loop {
             let mut rx = match handle
                 .client()
-                .subscribe(methods::WATCH_CHATS, serde_json::json!({}))
+                .subscribe(methods::WATCH_CHATS, list.params(serde_json::json!({})))
                 .await
             {
                 Ok(rx) => rx,
@@ -3383,7 +3384,7 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
                 }
             };
             while let Some(value) = rx.recv().await {
-                let parsed: Vec<Chat> = match serde_json::from_value(value) {
+                let parsed = match Vec::<Chat>::deserialize(list.take(value)) {
                     Ok(parsed) => parsed,
                     Err(err) => {
                         tracing::warn!(error = %err, "dropping malformed chats frame");
@@ -3520,10 +3521,11 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
         // to nothing after 45s, and Idle/Completed transitions from other
         // devices never arrived again — "the session never completes").
         const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+        let mut list = ListWatch::new(method);
         loop {
             let mut rx = match handle
                 .client()
-                .subscribe(method, serde_json::json!({}))
+                .subscribe(method, list.params(serde_json::json!({})))
                 .await
             {
                 Ok(rx) => rx,
@@ -3537,7 +3539,7 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
                 }
             };
             while let Some(value) = rx.recv().await {
-                let parsed: T = match serde_json::from_value(value) {
+                let parsed = match T::deserialize(list.take(value)) {
                     Ok(parsed) => parsed,
                     Err(err) => {
                         tracing::warn!(method, error = %err, "dropping malformed watch frame");

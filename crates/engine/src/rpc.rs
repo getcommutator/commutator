@@ -6470,26 +6470,6 @@ mod tests {
         assert!(!warm_signed_out(Some(&signed_out), HarnessId::Opencode, none));
     }
 
-    /// What a viewport does with a keyed list frame: the list it shows after.
-    fn apply_frame(list: &[serde_json::Value], frame: &serde_json::Value, key: &str) -> Vec<serde_json::Value> {
-        if let Some(whole) = frame.as_array() {
-            return whole.clone();
-        }
-        let id = |row: &serde_json::Value| row[key].as_str().unwrap_or_default().to_owned();
-        let removed: Vec<&str> = frame["removed"].as_array().unwrap().iter().filter_map(|k| k.as_str()).collect();
-        let mut rows: Vec<serde_json::Value> = list.iter().filter(|row| !removed.contains(&id(row).as_str())).cloned().collect();
-        for row in frame["changed"].as_array().unwrap() {
-            match rows.iter_mut().find(|r| id(r) == id(row)) {
-                Some(slot) => *slot = row.clone(),
-                None => rows.push(row.clone()),
-            }
-        }
-        if let Some(order) = frame["order"].as_array() {
-            rows = order.iter().filter_map(|k| rows.iter().find(|r| id(r) == k.as_str().unwrap()).cloned()).collect();
-        }
-        rows
-    }
-
     /// `{"changes": true}`: the whole list once, then only the rows that
     /// changed (a seen mark on one chat sends that chat, not all of them),
     /// nothing for a change that changed no row, and, applied in order,
@@ -6505,16 +6485,19 @@ mod tests {
             json!([]),
         ];
         let mut sent = None;
-        let mut shown: Vec<serde_json::Value> = Vec::new();
+        // What every viewport does with the frames.
+        let mut shown = commutator_rpc::ListWatch::new(methods::WATCH_CHATS);
+        assert!(wants_changes(&shown.params(json!({}))));
+        let mut now_shown = serde_json::Value::Null;
         let mut frames = Vec::new();
         for list in &lists {
             let rows = list.as_array().unwrap().clone();
             let (frame, now) = keyed_frame(rows, "id", sent.take());
             sent = Some(now);
             if let Some(frame) = &frame {
-                shown = apply_frame(&shown, frame, "id");
+                now_shown = shown.take(frame.clone()).clone();
             }
-            assert_eq!(&serde_json::Value::Array(shown.clone()), list);
+            assert_eq!(&now_shown, list);
             frames.push(frame);
         }
         assert!(frames[0].as_ref().unwrap().is_array(), "the whole list first");

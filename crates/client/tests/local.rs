@@ -440,3 +440,39 @@ fn a_reconnect_does_not_send_the_chat_again() {
     client.shutdown();
     drop(engine_rt);
 }
+
+/// A change in one chat sends that chat, not the whole list, to a phone.
+#[test]
+fn a_changed_chat_does_not_send_the_whole_list() {
+    let engine_dir = tempfile::tempdir().unwrap();
+    let (phone_dir, desktop_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let port = free_port();
+    let engine_rt = start_engine(engine_dir.path(), port);
+    let meter = Meter::before(port);
+    let desktop = connect(desktop_dir.path(), engine_dir.path(), port);
+    let phone = connect(phone_dir.path(), engine_dir.path(), meter.port);
+    let host = engine_device(&desktop);
+
+    const TITLE: usize = 2_000;
+    let chats: Vec<String> =
+        (0..50).map(|i| mock_chat(&desktop, &host, &format!("{i} {}", "long ".repeat(TITLE / 5)))).collect();
+    let title = |id: &str| phone.workspace().session(id).map(|row| row.title.to_string());
+    wait_for("the chats on the phone", Duration::from_secs(30), || {
+        chats.iter().all(|id| title(id).is_some_and(|t| t.len() > TITLE))
+    });
+
+    let before = meter.received();
+    for i in 0..5 {
+        desktop.rename_session(&chats[7], &format!("renamed {i}")).unwrap();
+        wait_for("the new title", Duration::from_secs(30), || {
+            title(&chats[7]).as_deref() == Some(&format!("renamed {i}"))
+        });
+    }
+    let after = meter.received() - before;
+    assert!(after < 50 * TITLE, "{after} bytes for five renames");
+    assert!(title(&chats[8]).is_some_and(|t| t.len() > TITLE), "the others stay");
+
+    phone.shutdown();
+    desktop.shutdown();
+    drop(engine_rt);
+}
