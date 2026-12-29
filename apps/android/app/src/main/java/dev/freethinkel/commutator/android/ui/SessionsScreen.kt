@@ -294,10 +294,9 @@ fun SessionsScreen(
 
     val subtitle = when {
         connectivity?.state == ConnectivityState.OFFLINE -> "Offline"
-        connectivity?.state == ConnectivityState.RECONNECTING -> "Reconnecting…"
         model.isDemo -> "Demo workspace"
         // Who's signed in belongs in Settings, not over the list.
-        else -> null
+        else -> syncText(connectivity?.sync)
     }
 
     // Remembered: every row takes `actions`, so a fresh instance per
@@ -364,7 +363,7 @@ fun SessionsScreen(
                 contentPadding = PaddingValues(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + SEARCH_BAR_HEIGHT + 16.dp, bottom = 112.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                // Only when there's something to say: offline, reconnecting, the demo.
+                // Only when there's something to say: offline, connecting, updating, the demo.
                 if (subtitle != null) {
                     item("status") {
                         val offline = connectivity?.state == ConnectivityState.OFFLINE

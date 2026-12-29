@@ -224,6 +224,7 @@ impl ClientInner {
             path_offline: !self.network_online(),
             // The engine's connection stands in for the old registry room.
             registry_connected: self.local().is_none_or(|local| local.connected()),
+            sync: self.local().map(|local| local.sync_phase()).unwrap_or_default(),
             registry_retry_at_ms: None,
             last_failure: None,
             chat_rooms: Vec::new(),
@@ -1677,7 +1678,9 @@ impl Client {
     // ── lifecycle ──────────────────────────────────────────────────────────
 
     /// OS network path (NWPathMonitor): `false` only for a definitive
-    /// "unsatisfied" — ambiguity stays online.
+    /// "unsatisfied" — ambiguity stays online. Online again while online is
+    /// another path (Wi-Fi to cellular): what's connected is asked whether it
+    /// survived.
     pub fn set_network_online(&self, online: bool) {
         let was = self.inner.path_online.swap(online, Ordering::AcqRel);
         if !self.inner.is_demo() {
@@ -1689,6 +1692,8 @@ impl Client {
             if online {
                 self.network_path_changed();
             }
+        } else if online && let Some(local) = self.inner.local() {
+            local.recheck();
         }
     }
 
@@ -1698,6 +1703,9 @@ impl Client {
         self.inner.terminals_wake.notify_waiters();
         if let Some(direct) = lock(&self.inner.direct).as_ref() {
             direct.network_changed();
+        }
+        if let Some(local) = self.inner.local() {
+            local.recheck();
         }
     }
 
@@ -1709,9 +1717,12 @@ impl Client {
         }
         self.inner.terminals_wake.notify_waiters();
         if let Some(direct) = lock(&self.inner.direct).as_ref() {
-            // ponytail: time away isn't tracked, so connections are kept (a dead one
-            // ends by silence); pass the real time once on_foreground takes it.
+            // Kept however long the app was away: the recheck below ends the
+            // engine's when it no longer answers.
             direct.foreground(Duration::ZERO);
+        }
+        if let Some(local) = self.inner.local() {
+            local.recheck();
         }
         self.inner.tick();
     }

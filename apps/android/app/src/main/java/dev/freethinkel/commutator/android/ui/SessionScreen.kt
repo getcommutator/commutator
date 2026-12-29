@@ -88,9 +88,11 @@ import dev.freethinkel.commutator.android.transcript.Transcript
 import dev.freethinkel.commutator.android.transcript.TranscriptActions
 import dev.freethinkel.commutator.android.transcript.TranscriptState
 import uniffi.commutator_core.ComposerState
+import uniffi.commutator_core.Connectivity
 import uniffi.commutator_core.ConnectivityState
 import uniffi.commutator_core.SendState
 import uniffi.commutator_core.SessionHandle
+import uniffi.commutator_core.SyncPhase
 import uniffi.commutator_core.TranscriptLoad
 
 private data class TextSheet(val title: String, val text: String, val mono: Boolean)
@@ -404,7 +406,7 @@ fun SessionScreen(
                     .navigationBarsPadding(),
             ) {
                 Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { Banner(composer, connectivity?.state, onRetry = { runCatching { handle.retryDelivery() } }) }
+                    Box(Modifier.weight(1f)) { Banner(composer, connectivity, onRetry = { runCatching { handle.retryDelivery() } }) }
                     CompanionStrip(companions, onTap = { section -> onShowCompanions?.invoke(section) ?: run { companionsSheet = section; showCompanions = true } }, modifier = if (companions.isEmpty) Modifier else Modifier.padding(vertical = 6.dp))
                 }
                 val input = composer.openInput
@@ -484,7 +486,7 @@ private val FADE = 44.dp
 
 /** The status pill above the composer (iOS SessionChrome banner). */
 @Composable
-private fun Banner(c: ComposerState, connectivity: ConnectivityState?, onRetry: () -> Unit) {
+private fun Banner(c: ComposerState, connectivity: Connectivity?, onRetry: () -> Unit) {
     // Reconnect countdowns tick each second.
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val retryAt = c.room.retryAtMs
@@ -496,7 +498,7 @@ private fun Banner(c: ComposerState, connectivity: ConnectivityState?, onRetry: 
             }
         }
     }
-    val text = bannerText(c.sendState, c.host.name, connectivity, c.room.connected, retryAt, now) ?: return
+    val text = bannerText(c.sendState, c.host.name, connectivity?.state, c.room.connected, retryAt, now, connectivity?.sync) ?: return
     StatusBanner(text, if (c.sendState == SendState.FAILED) "Retry" to onRetry else null)
 }
 
@@ -508,13 +510,24 @@ internal fun bannerText(
     roomConnected: Boolean,
     retryAtMs: Long?,
     nowMs: Long,
+    sync: SyncPhase? = null,
 ): String? = when {
     send == SendState.FAILED -> "Not delivered"
     connectivity == ConnectivityState.OFFLINE -> "Offline — sends are saved"
+    // While this phone's own connection is down it can't know whether the host is there.
+    connectivity == ConnectivityState.RECONNECTING && send == SendState.QUEUED ->
+        "Connecting to ${hostName ?: "host"}… Will send once connected"
     send == SendState.QUEUED -> "${hostName ?: "Host"} is offline — will send when it's back"
     send == SendState.SENDING -> "Sending to host…"
     !roomConnected && retryAtMs != null -> "Reconnecting in ${maxOf(1L, (retryAtMs - nowMs) / 1000)}s"
-    else -> null
+    else -> syncText(sync)
+}
+
+/** What a list or chat says while it may be behind, as in Telegram. */
+internal fun syncText(sync: SyncPhase?): String? = when (sync) {
+    SyncPhase.CONNECTING -> "Connecting…"
+    SyncPhase.UPDATING -> "Updating…"
+    SyncPhase.CURRENT, null -> null
 }
 
 /** A chat this device has nothing of. Anything it has stored always shows. */

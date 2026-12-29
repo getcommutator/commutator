@@ -711,7 +711,8 @@ class AppModel(private val app: Application) {
             Log.i("Commutator", "network: ${if (it) "online" else "no path"}")
             _client.value?.setNetworkOnline(it)
         },
-        pathChanged = {},
+        // Online while online: the core asks whether its connection survived the move.
+        pathChanged = { _client.value?.setNetworkOnline(true) },
     )
 
     private fun watchNetwork() {

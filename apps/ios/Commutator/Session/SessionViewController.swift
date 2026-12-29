@@ -1059,6 +1059,9 @@ final class StatusPill: UIControl {
         case let .reconnecting(secs):
             grid.kind = .dot(StatusTone.idle)
             label.text = "Reconnecting in \(secs)s"
+        case let .syncing(status):
+            grid.kind = .trailer
+            label.text = status
         case .notDelivered:
             grid.kind = .dot(Palette.danger)
             label.text = "Not delivered · Tap to retry"

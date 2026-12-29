@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.commutator_core.ConnectivityState
 import uniffi.commutator_core.SendState
+import uniffi.commutator_core.SyncPhase
 import uniffi.commutator_core.TranscriptLoad
 
 class SessionNoticesTest {
@@ -37,12 +38,29 @@ class SessionNoticesTest {
         connectivity: ConnectivityState? = ConnectivityState.CONNECTED,
         connected: Boolean = true,
         retryAt: Long? = null,
-    ) = bannerText(send, host, connectivity, connected, retryAt, nowMs = 10_000)
+        sync: SyncPhase = SyncPhase.CURRENT,
+    ) = bannerText(send, host, connectivity, connected, retryAt, nowMs = 10_000, sync)
+
+    @Test
+    fun a_chat_that_may_be_behind_says_so_under_what_was_sent() {
+        assertNull(banner())
+        assertEquals("Connecting…", banner(sync = SyncPhase.CONNECTING))
+        assertEquals("Updating…", banner(sync = SyncPhase.UPDATING))
+        assertEquals("Sending to host…", banner(SendState.SENDING, sync = SyncPhase.UPDATING))
+    }
 
     @Test
     fun a_send_waiting_on_a_host_says_so() {
         assertEquals("Studio is offline — will send when it's back", banner(SendState.QUEUED))
         assertEquals("Host is offline — will send when it's back", banner(SendState.QUEUED, host = null))
+    }
+
+    @Test
+    fun a_phone_that_lost_its_connection_does_not_blame_the_host() {
+        val down = ConnectivityState.RECONNECTING
+        assertEquals("Connecting to Studio… Will send once connected", banner(SendState.QUEUED, connectivity = down))
+        assertEquals("Connecting to host… Will send once connected", banner(SendState.QUEUED, host = null, connectivity = down))
+        assertEquals("Not delivered", banner(SendState.FAILED, connectivity = down))
     }
 
     @Test

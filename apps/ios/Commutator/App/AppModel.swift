@@ -197,6 +197,17 @@ final class AppModel {
     private(set) var synced = false
     private(set) var archived: [SessionRowVM] = []
     private(set) var connectivity: Connectivity?
+    /// What stands in for a list's title while it may be behind, as in
+    /// Telegram; nil when it's current.
+    var syncStatus: String? {
+        guard let c = connectivity else { return nil }
+        if c.state == .offline { return "Waiting for network…" }
+        return switch c.sync {
+        case .connecting: "Connecting…"
+        case .updating: "Updating…"
+        case .current: nil
+        }
+    }
     /// Front-page sessions that are working / waiting on the user.
     private(set) var live = LiveCounts()
     private var rows: [String: SessionRow] = [:]

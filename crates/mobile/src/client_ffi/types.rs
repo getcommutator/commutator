@@ -199,9 +199,21 @@ pub enum ConnectivityState {
     Connected,
 }
 
+/// What the lists' title says while they may be behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SyncPhase {
+    /// What's shown is what the engine has.
+    Current,
+    /// "Connecting…"
+    Connecting,
+    /// "Updating…"
+    Updating,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Connectivity {
     pub state: ConnectivityState,
+    pub sync: SyncPhase,
     /// Epoch ms of the next scheduled redial (countdown), if any.
     pub retry_at_ms: Option<i64>,
     /// The failure that started the current outage.
@@ -218,6 +230,11 @@ impl From<zc::Connectivity> for Connectivity {
                 zc::ConnectivityState::Offline => ConnectivityState::Offline,
                 zc::ConnectivityState::Reconnecting => ConnectivityState::Reconnecting,
                 zc::ConnectivityState::Connected => ConnectivityState::Connected,
+            },
+            sync: match c.sync {
+                zc::SyncPhase::Current => SyncPhase::Current,
+                zc::SyncPhase::Connecting => SyncPhase::Connecting,
+                zc::SyncPhase::Updating => SyncPhase::Updating,
             },
             retry_at_ms: c.retry_at_ms,
             last_failure: c.last_failure,

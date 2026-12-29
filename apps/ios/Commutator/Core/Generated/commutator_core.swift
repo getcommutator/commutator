@@ -7305,6 +7305,7 @@ public func FfiConverterTypeComposerState_lower(_ value: ComposerState) -> RustB
 
 public struct Connectivity: Equatable, Hashable {
     public var state: ConnectivityState
+    public var sync: SyncPhase
     /**
      * Epoch ms of the next scheduled redial (countdown), if any.
      */
@@ -7320,7 +7321,7 @@ public struct Connectivity: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(state: ConnectivityState, 
+    public init(state: ConnectivityState, sync: SyncPhase, 
         /**
          * Epoch ms of the next scheduled redial (countdown), if any.
          */retryAtMs: Int64?, 
@@ -7331,6 +7332,7 @@ public struct Connectivity: Equatable, Hashable {
          * Open chats whose room is graced-degraded.
          */degradedChats: [String]) {
         self.state = state
+        self.sync = sync
         self.retryAtMs = retryAtMs
         self.lastFailure = lastFailure
         self.degradedChats = degradedChats
@@ -7353,6 +7355,7 @@ public struct FfiConverterTypeConnectivity: FfiConverterRustBuffer {
         return
             try Connectivity(
                 state: FfiConverterTypeConnectivityState.read(from: &buf), 
+                sync: FfiConverterTypeSyncPhase.read(from: &buf), 
                 retryAtMs: FfiConverterOptionInt64.read(from: &buf), 
                 lastFailure: FfiConverterOptionString.read(from: &buf), 
                 degradedChats: FfiConverterSequenceString.read(from: &buf)
@@ -7361,6 +7364,7 @@ public struct FfiConverterTypeConnectivity: FfiConverterRustBuffer {
 
     public static func write(_ value: Connectivity, into buf: inout [UInt8]) {
         FfiConverterTypeConnectivityState.write(value.state, into: &buf)
+        FfiConverterTypeSyncPhase.write(value.sync, into: &buf)
         FfiConverterOptionInt64.write(value.retryAtMs, into: &buf)
         FfiConverterOptionString.write(value.lastFailure, into: &buf)
         FfiConverterSequenceString.write(value.degradedChats, into: &buf)
@@ -20687,6 +20691,91 @@ public func FfiConverterTypeSurfaceGesture_lift(_ buf: RustBuffer) throws -> Sur
 #endif
 public func FfiConverterTypeSurfaceGesture_lower(_ value: SurfaceGesture) -> RustBuffer {
     return FfiConverterTypeSurfaceGesture.lower(value)
+}
+
+
+
+/**
+ * What the lists' title says while they may be behind.
+ */
+
+public enum SyncPhase: Equatable, Hashable {
+    
+    /**
+     * What's shown is what the engine has.
+     */
+    case current
+    /**
+     * "Connecting…"
+     */
+    case connecting
+    /**
+     * "Updating…"
+     */
+    case updating
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SyncPhase: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSyncPhase: FfiConverterRustBuffer {
+    typealias SwiftType = SyncPhase
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncPhase {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .current
+        
+        case 2: return .connecting
+        
+        case 3: return .updating
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SyncPhase, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .current:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .connecting:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .updating:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncPhase_lift(_ buf: RustBuffer) throws -> SyncPhase {
+    return try FfiConverterTypeSyncPhase.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncPhase_lower(_ value: SyncPhase) -> RustBuffer {
+    return FfiConverterTypeSyncPhase.lower(value)
 }
 
 

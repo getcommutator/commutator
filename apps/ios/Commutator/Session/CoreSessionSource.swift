@@ -133,6 +133,9 @@ final class CoreSessionSource: SessionSource {
             // This phone has no network: it can't know whether the host is there, and
             // the send waits on the network first. Saying the host is offline blamed it.
             next.banner = .offline
+        } else if app?.connectivity?.state == .reconnecting, c.sendState == .queued {
+            // Nor can it know that while its own connection is down.
+            next.banner = .syncing("Connecting to \(c.host.name ?? "host")… Will send once connected")
         } else if c.sendState == .queued {
             next.banner = .failed("\(c.host.name ?? "Host") is offline — will send when it's back")
         } else if c.sendState == .sending {
@@ -141,6 +144,8 @@ final class CoreSessionSource: SessionSource {
             next.banner = .offline
         } else if !c.room.connected, let retry = c.room.retryAtMs {
             next.banner = .reconnecting(in: max(1, Int((retry - Int64(Date().timeIntervalSince1970 * 1000)) / 1000)))
+        } else if let status = app?.syncStatus {
+            next.banner = .syncing(status)
         }
         next.uploadProgress = c.transferProgress
         // Working state is shown at the transcript tail (layout engine), not here.

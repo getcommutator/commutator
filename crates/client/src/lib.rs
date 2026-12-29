@@ -53,7 +53,7 @@ pub use client::{Client, NewSession, PRELOAD_CAP, SessionTarget, WARM_SESSION_CA
 pub use config::{
     ClientConfig, Credentials, DemoFixture, DemoOptions, StreamSpeed, TranscriptScale,
 };
-pub use connectivity::{Connectivity, ConnectivityState, SendState};
+pub use connectivity::{Connectivity, ConnectivityState, SendState, SyncPhase};
 pub use direct::PreviewTunnel;
 pub use commutator_proto::PreviewService;
 pub use error::ClientError;

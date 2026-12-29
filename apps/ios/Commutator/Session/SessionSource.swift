@@ -9,6 +9,8 @@ struct SessionChrome: Equatable {
         case sending
         case offline
         case reconnecting(in: Int)
+        /// "Connecting…" / "Updating…": what's shown may be behind.
+        case syncing(String)
         case notDelivered
         case failed(String)
         case editing

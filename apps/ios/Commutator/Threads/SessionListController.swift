@@ -589,6 +589,8 @@ class SessionsViewController: SessionListController {
         ])
         collectionView.backgroundView = backdrop
         title = "Sessions"
+        // A chat's back menu names the list, not "Updating…".
+        navigationItem.backButtonTitle = "Sessions"
         navigationItem.largeTitleDisplayMode = .always
         optionsItem.accessibilityIdentifier = "sessions-options"
         navigationItem.rightBarButtonItem = optionsItem
@@ -637,6 +639,9 @@ class SessionsViewController: SessionListController {
         // spinner is only for a launch with nothing remembered.
         let remembered = !app.frontPage.sessions.isEmpty || !app.frontPage.folders.isEmpty
         if app.synced || remembered { loading.stopAnimating() } else { loading.startAnimating() }
+        // The title says when what's shown may be behind.
+        let heading = app.syncStatus ?? "Sessions"
+        if navigationItem.title != heading { navigationItem.title = heading }
         let picker: UIView? = devices.reload() ? devices : nil
         if navigationItem.largeSubtitleView !== picker { navigationItem.largeSubtitleView = picker }
         let wanted = app.sessionsView == .projects && query.trimmingCharacters(in: .whitespaces).isEmpty

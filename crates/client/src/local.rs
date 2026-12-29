@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use commutator_doc::transcript_delta::{TranscriptUpdate, apply_transcript_frame};
 use commutator_doc::{QueuedMessage, SessionCommandStatus, SessionDoc, SessionMessageEntry};
@@ -35,6 +35,7 @@ use commutator_proto::{Chat, Device, Session, SidebarPinChange, SidebarPreferenc
 use commutator_rpc::{LinkCache, RpcClient, RpcError, methods};
 
 use crate::client::ClientInner;
+use crate::connectivity::SyncPhase;
 use crate::error::{ClientError, Result};
 use crate::session::SessionCore;
 use crate::{lock, now_ms};
@@ -50,6 +51,11 @@ const DIRECT_PAIR_WAIT: Duration = Duration::from_secs(3);
 const DIRECT_RETRY: Duration = Duration::from_secs(30);
 /// After moving onto a direct link, how long the relay's in-flight calls get.
 const RELAY_RETIRE: Duration = Duration::from_secs(10);
+/// How long the engine gets to answer on a connection that may have died while
+/// the app was away or the network changed; its silence alone takes 20-45 s.
+// ponytail: a huge reply still arriving on a slow network can outlast this and
+// costs a redial; count received bytes as an answer if that shows.
+const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 
 /// One write for the engine, in the order the client made it.
 struct Out {
@@ -87,6 +93,14 @@ impl EngineLink {
             links.invalidate(device_id);
         }
     }
+
+    /// Failed dials no longer hold back the next one (up to a minute): they
+    /// were on another network, or before the app went away.
+    fn forgive(&self) {
+        if let EngineLink::Relay { links, device_id } = self {
+            links.reset_cooldown(device_id);
+        }
+    }
 }
 
 impl std::fmt::Display for EngineLink {
@@ -119,6 +133,12 @@ pub(crate) struct LocalHost {
     direct_slow: AtomicBool,
     /// The host doesn't serve RPC over direct links (an older engine).
     direct_refused: AtomicBool,
+    /// [`Self::recheck`]'s call to the connect loop.
+    recheck: Notify,
+    /// A recheck is under way: the connection may be dead.
+    checking: AtomicBool,
+    /// The engine has listed its chats on the current connection.
+    listed: AtomicBool,
     cancel: CancellationToken,
 }
 
@@ -200,6 +220,9 @@ impl LocalHost {
             pins: Mutex::new(EnginePins::default()),
             direct_slow: AtomicBool::new(false),
             direct_refused: AtomicBool::new(false),
+            recheck: Notify::new(),
+            checking: AtomicBool::new(false),
+            listed: AtomicBool::new(false),
             cancel: client.cancel.child_token(),
         })
     }
@@ -273,6 +296,27 @@ impl LocalHost {
     /// Whether the engine's connection is up.
     pub(crate) fn connected(&self) -> bool {
         self.rpc.borrow().is_some()
+    }
+
+    /// Whether the replica may be behind the engine, and why.
+    pub(crate) fn sync_phase(&self) -> SyncPhase {
+        if !self.connected() {
+            SyncPhase::Connecting
+        } else if self.checking.load(Ordering::Acquire) || !self.listed.load(Ordering::Acquire) {
+            SyncPhase::Updating
+        } else {
+            SyncPhase::Current
+        }
+    }
+
+    /// The app is back in front, or the network changed: what's connected may
+    /// be dead without saying so. The engine must answer on it within
+    /// [`ANSWER_WITHIN`] or it's dropped; a dial or backoff under way starts
+    /// over at once.
+    pub(crate) fn recheck(&self) {
+        self.link.forgive();
+        self.checking.store(true, Ordering::Release);
+        self.recheck.notify_one();
     }
 
     /// The engine's device (the host of every chat it runs), once known.
@@ -418,12 +462,67 @@ impl LocalHost {
         }
     }
 
+    /// Whether the engine answers on `rpc` in time (an error is an answer),
+    /// learning its device on the way.
+    async fn answers(&self, rpc: &RpcClient) -> bool {
+        let call = rpc.call(methods::LOCAL_DEVICE, json!({}));
+        let Ok(reply) = tokio::time::timeout(ANSWER_WITHIN, call).await else {
+            return false;
+        };
+        if let Ok(reply) = &reply
+            && let Some(id) = reply["deviceId"].as_str()
+        {
+            *lock(&self.device_id) = Some(id.to_owned());
+        }
+        !matches!(reply, Err(RpcError::Closed))
+    }
+
+    /// Let go of a connection the engine doesn't answer on.
+    fn drop_silent(&self, direct: bool) {
+        tracing::info!(engine = %self.link, direct, "engine silent; dialing again");
+        if direct
+            && let Some(client) = self.client.upgrade()
+            && let Some(peers) = lock(&client.direct).as_ref()
+        {
+            // Its path is gone: every direct connection pairs again, and the
+            // relay carries the engine's meanwhile.
+            peers.network_changed();
+            self.direct_slow.store(true, Ordering::Relaxed);
+        }
+        self.link.closed();
+    }
+
+    /// [`Self::dial`], and the engine answering on what it gave.
+    async fn dial_answering(&self) -> std::result::Result<(Arc<RpcClient>, bool), RpcError> {
+        let (rpc, direct) = self.dial().await?;
+        if !self.answers(&rpc).await {
+            self.drop_silent(direct);
+            return Err(RpcError::Closed);
+        }
+        Ok((rpc, direct))
+    }
+
+    /// The connection or how current the replica is changed: tell the app now
+    /// rather than at the next tick.
+    fn connection_changed(&self) {
+        if let Some(client) = self.client.upgrade() {
+            client.recompute_connectivity();
+        }
+    }
+
     async fn connect_loop(self: Arc<Self>) {
         let mut wait = RETRY_BASE;
         loop {
             let rpc = tokio::select! {
                 _ = self.cancel.cancelled() => return,
-                rpc = self.dial() => rpc,
+                // This dial may hang on a path that's gone.
+                _ = self.recheck.notified() => {
+                    self.checking.store(false, Ordering::Release);
+                    self.link.closed();
+                    wait = RETRY_BASE;
+                    continue;
+                }
+                rpc = self.dial_answering() => rpc,
             };
             let (mut rpc, mut direct) = match rpc {
                 Ok(rpc) => rpc,
@@ -431,19 +530,19 @@ impl LocalHost {
                     tracing::debug!(engine = %self.link, error = %err, "engine dial failed");
                     tokio::select! {
                         _ = self.cancel.cancelled() => return,
-                        _ = tokio::time::sleep(wait) => {}
+                        _ = tokio::time::sleep(wait) => wait = (wait * 2).min(RETRY_CAP),
+                        _ = self.recheck.notified() => {
+                            self.checking.store(false, Ordering::Release);
+                            wait = RETRY_BASE;
+                        }
                     }
-                    wait = (wait * 2).min(RETRY_CAP);
                     continue;
                 }
             };
             wait = RETRY_BASE;
-            if let Ok(reply) = rpc.call(methods::LOCAL_DEVICE, json!({})).await
-                && let Some(id) = reply["deviceId"].as_str()
-            {
-                *lock(&self.device_id) = Some(id.to_owned());
-            }
+            self.listed.store(false, Ordering::Release);
             self.rpc.send_replace(Some(rpc.clone()));
+            self.connection_changed();
             let mut beat = tokio::time::interval(PRESENCE_BEAT);
             let mut upgrade = tokio::time::interval_at(
                 tokio::time::Instant::now() + DIRECT_RETRY,
@@ -454,8 +553,30 @@ impl LocalHost {
                     _ = self.cancel.cancelled() => return,
                     _ = rpc.closed() => break,
                     _ = beat.tick() => self.beat(),
+                    _ = self.recheck.notified() => {
+                        let answers = tokio::select! {
+                            _ = self.cancel.cancelled() => return,
+                            answers = self.answers(&rpc) => answers,
+                        };
+                        self.checking.store(false, Ordering::Release);
+                        if !answers {
+                            self.drop_silent(direct);
+                            break;
+                        }
+                        // Everything the engine sent before this answer is in.
+                        self.connection_changed();
+                    }
                     _ = upgrade.tick(), if !direct => {
-                        let Some(link) = self.direct_rpc(Duration::ZERO).await else { continue };
+                        let link = tokio::select! {
+                            link = self.direct_rpc(Duration::ZERO) => link,
+                            _ = rpc.closed() => break,
+                            // The connection in use comes first.
+                            _ = self.recheck.notified() => {
+                                self.recheck.notify_one();
+                                None
+                            }
+                        };
+                        let Some(link) = link else { continue };
                         // New calls go direct at once. The relay closes once its
                         // in-flight calls have had time to land, and its watches
                         // resubscribe over the direct link.
@@ -472,6 +593,7 @@ impl LocalHost {
             tracing::debug!(engine = %self.link, "engine connection closed");
             self.link.closed();
             self.rpc.send_replace(None);
+            self.connection_changed();
         }
     }
 
@@ -570,6 +692,8 @@ impl LocalHost {
                     Ok(())
                 });
                 client.set_synced();
+                self.listed.store(true, Ordering::Release);
+                client.recompute_connectivity();
                 written
             }
             methods::WATCH_DEVICES => {
