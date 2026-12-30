@@ -30,7 +30,6 @@ enum Act {
     /// Held down in order, let go in reverse.
     Keys(Vec<u32>),
     Rotate,
-    TakeControl,
 }
 
 pub fn list() -> Result<Vec<Device>, String> {
@@ -87,8 +86,7 @@ pub async fn screenshot(surface: &Entity<SimulatorSurface>, cx: &mut AsyncApp) -
     let ((width, height, pixels), name, notice) = surface.update(cx, |this, _| {
         let pixels = this.pixels()?;
         let name = this.device().map(|device| device.name.clone());
-        let taken = this.taken.then(|| TAKEN.to_string());
-        Ok::<_, String>((pixels, name, taken.or(this.notice.clone())))
+        Ok::<_, String>((pixels, name, this.notice.clone()))
     })?;
     let (w, h) = shot_size(width, height);
     let png = cx
@@ -115,8 +113,6 @@ pub async fn screenshot(surface: &Entity<SimulatorSurface>, cx: &mut AsyncApp) -
     Ok(shot)
 }
 
-const TAKEN: &str = "Xcode's DeviceHub took this simulator's input: keys and Lock don't reach it from here, and touches may not. The action `take_control` gets it back; the simulator's open apps close.";
-
 /// Does what `request` says, and looks.
 pub async fn act(
     surface: &Entity<SimulatorSurface>,
@@ -125,11 +121,7 @@ pub async fn act(
 ) -> Result<Value, String> {
     let act = surface.update(cx, |this, _| {
         let (width, height, _) = this.pixels()?;
-        let act = parse(request, shot_size(width, height))?;
-        if this.taken && matches!(act, Act::Type(_) | Act::Keys(_) | Act::Button(Button::Lock)) {
-            return Err(TAKEN.to_string());
-        }
-        Ok(act)
+        parse(request, shot_size(width, height))
     })?;
     let wait = |cx: &mut AsyncApp, time| cx.background_executor().timer(time);
     match act {
@@ -164,7 +156,6 @@ pub async fn act(
         }),
         Act::Keys(keys) => surface.update(cx, |this, _| this.stroke(&keys)),
         Act::Rotate => surface.update(cx, |this, cx| this.rotate(cx)),
-        Act::TakeControl => surface.update(cx, |this, cx| this.take_control(cx)).await?,
     }
     wait(cx, SETTLE).await;
     screenshot(surface, cx).await
@@ -202,7 +193,6 @@ fn parse(request: &Value, (width, height): (u32, u32)) -> Result<Act, String> {
             key => Act::Keys(chord(key).ok_or_else(|| format!("unknown key {key:?}"))?),
         },
         "rotate" => Act::Rotate,
-        "take_control" => Act::TakeControl,
         other => return Err(format!("unknown action {other:?}")),
     })
 }

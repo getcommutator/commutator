@@ -23,7 +23,6 @@ use super::{
 };
 use crate::{
     icons,
-    settings::widgets::{ActionTone, text_action},
     surface_chrome,
     theme::Theme,
 };
@@ -31,6 +30,9 @@ use crate::{
 /// How long a device may take from `simctl boot` to its first picture; the
 /// first boot after installing a runtime takes minutes on a busy Mac.
 const BOOT_LIMIT: Duration = Duration::from_secs(300);
+/// How long a running device's screen waits for its input to be ours: on a busy
+/// Mac a command inside the device may hang for minutes. It then goes on alone.
+const INPUT_LIMIT: Duration = Duration::from_secs(8);
 /// A mouse wheel has no end: the finger lifts when it has been still this long.
 const WHEEL_LIFT: Duration = Duration::from_millis(150);
 
@@ -57,8 +59,6 @@ pub struct SimulatorSurface {
     /// `None` while the list loads.
     devices: Option<Vec<Device>>,
     notice: Option<String>,
-    /// Its input went to DeviceHub ([`device::input_taken`]).
-    taken: bool,
     /// Where the picture was last painted.
     picture: Rc<Cell<Bounds<Pixels>>>,
     touching: bool,
@@ -94,7 +94,6 @@ impl SimulatorSurface {
             stage: Stage::Choosing,
             devices: None,
             notice: None,
-            taken: false,
             picture: Rc::default(),
             touching: false,
             scroll: None,
@@ -129,7 +128,6 @@ impl SimulatorSurface {
         self.touching = false;
         self.scroll = None;
         self.held = None;
-        self.taken = false;
         self.stage = stage;
         cx.emit(TitleChanged);
         cx.notify();
@@ -165,7 +163,6 @@ impl SimulatorSurface {
                     let changes = screen.changes();
                     let live = this.update(cx, |this, cx| {
                         this.set_stage(Stage::Live(device.clone(), screen), cx);
-                        this.check_input(cx);
                     });
                     if live.is_err() {
                         return;
@@ -193,47 +190,6 @@ impl SimulatorSurface {
                 }
             }
         });
-    }
-
-    fn check_input(&self, cx: &mut Context<Self>) {
-        let Stage::Live(device, _) = &self.stage else {
-            return;
-        };
-        let udid = device.udid.clone();
-        let asked = udid.clone();
-        let taken = cx.background_spawn(async move {
-            developer_dir().is_ok_and(|dir| device::input_taken(&dir, &asked))
-        });
-        cx.spawn(async move |this, cx| {
-            let taken = taken.await;
-            let _ = this.update(cx, |this, cx| {
-                if matches!(&this.stage, Stage::Live(device, _) if device.udid == udid) {
-                    this.taken = taken;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Gets the input back from DeviceHub; the device's open apps close.
-    fn take_control(&mut self, cx: &mut Context<Self>) -> Task<Result<(), String>> {
-        let Stage::Live(device, _) = &self.stage else {
-            return Task::ready(Ok(()));
-        };
-        let udid = device.udid.clone();
-        let took = cx.background_spawn(async move { device::take_input(&developer_dir()?, &udid) });
-        cx.spawn(async move |this, cx| {
-            let took = took.await;
-            let _ = this.update(cx, |this, cx| match &took {
-                Ok(()) => {
-                    this.taken = false;
-                    cx.notify();
-                }
-                Err(error) => this.fail(error.clone(), cx),
-            });
-            took
-        })
     }
 
     /// The point of the picture under a window position, as fractions of it.
@@ -644,29 +600,6 @@ impl Render for SimulatorSurface {
                     .text_color(theme.text_muted)
                     .child(notice)
             }))
-            .when(self.taken, |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .px(px(12.0))
-                        .py(px(8.0))
-                        .text_size(crate::typography::ui_rems(12.0))
-                        .text_color(theme.text_muted)
-                        .child(div().flex_1().min_w_0().child(
-                            "Xcode's DeviceHub controls this simulator, so clicks and keys may not reach it from here. Taking control closes its open apps.",
-                        ))
-                        .child(
-                            text_action(&theme, ActionTone::Filled, "Take Control")
-                                .id("simulator-take-control")
-                                .flex_none()
-                                .role(gpui::Role::Button)
-                                .on_click(cx.listener(|this, _, _, cx| this.take_control(cx).detach())),
-                        ),
-                )
-            })
             .child(div().flex_1().min_h_0().p(px(12.0)).child(body))
     }
 }
@@ -681,11 +614,17 @@ fn developer_dir() -> Result<PathBuf, String> {
 
 async fn start(device: &Device, cx: &gpui::AsyncApp) -> Result<Screen, String> {
     let dir = developer_dir()?;
-    if !device.booted {
-        let (dir, udid) = (dir.clone(), device.udid.clone());
-        cx.background_spawn(async move { device::boot(&dir, &udid) })
-            .await
-            .map_err(|error| format!("{} didn't start: {error}", device.name))?;
+    let (boot_dir, udid) = (dir.clone(), device.udid.clone());
+    let booted = cx.background_spawn(async move { device::boot(&boot_dir, &udid) });
+    let failed = |error| format!("{} didn't start: {error}", device.name);
+    if device.booted {
+        let limit = cx.background_executor().timer(INPUT_LIMIT);
+        match futures::future::select(booted, limit).await {
+            futures::future::Either::Left((booted, _)) => booted.map_err(failed)?,
+            futures::future::Either::Right((_, booted)) => booted.detach(),
+        }
+    } else {
+        booted.await.map_err(failed)?;
     }
     let since = Instant::now();
     while since.elapsed() < BOOT_LIMIT {

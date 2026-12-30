@@ -261,15 +261,19 @@ fn parse_devices(json: &str) -> Result<Vec<Device>, String> {
     Ok(found.into_iter().map(|(_, device)| device).collect())
 }
 
-/// Boots the device, with its input ours; one already running is fine as it is.
+/// Boots the device if it is off, and makes sure its input is ours. In a running
+/// one that DeviceHub got to first that closes the open apps, once: from then on
+/// the input stays ours.
 pub fn boot(dir: &Path, udid: &str) -> Result<(), String> {
     match xcrun(dir, &["simctl", "boot", udid], None) {
-        Err(e) if e.contains("current state: Booted") => return Ok(()),
-        booted => booted?,
-    };
-    // Until it is up: an open DeviceHub gets in while it boots.
-    xcrun(dir, &["simctl", "bootstatus", udid], None)?;
-    if dtuhidd_active(dir, udid) {
+        Err(e) if e.contains("current state: Booted") => {}
+        booted => {
+            booted?;
+            // Until it is up: an open DeviceHub gets in while it boots.
+            xcrun(dir, &["simctl", "bootstatus", udid], None)?;
+        }
+    }
+    if input_taken(dir, udid) {
         take_input(dir, udid)?;
     }
     Ok(())
@@ -351,10 +355,10 @@ fn dtuhidd_active(dir: &Path, udid: &str) -> bool {
 }
 
 /// Whether Xcode's DeviceHub got to this device's input first. Since iOS 27 its
-/// `dtuhidd` disconnects every Indigo channel not used yet, and the keyboard's
-/// and buttons' stay dead once reconnected; one used before (see
-/// [`connect_input`]) stays.
-pub fn input_taken(dir: &Path, udid: &str) -> bool {
+/// `dtuhidd` disconnects every Indigo channel not used yet, touch too, and one
+/// that was up before stays dead once reconnected; one used before (see
+/// [`connect_input`]) stays. Stopping `dtuhidd` doesn't revive them.
+fn input_taken(dir: &Path, udid: &str) -> bool {
     if spawn(dir, udid, &["launchctl", "getenv", OURS]).is_ok_and(|said| said.trim() == "1") {
         return false;
     }
@@ -368,7 +372,7 @@ pub fn input_taken(dir: &Path, udid: &str) -> bool {
 /// Takes the input back: `backboardd` makes its channels anew, and with the
 /// state cleared keeps them. SpringBoard goes down with it, and open apps.
 /// DeviceHub's own input goes on working.
-pub fn take_input(dir: &Path, udid: &str) -> Result<(), String> {
+fn take_input(dir: &Path, udid: &str) -> Result<(), String> {
     spawn(dir, udid, &["notifyutil", "-s", DTUHIDD, "0"])?;
     spawn(dir, udid, &["launchctl", "stop", "com.apple.backboardd"])?;
     spawn(dir, udid, &["launchctl", "setenv", OURS, "1"]).map(drop)
