@@ -1230,8 +1230,12 @@ pub struct UiSettings {
     pub sound_completion_enabled: bool,
     /// Chime when an agent is waiting for user input.
     pub sound_input_enabled: bool,
-    /// Chime when a run fails or the durable connection state degrades.
+    /// Chime when a run fails.
     pub sound_attention_enabled: bool,
+    /// Chime when the durable connection state degrades. Unset, it follows
+    /// `sound_attention_enabled`, which once covered both.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound_connection_enabled: Option<bool>,
     /// Desktop banner notifications on the same transitions.
     /// `COMMUTATOR_DISABLE_NOTIFICATIONS` overrides.
     pub notifications_enabled: bool,
@@ -1457,6 +1461,7 @@ impl Default for UiSettings {
             sound_completion_enabled: true,
             sound_input_enabled: true,
             sound_attention_enabled: true,
+            sound_connection_enabled: None,
             notifications_enabled: true,
             notifications_completion_enabled: true,
             notifications_input_enabled: true,
@@ -2042,6 +2047,11 @@ impl UiSettings {
             }
     }
 
+    /// The connection chime's own choice, whatever the master switch.
+    pub fn connection_sound_chosen(&self) -> bool {
+        self.sound_connection_enabled.unwrap_or(self.sound_attention_enabled)
+    }
+
     /// Whether this session event may post a banner.
     pub fn session_banner_enabled(&self, sound: crate::sound::Sound) -> bool {
         self.notifications_enabled
@@ -2101,6 +2111,7 @@ impl UiSettings {
             sound_completion_enabled,
             sound_input_enabled,
             sound_attention_enabled,
+            sound_connection_enabled,
             notifications_enabled,
             notifications_completion_enabled,
             notifications_input_enabled,
@@ -3046,6 +3057,7 @@ mod tests {
             sound_completion_enabled: false,
             sound_input_enabled: true,
             sound_attention_enabled: false,
+            sound_connection_enabled: Some(true),
             notifications_enabled: false,
             notifications_completion_enabled: false,
             notifications_input_enabled: true,
@@ -3545,6 +3557,18 @@ mod tests {
             ..settings
         };
         assert!(!muted.session_sound_enabled(crate::sound::Sound::Request));
+    }
+
+    /// The failure chime's switch once covered disconnections: whoever
+    /// turned it off keeps both quiet until they choose otherwise.
+    #[test]
+    fn connection_sound_follows_the_old_switch_until_chosen() {
+        let old: UiSettings = serde_json::from_str(r#"{"soundAttentionEnabled": false}"#).unwrap();
+        assert!(!old.connection_sound_chosen());
+        assert!(UiSettings::default().connection_sound_chosen());
+        let chosen = UiSettings { sound_connection_enabled: Some(true), ..old };
+        assert!(chosen.connection_sound_chosen());
+        assert!(!chosen.session_sound_enabled(crate::sound::Sound::Attention));
     }
 
     #[test]

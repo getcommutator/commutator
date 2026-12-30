@@ -3169,7 +3169,8 @@ impl Shell {
                 .update(connectivity, connectivity_observed, std::time::Instant::now())
                 .map(crate::sound::Sound::from)
             {
-                if self.settings.session_sound_enabled(sound)
+                if self.settings.sound_enabled
+                    && self.settings.connection_sound_chosen()
                     && self
                         .attention_sound_gate
                         .should_play(std::time::Instant::now())
