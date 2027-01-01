@@ -246,7 +246,7 @@ impl LocalHost {
             let host = Arc::downgrade(self);
             let mut list = ListWatch::new(method);
             let params = list.params(json!({}));
-            self.spawn_watch(self.cancel.clone(), method, move || params.clone(), move |item| {
+            self.spawn_watch(self.cancel.clone(), method, move || params.clone(), Arc::default(), move |item| {
                 if let Some(host) = host.upgrade() {
                     host.registry_frame(method, list.take(item));
                 }
@@ -612,12 +612,13 @@ impl LocalHost {
 
     /// Run `method` for as long as `cancel` lives, resubscribing on every
     /// reconnect, with `params` as they are then. `on_item` returning `false`
-    /// resubscribes now (a desync).
+    /// resubscribes now (a desync), as does `again`.
     fn spawn_watch(
         self: &Arc<Self>,
         cancel: CancellationToken,
         method: &'static str,
         params: impl Fn() -> Value + Send + 'static,
+        again: Arc<tokio::sync::Notify>,
         mut on_item: impl FnMut(Value) -> bool + Send + 'static,
     ) {
         let host = Arc::downgrade(self);
@@ -646,6 +647,7 @@ impl LocalHost {
                 loop {
                     let item = tokio::select! {
                         _ = cancel.cancelled() => return,
+                        _ = again.notified() => break,
                         item = stream.recv() => item,
                     };
                     match item {
@@ -812,11 +814,16 @@ impl LocalHost {
         let weak = Arc::downgrade(core);
         let transcript = Arc::new(Mutex::new(Transcript::default()));
         let held = transcript.clone();
+        let asking = weak.clone();
         let chat_id = chat.clone();
         self.spawn_watch(
             cancel.clone(),
             methods::WATCH_DOC_MESSAGES,
-            move || lock(&held).params(&chat_id),
+            move || {
+                let earlier = asking.upgrade().is_some_and(|core| core.loading_earlier());
+                lock(&held).params(&chat_id, earlier)
+            },
+            core.load_earlier_wake(),
             move |item| {
                 let Some(core) = weak.upgrade() else {
                     return true;
@@ -825,6 +832,9 @@ impl LocalHost {
                 let Some(taken) = transcript.take(item) else {
                     return false;
                 };
+                if let Some(earlier) = taken.earlier {
+                    core.set_earlier(earlier);
+                }
                 let written = core.write(|doc| {
                     write_entries(doc, &taken.before, &transcript.entries)?;
                     match &taken.context_usage {
@@ -839,6 +849,9 @@ impl LocalHost {
                 if !taken.history_pending {
                     core.set_hydrated();
                 }
+                if taken.loaded_earlier {
+                    core.loaded_earlier();
+                }
                 core.schedule_refresh();
                 true
             },
@@ -850,6 +863,7 @@ impl LocalHost {
             cancel,
             methods::WATCH_QUEUE,
             move || json!({ "chatId": chat }),
+            Arc::default(),
             move |item| {
                 let (Some(core), Some(host)) = (weak.upgrade(), host.upgrade()) else {
                     return true;
@@ -1004,9 +1018,15 @@ impl LocalHost {
 #[derive(Default)]
 struct Transcript {
     entries: Vec<SessionMessageEntry>,
-    /// A frame didn't apply: ask for the whole transcript next.
+    /// A frame didn't apply: ask for it anew next.
     desynced: bool,
+    /// The last [`Self::params`] asked for a page before the held ones.
+    asked_earlier: bool,
 }
+
+/// About how many parts of a chat a phone asks for at a time (an opening
+/// tail's worth: a few screens).
+const PAGE_PARTS: usize = 128;
 
 /// What [`Transcript::take`] took in.
 struct Taken {
@@ -1014,15 +1034,26 @@ struct Taken {
     context_usage: Option<commutator_proto::ContextUsage>,
     /// Only the newest entries so far; the rest follows.
     history_pending: bool,
+    /// Whether the chat has entries before the held ones, when the frame
+    /// says.
+    earlier: Option<bool>,
+    /// The page asked for came.
+    loaded_earlier: bool,
 }
 
 impl Transcript {
-    /// `WatchDocMessages` params for what's held now. An engine that doesn't
-    /// know an option sends the whole transcript, which works the same.
-    fn params(&self, chat: &str) -> Value {
-        let mut params = json!({ "chatId": chat, "partPatches": true });
+    /// `WatchDocMessages` params for what's held now: the chat's newest page,
+    /// or from the first held entry on; with `earlier`, a page before that
+    /// too. An engine that doesn't know an option sends the whole transcript,
+    /// which works the same.
+    fn params(&mut self, chat: &str, earlier: bool) -> Value {
+        self.asked_earlier = earlier;
+        let mut params = json!({ "chatId": chat, "partPatches": true, "page": PAGE_PARTS });
+        if earlier {
+            params["earlier"] = json!(true);
+        }
         if self.desynced {
-            // The whole of it, in one frame.
+            // The page whole, in one frame.
         } else if self.entries.is_empty() {
             params["openingTail"] = json!(true);
         } else {
@@ -1033,7 +1064,7 @@ impl Transcript {
     }
 
     /// Take one frame in. `None`: it didn't fit, nothing changed, and the next
-    /// [`Self::params`] ask for the whole transcript.
+    /// [`Self::params`] ask for it whole.
     fn take(&mut self, item: Value) -> Option<Taken> {
         let taken = self.apply(item);
         self.desynced = taken.is_none();
@@ -1043,6 +1074,8 @@ impl Transcript {
     fn apply(&mut self, item: Value) -> Option<Taken> {
         let history_pending = item["historyPending"] == true;
         let order = item["orderSum"].as_u64();
+        // (An engine that knows no pages sends all there is.)
+        let earlier = (item["since"] == true).then(|| item["earlier"].as_u64().unwrap_or(0) > 0);
         let update = serde_json::from_value::<TranscriptUpdate>(item).ok()?;
         let mut next = self.entries.clone();
         match update.frame {
@@ -1065,6 +1098,8 @@ impl Transcript {
             before: std::mem::replace(&mut self.entries, next),
             context_usage: update.context_usage,
             history_pending,
+            earlier,
+            loaded_earlier: earlier.is_some() && std::mem::take(&mut self.asked_earlier),
         })
     }
 }
@@ -1182,7 +1217,7 @@ mod tests {
             serde_json::from_value(params["known"].clone()).unwrap()
         };
         let mut held = Transcript::default();
-        assert_eq!(held.params("c")["openingTail"], true);
+        assert_eq!(held.params("c", false)["openingTail"], true);
 
         // A chat opens: its newest entries, then all of it.
         let mut whole: Vec<_> = (0..20).map(|i| entry(&i.to_string(), "text")).collect();
@@ -1194,7 +1229,7 @@ mod tests {
         assert!(!held.take(json!({ "reset": whole })).unwrap().history_pending);
 
         // Away, an old entry and the newest changed, and two came.
-        let params = held.params("c");
+        let params = held.params("c", false);
         assert!(params.get("openingTail").is_none());
         whole[3] = entry("3", "edited");
         whole[19] = entry("19", "grown");
@@ -1206,15 +1241,43 @@ mod tests {
         since["orderSum"] = json!(order_sum(whole.iter().map(|e| e.id.as_str())));
         held.take(since.clone()).unwrap();
         assert_eq!(held.entries, whole);
-        assert_eq!(known(&held.params("c")).len(), 22);
+        assert_eq!(known(&held.params("c", false)).len(), 22);
 
         // Rows in another order than the engine's: the whole transcript next,
         // then changes again.
         since["orderSum"] = json!(1);
         assert!(held.take(since).is_none());
         assert_eq!(held.entries, whole, "nothing taken");
-        assert_eq!(held.params("c"), json!({ "chatId": "c", "partPatches": true }));
+        assert_eq!(held.params("c", false), json!({ "chatId": "c", "partPatches": true, "page": PAGE_PARTS }));
         held.take(json!({ "reset": whole })).unwrap();
-        assert!(held.params("c").get("known").is_some());
+        assert!(held.params("c", false).get("known").is_some());
+    }
+
+    #[test]
+    fn a_page_before_the_held_one_is_loaded_once_it_came() {
+        let whole: Vec<_> = (0..9).map(|i| entry(&i.to_string(), "text")).collect();
+        let mut held = Transcript::default();
+        held.params("c", false);
+        let first = held.take(json!({ "reset": whole[6..], "since": true, "earlier": 6 })).unwrap();
+        assert_eq!((first.earlier, first.loaded_earlier), (Some(true), false));
+        assert_eq!(held.params("c", true)["earlier"], true);
+        // What changed among the newest may come ahead of it.
+        let tail = held.take(json!({ "reset": [whole[8]], "historyPending": true })).unwrap();
+        assert_eq!((tail.earlier, tail.loaded_earlier), (None, false));
+        let page = json!({
+            "upsert": [
+                { "after": null, "entry": whole[3] },
+                { "after": "3", "entry": whole[4] },
+                { "after": "4", "entry": whole[5] },
+            ],
+            "count": 6, "since": true, "earlier": 3,
+            "orderSum": order_sum(whole[3..].iter().map(|e| e.id.as_str())),
+        });
+        let page = held.take(page).unwrap();
+        assert_eq!((page.earlier, page.loaded_earlier), (Some(true), true));
+        assert_eq!(held.entries, whole[3..]);
+        // A live frame says nothing of it; an engine without pages has none.
+        assert_eq!(held.take(json!({ "reset": whole[3..] })).unwrap().earlier, None);
+        assert_eq!(held.take(json!({ "reset": whole, "since": true })).unwrap().earlier, Some(false));
     }
 }

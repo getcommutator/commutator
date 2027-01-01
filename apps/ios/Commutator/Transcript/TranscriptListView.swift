@@ -358,6 +358,8 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     private func reportDistance() {
         let distance = distanceFromBottom
         onDistanceFromBottom?(distance)
+        // Nearing the top of what's loaded: the page before it.
+        if current != nil, contentOffset.y + adjustedContentInset.top < bounds.height * 2 { engine.loadEarlier() }
         let movingDown = contentOffset.y > lastReportedY + 0.1
         lastReportedY = contentOffset.y
         if !following, !isTracking, isDecelerating, movingDown || distance <= 0, distance < 70 {
@@ -429,8 +431,14 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         var anchor: (key: UInt64, delta: CGFloat)?
         if !following, let old = current {
             let y = contentOffset.y + adjustedContentInset.top
-            if let i = old.indexAt(y: Float(max(0, y))), let p = old.placement(index: i) {
-                anchor = (p.key, contentOffset.y - CGFloat(p.y))
+            if let top = old.indexAt(y: Float(max(0, y))) {
+                // The first one still there: the "Loading earlier…" row on
+                // top goes once they land.
+                for i in top..<old.rowCount() {
+                    guard let p = old.placement(index: i), frame.indexOf(key: p.key) != nil else { continue }
+                    anchor = (p.key, contentOffset.y - CGFloat(p.y))
+                    break
+                }
             }
         }
         let old = current

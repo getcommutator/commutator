@@ -55,6 +55,8 @@ pub struct TranscriptInput {
     pub working: bool,
     pub working_since_ms: Option<i64>,
     pub streaming: bool,
+    /// The chat has entries before these, not loaded yet.
+    pub earlier: bool,
     /// The chats this workspace lists, for an agent message's sender: its
     /// live title and provider, and whether it opens.
     pub workspace: Option<Arc<commutator_client::workspace::WorkspaceSnapshot>>,
@@ -239,6 +241,7 @@ pub(crate) struct RowBuilder {
     entries: HashMap<String, EntryState>,
     pending: HashMap<String, (String, Arc<RowCore>)>,
     working: Option<Arc<RowCore>>,
+    earlier: Option<Arc<RowCore>>,
     pub expanded: HashSet<u64>,
     pub collapsed: HashSet<u64>,
     /// Per-tool inline detail overrides (row detail key → open).
@@ -265,6 +268,12 @@ impl RowBuilder {
         let mut live_entries: HashSet<&str> = HashSet::with_capacity(input.entries.len());
         let mut live_parts: HashSet<String> = HashSet::new();
         let mut prev_role: Option<MessageRole> = None;
+        // (Keyed by the entry it stands over: another one once a page lands.)
+        self.earlier = input.entries.first().filter(|_| input.earlier).map(|entry| {
+            let key = row_key(&format!("{}#earlier", entry.id));
+            self.earlier.take().filter(|row| row.key == key).unwrap_or_else(|| Arc::new(earlier_row(ctx, key)))
+        });
+        out.extend(self.earlier.clone().map(|core| Placed { core, gap: Gap::First }));
         for (i, entry) in input.entries.iter().enumerate() {
             live_entries.insert(entry.id.as_str());
             let first = out.is_empty();
@@ -1151,6 +1160,22 @@ fn chat_caption(ctx: &mut Ctx, lead: &str, title: &str, harness: Option<&str>, o
         badges: Vec::new(),
         marks: vec![(1, icon)],
         math: Vec::new(),
+    }
+}
+
+/// Over the first loaded entry of a chat that has earlier ones.
+fn earlier_row(ctx: &mut Ctx, key: u64) -> RowCore {
+    let (size, lh) = TYPE.small;
+    let style = ctx.typo.style(Family::Sans, Weight::Regular, false, size);
+    let lh = ctx.typo.px(lh);
+    let text = prepare_plain(ctx, "Loading earlier messages…", style, lh, ColorRole::TextTertiary, WhiteSpace::Pre);
+    RowCore {
+        key,
+        version: next_version(),
+        kind: RowKind::Chip,
+        entry_id: Arc::from(""),
+        content: Content::Caption { text, pending: false },
+        copy_text: String::new(),
     }
 }
 

@@ -2866,16 +2866,19 @@ fn doc_messages_stream(
     doc: std::sync::Arc<commutator_doc::SessionDoc>,
     options: commutator_doc::DiffOptions,
 ) -> BoxStream<'static, serde_json::Value> {
-    doc_messages_stream_from(rx, doc, options, None)
+    doc_messages_stream_from(rx, doc, options, None, None)
 }
 
 /// [`doc_messages_stream`], from `start` (a transcript the reader already
-/// has, and its opening cutoff) when given: deltas from it, no reset.
+/// has, and its opening cutoff) when given: deltas from it, no reset. With a
+/// `floor`, only of the entries from that one on; if it goes, the stream ends
+/// (the reader asks again from what it holds).
 fn doc_messages_stream_from(
     rx: watch::Receiver<crate::doc_host::TranscriptSnapshot>,
     doc: std::sync::Arc<commutator_doc::SessionDoc>,
     options: commutator_doc::DiffOptions,
     start: Option<(crate::doc_host::TranscriptSnapshot, commutator_doc::TranscriptBaseline)>,
+    floor: Option<String>,
 ) -> BoxStream<'static, serde_json::Value> {
     use commutator_doc::transcript_delta::{TranscriptFrame, diff_transcript_with};
     let (prev, baseline) = match start {
@@ -2884,8 +2887,8 @@ fn doc_messages_stream_from(
     };
     let usage = prev.as_ref().map(|_| (doc.context_usage(), doc.prompt_suggestion()));
     futures::stream::unfold(
-        (rx, prev, doc, usage.unwrap_or_default(), baseline),
-        move |(mut rx, mut prev, doc, mut previous_usage, mut opening_baseline)| async move {
+        (rx, prev, doc, usage.unwrap_or_default(), baseline, floor),
+        move |(mut rx, mut prev, doc, mut previous_usage, mut opening_baseline, floor)| async move {
             loop {
                 if prev.is_some() {
                     rx.changed().await.ok()?;
@@ -2895,7 +2898,11 @@ fn doc_messages_stream_from(
                 let current = rx.borrow_and_update().clone();
                 let frame = match prev.as_ref() {
                     None => TranscriptFrame::reset(&current.entries),
-                    Some(prev) => diff_transcript_with(&prev.entries, &current.entries, options),
+                    Some(prev) => diff_transcript_with(
+                        entries_from(&prev.entries, floor.as_deref())?,
+                        entries_from(&current.entries, floor.as_deref())?,
+                        options,
+                    ),
                 };
                 let replay_baseline = match prev.as_ref() {
                     None => {
@@ -2940,11 +2947,65 @@ fn doc_messages_stream_from(
                     replay_baseline,
                 })
                 .ok()?;
-                return Some((value, (rx, prev, doc, previous_usage, opening_baseline)));
+                return Some((value, (rx, prev, doc, previous_usage, opening_baseline, floor)));
             }
         },
     )
     .boxed()
+}
+
+/// `entries` from the one named `floor` on (all of them without one). `None`:
+/// it isn't there.
+fn entries_from<'a>(
+    entries: &'a [std::sync::Arc<commutator_doc::SessionMessageEntry>],
+    floor: Option<&str>,
+) -> Option<&'a [std::sync::Arc<commutator_doc::SessionMessageEntry>]> {
+    let Some(floor) = floor else { return Some(entries) };
+    entries.iter().position(|e| e.id == floor).map(|at| &entries[at..])
+}
+
+/// A reader that holds the transcript's newest part only, and reads back from
+/// there a page at a time as its person scrolls up (`page`, `earlier`).
+#[derive(Clone, Copy)]
+struct Paging {
+    /// About how many parts a page holds: whole entries, as many as fit.
+    parts: usize,
+    /// Another page before what it holds.
+    earlier: bool,
+    /// It has no rows: its first paint may come ahead of the page. (One that
+    /// lost track asks with nothing `known` too, but still has its rows, and
+    /// would take a tail into them.)
+    opening: bool,
+}
+
+/// How many entries past a page's first one it reaches for the prompt that
+/// started that turn.
+const PAGE_PROMPT_REACH: usize = 8;
+
+impl Paging {
+    /// Where the page that ends before `end` starts: at least one entry, and
+    /// with the prompt its first reply answers.
+    fn start(self, entries: &[std::sync::Arc<commutator_doc::SessionMessageEntry>], end: usize) -> usize {
+        let mut start = end;
+        let mut held = 0;
+        while start > 0 {
+            held += entries[start - 1].parts.len().max(1);
+            if start < end && held > self.parts {
+                break;
+            }
+            start -= 1;
+        }
+        Self::prompt(entries, start)
+    }
+
+    /// The prompt that started the turn of the entry at `start`, or `start`
+    /// when it isn't near.
+    fn prompt(entries: &[std::sync::Arc<commutator_doc::SessionMessageEntry>], start: usize) -> usize {
+        (start.saturating_sub(PAGE_PROMPT_REACH)..=start)
+            .rev()
+            .find(|&at| entries.get(at).is_some_and(|e| e.role == commutator_doc::MessageRole::User))
+            .unwrap_or(start)
+    }
 }
 
 /// A slice of the transcript as frames, for a reader that isn't showing the
@@ -3008,6 +3069,8 @@ async fn windowed_doc_messages_stream(
 /// transcript (`since_doc_messages_stream`), and the parts they may hold.
 const SINCE_TAIL_ENTRIES: usize = 48;
 const SINCE_TAIL_PARTS: usize = 2_048;
+/// The parts a chat's first paint reads.
+const OPENING_TAIL_PARTS: usize = 128;
 
 /// For a reader that holds the transcript as `known`: one `since` frame of
 /// what changed from it (a reset only when that's most of it), then deltas
@@ -3022,15 +3085,27 @@ const SINCE_TAIL_PARTS: usize = 2_048;
 /// there changed. The `since` frame then counts from the rows as the reader
 /// holds them after that. Every app that sends `known` takes the two frames
 /// so: it applied an opening tail to held rows before it sent `known`.
+///
+/// With `page`, the transcript is only its newest part: from the first entry
+/// the reader holds (or a page back from the end), and with `earlier` from a
+/// page before that. The `since` frame says how many entries are left before
+/// it (`earlier`). Such a reader may hold nothing yet: it's sent the newest
+/// entries the same way.
 async fn since_doc_messages_stream(
     host: crate::doc_host::DocHost,
     chat_id: String,
     options: commutator_doc::DiffOptions,
     known: Vec<(String, u64)>,
+    page: Option<Paging>,
 ) -> Result<BoxStream<'static, serde_json::Value>, RpcError> {
     let (preview, handle, known) = match tokio::task::spawn_blocking(move || {
         let handle = host.open(&chat_id)?;
         let tail = match handle.transcript_is_long() {
+            true if known.is_empty() && page.is_some() => match page.is_some_and(|p| p.opening) {
+                // (Cut to fit: the `since` frame brings its first entry whole.)
+                true => handle.doc().read_opening_tail(OPENING_TAIL_PARTS)?,
+                false => Vec::new(),
+            },
             true => handle.doc().read_newest_entries(SINCE_TAIL_ENTRIES, SINCE_TAIL_PARTS)?,
             false => Vec::new(),
         };
@@ -3038,7 +3113,7 @@ async fn since_doc_messages_stream(
         // (A short chat, or nothing changed among its newest: the `since`
         // frame at once.)
         if changed.is_empty() {
-            return since_stream(&handle, options, &known).map(Err);
+            return since_stream(&handle, options, &known, page).map(Err);
         }
         let mut preview = serde_json::to_value(commutator_doc::TranscriptUpdate {
             frame: commutator_doc::TranscriptFrame::reset(&changed),
@@ -3059,7 +3134,7 @@ async fn since_doc_messages_stream(
     };
     // The whole read on the next poll, as the opening tail's is.
     let rest = futures::stream::once(async move {
-        match tokio::task::spawn_blocking(move || since_stream(&handle, options, &known)).await {
+        match tokio::task::spawn_blocking(move || since_stream(&handle, options, &known, page)).await {
             Ok(Ok(stream)) => stream,
             Ok(Err(error)) => {
                 tracing::warn!(%error, "transcript since failed");
@@ -3081,16 +3156,44 @@ fn since_stream(
     handle: &crate::doc_host::ChatDocHandle,
     options: commutator_doc::DiffOptions,
     known: &[(String, u64)],
+    page: Option<Paging>,
 ) -> Result<BoxStream<'static, serde_json::Value>, crate::EngineError> {
-    let (rx, doc, first, start) = {
+    let (rx, doc, first, start, floor) = {
         let rx = handle.watch_messages();
         // As the doc is now, not as last published (a commit's publish may
         // be on its way): what's changed is measured from this. Cheap: the
         // doc reads only the entries changed since its last read.
         handle.publish_messages();
         let current = rx.borrow().clone();
-        let baseline = commutator_doc::TranscriptBaseline::capture(&current.entries);
-        let frame = commutator_doc::delta_from_known(known, &current.entries);
+        let all = &current.entries[..];
+        // What the reader held from, and what it holds from after this.
+        let (held, from) = page.map_or((0, 0), |page| {
+            let newest = page.start(all, all.len());
+            let held = known
+                .first()
+                .and_then(|(id, _)| all.iter().position(|e| e.id == *id))
+                .map_or(newest, |at| at.min(newest));
+            // (An opening tail may begin with a reply, before the page does.)
+            (held, if page.earlier { page.start(all, held) } else { Paging::prompt(all, held) })
+        });
+        let entries = &all[from..];
+        let baseline = commutator_doc::TranscriptBaseline::capture(entries);
+        let frame = match commutator_doc::delta_from_known(known, &all[held..]) {
+            commutator_doc::TranscriptFrame::Delta { mut upsert, append, remove, parts, count }
+                if !known.is_empty() =>
+            {
+                // A page before what's held: in front of it, once it's as it
+                // should be.
+                upsert.extend((from..held).map(|at| commutator_doc::TranscriptUpsert {
+                    after: (at > from).then(|| all[at - 1].id.clone()),
+                    entry: (*all[at]).clone(),
+                }));
+                let count = count + held - from;
+                commutator_doc::TranscriptFrame::Delta { upsert, append, remove, parts, count }
+            }
+            // (Nothing held, or most of it changed.)
+            _ => commutator_doc::TranscriptFrame::reset(entries),
+        };
         // What the frame carries is history, not a reply arriving: its
         // cutoff, only for what it carries (the reader's rows have theirs).
         let sent = match &frame {
@@ -3110,12 +3213,16 @@ fn since_stream(
         first["since"] = serde_json::Value::Bool(true);
         // The order the reader must now hold its rows in (it checks).
         first["orderSum"] = serde_json::json!(commutator_doc::order_sum(
-            current.entries.iter().map(|e| e.id.as_str())
+            entries.iter().map(|e| e.id.as_str())
         ));
-        (rx, handle.doc_arc(), first, (current, baseline))
+        if page.is_some() {
+            first["earlier"] = from.into();
+        }
+        let floor = (from > 0).then(|| entries[0].id.clone());
+        (rx, handle.doc_arc(), first, (current.clone(), baseline), floor)
     };
     Ok(futures::stream::once(async move { first })
-        .chain(doc_messages_stream_from(rx, doc, options, Some(start)))
+        .chain(doc_messages_stream_from(rx, doc, options, Some(start), floor))
         .boxed())
 }
 
@@ -3128,7 +3235,7 @@ async fn opening_doc_messages_stream(
 ) -> Result<BoxStream<'static, serde_json::Value>, RpcError> {
     let (handle, preview) = tokio::task::spawn_blocking(move || {
         let handle = host.open(&chat_id)?;
-        let entries = handle.doc().read_opening_tail(128)?;
+        let entries = handle.doc().read_opening_tail(OPENING_TAIL_PARTS)?;
         let mut preview = serde_json::to_value(commutator_doc::TranscriptUpdate {
             frame: commutator_doc::TranscriptFrame::reset(&entries),
             context_usage: handle.doc().context_usage(),
@@ -3815,6 +3922,12 @@ impl RpcService for EngineRpc {
                     .map(|v| serde_json::from_value::<Vec<(String, u64)>>(v.clone()))
                     .transpose()
                     .map_err(|e| RpcError::BadParams(e.to_string()))?;
+                // Its newest part only, and a page before it when asked.
+                let page = params.get("page").and_then(|v| v.as_u64()).map(|parts| Paging {
+                    parts: parts.max(1) as usize,
+                    earlier: params.get("earlier").and_then(|v| v.as_bool()).unwrap_or(false),
+                    opening: opening_tail,
+                });
                 let p: ChatParams = parse_params(params)?;
                 // Someone reading the chat (this device's app, or another
                 // device) keeps its parked agent for the longer idle window:
@@ -3840,8 +3953,9 @@ impl RpcService for EngineRpc {
                 // discardable) even when the chat is archived; the guard lives
                 // exactly as long as the stream.
                 let interest = self.diff_sync.retain_chat(&p.chat_id);
-                let stream = if let Some(known) = known {
-                    since_doc_messages_stream(self.doc_host.clone(), p.chat_id, options, known).await?
+                let stream = if known.is_some() || page.is_some() {
+                    let known = known.unwrap_or_default();
+                    since_doc_messages_stream(self.doc_host.clone(), p.chat_id, options, known, page).await?
                 } else if opening_tail {
                     opening_doc_messages_stream(self.doc_host.clone(), p.chat_id, options).await?
                 } else {
@@ -6847,7 +6961,7 @@ mod tests {
             .collect();
         // While it was away: one more message.
         handle.write_user_message("away", "while away", 400).unwrap();
-        let mut stream = since_doc_messages_stream(host.clone(), "kept".into(), Default::default(), known)
+        let mut stream = since_doc_messages_stream(host.clone(), "kept".into(), Default::default(), known, None)
             .await
             .unwrap();
         let first = stream.next().await.unwrap();
@@ -7542,7 +7656,7 @@ mod cold_open_tests {
         let options = commutator_doc::DiffOptions { part_patches: true };
         let mut stream = tokio::time::timeout(
             Duration::from_secs(5),
-            since_doc_messages_stream(host.clone(), chat.into(), options, known.clone()),
+            since_doc_messages_stream(host.clone(), chat.into(), options, known.clone(), None),
         )
         .await
         .expect("the first frame mustn't wait on the whole read")
@@ -7592,13 +7706,88 @@ mod cold_open_tests {
         let mut known: Vec<(String, u64)> =
             rows.iter().map(|e| (e.id.clone(), commutator_doc::entry_sum_of(e))).collect();
         known[11].1 = 0;
-        let mut again = since_doc_messages_stream(host.clone(), chat.into(), options, known).await.unwrap();
+        let mut again = since_doc_messages_stream(host.clone(), chat.into(), options, known, None).await.unwrap();
         let first = again.next().await.unwrap();
         assert_eq!(first["since"], true);
         assert!(first.get("historyPending").is_none());
         assert_eq!(first["upsert"][0]["entry"]["id"], whole[11].id.as_str());
         drop(again);
         drop(handle);
+        host.shutdown_workers().await;
+    }
+
+    /// A phone reads a long chat from its end, a page at a time: the newest
+    /// page first, then a page before it per ask (what it holds isn't sent
+    /// again), live deltas of what it holds in between. Its rows end as the
+    /// transcript.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_paging_reader_holds_the_newest_and_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(commutator_sync::DocsStore::open(dir.path()).unwrap());
+        let chat = "long";
+        store_synthetic_chat(&store, chat, 400);
+        let host = new_host(&store);
+        let handle = host.open(chat).unwrap();
+        let options = commutator_doc::DiffOptions { part_patches: true };
+        let ask = |rows: &[SessionMessageEntry], earlier, opening| {
+            let known = rows.iter().map(|e| (e.id.clone(), commutator_doc::entry_sum_of(e))).collect();
+            let page = Paging { parts: 128, earlier, opening };
+            since_doc_messages_stream(host.clone(), chat.into(), options, known, Some(page))
+        };
+        let take = |rows: &mut Vec<SessionMessageEntry>, frame: serde_json::Value| {
+            let update: commutator_doc::TranscriptUpdate = serde_json::from_value(frame).unwrap();
+            commutator_doc::apply_transcript_frame(rows, update.frame).unwrap();
+        };
+        let whole = || handle.doc().read_entries().unwrap();
+        let mut rows = Vec::new();
+
+        // Opened: the first paint, then the page whole.
+        let mut stream = ask(&rows, false, true).await.unwrap();
+        let preview = stream.next().await.unwrap();
+        assert_eq!(preview["historyPending"], true);
+        take(&mut rows, preview);
+        let first = stream.next().await.unwrap();
+        assert_eq!(first["since"], true);
+        let mut earlier = first["earlier"].as_u64().unwrap() as usize;
+        take(&mut rows, first);
+        assert!(rows.len() < 60, "a page, not the chat: {}", rows.len());
+        assert_eq!(rows[0].role, MessageRole::User, "with the turn's prompt");
+        assert_eq!(rows, whole()[earlier..]);
+
+        // Live, from what it holds.
+        handle.write_user_message("live", "after", 1).unwrap();
+        take(&mut rows, stream.next().await.unwrap());
+        assert_eq!(rows, whole()[earlier..]);
+
+        // It lost track: the page again, and no tail before it.
+        let mut again = ask(&[], false, false).await.unwrap();
+        let frame = again.next().await.unwrap();
+        assert!(frame.get("historyPending").is_none());
+        assert!(frame.get("reset").is_some());
+        drop(again);
+
+        // Back to the start, a page at a time.
+        let mut pages = 0;
+        while earlier > 0 {
+            let held = rows.len();
+            stream = ask(&rows, true, false).await.unwrap();
+            let frame = stream.next().await.unwrap();
+            let before = earlier;
+            earlier = frame["earlier"].as_u64().unwrap() as usize;
+            assert!(earlier < before);
+            assert_eq!(frame["upsert"].as_array().unwrap().len(), before - earlier, "only the page");
+            let order = frame["orderSum"].as_u64();
+            take(&mut rows, frame);
+            assert_eq!(rows.len(), held + before - earlier);
+            assert_eq!(rows, whole()[earlier..]);
+            assert_eq!(order, Some(commutator_doc::order_sum(rows.iter().map(|e| e.id.as_str()))));
+            pages += 1;
+        }
+        assert!(pages > 3);
+        handle.write_user_message("last", "after", 2).unwrap();
+        take(&mut rows, stream.next().await.unwrap());
+        assert_eq!(rows, whole());
+        drop((stream, handle));
         host.shutdown_workers().await;
     }
 
@@ -7663,7 +7852,7 @@ mod cold_open_tests {
                         // Viewed a moment ago: open, its reader gone, its
                         // read cache kept.
                         let mut viewed =
-                            since_doc_messages_stream(host.clone(), chat.into(), options, known.clone())
+                            since_doc_messages_stream(host.clone(), chat.into(), options, known.clone(), None)
                                 .await
                                 .unwrap();
                         while let Some(frame) = viewed.next().await {
@@ -7676,7 +7865,7 @@ mod cold_open_tests {
                     let mut stream = if scenario.starts_with("(a)") {
                         opening_doc_messages_stream(host.clone(), chat.into(), options).await.unwrap()
                     } else {
-                        since_doc_messages_stream(host.clone(), chat.into(), options, known.clone())
+                        since_doc_messages_stream(host.clone(), chat.into(), options, known.clone(), None)
                             .await
                             .unwrap()
                     };

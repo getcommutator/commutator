@@ -67,6 +67,29 @@ fn transcript(turns: usize) -> TranscriptInput {
     debug_input(entries, false)
 }
 
+/// A chat with more before its loaded entries says so on top; a page landing
+/// keeps the rows there were, by key, and the row goes with the last one.
+#[test]
+fn a_chat_with_earlier_messages_says_so_on_top() {
+    let mut w = worker(393.0);
+    let whole = transcript(4);
+    let from = |at: usize| TranscriptInput { entries: whole.entries[at..].to_vec(), earlier: at > 0, ..Default::default() };
+    let keys = |f: &LayoutFrame| (0..f.row_count()).map(|i| f.placement(i).unwrap().key).collect::<Vec<_>>();
+    w.input = from(4);
+    let newest = w.pass();
+    assert_eq!(newest.display(0).unwrap().text, "Loading earlier messages…");
+    assert_eq!(newest.placement(0).unwrap().version, w.pass().placement(0).unwrap().version, "kept between passes");
+    w.input = from(2);
+    let page = w.pass();
+    assert_eq!(page.display(0).unwrap().text, "Loading earlier messages…");
+    assert!(keys(&page).ends_with(&keys(&newest)[1..]));
+    assert_ne!(keys(&page)[0], keys(&newest)[0], "not a row to keep one's place by");
+    w.input = from(0);
+    let all = w.pass();
+    assert!(keys(&all).ends_with(&keys(&page)[1..]));
+    assert_eq!(all.placement(0).unwrap().kind, RowKind::User);
+}
+
 #[test]
 fn paint_matches_measure_at_many_widths() {
     for width in [280.0, 320.0, 375.0, 393.0, 430.0, 744.0, 1024.0] {
@@ -786,7 +809,7 @@ fn bench_layout_passes() {
             continuation_of: None,
             duration_ms: None,
         }));
-        w.input = TranscriptInput { entries: e, pending: vec![], working: true, working_since_ms: None, streaming: true, workspace: None, root: None };
+        w.input = TranscriptInput { entries: e, pending: vec![], working: true, working_since_ms: None, streaming: true, ..Default::default() };
         let t = Instant::now();
         w.pass();
         total += t.elapsed();

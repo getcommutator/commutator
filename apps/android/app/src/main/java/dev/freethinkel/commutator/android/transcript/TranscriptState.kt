@@ -138,8 +138,15 @@ class TranscriptState {
         val first = old == null || old.rowCount() == 0u
         var anchor: Pair<ULong, Float>? = null
         if (!following && old != null) {
-            old.indexAt(max(0f, offset))?.let { i ->
-                old.placement(i)?.let { p -> anchor = p.key to (offset - p.y) }
+            old.indexAt(max(0f, offset))?.let { top ->
+                // The first one still there: the "Loading earlier…" row on
+                // top goes once they land.
+                for (i in top until old.rowCount()) {
+                    val p = old.placement(i) ?: continue
+                    if (new.indexOf(p.key) == null) continue
+                    anchor = p.key to (offset - p.y)
+                    break
+                }
             }
         }
         queuedTurn?.let { before ->
@@ -169,6 +176,12 @@ class TranscriptState {
                 new.indexOf(key)?.let { i -> new.placement(i)?.let { p -> offset = (p.y + delta).coerceIn(0f, maxOffset) } }
             }
         }
+        loadEarlier()
+    }
+
+    /** Nearing the top of what's loaded: the page before it. */
+    private fun loadEarlier() {
+        if (!closed && viewport > 0f && offset < viewport * 2) engine.loadEarlier()
     }
 
     // ── Row motion ────────────────────────────────────────────────────────
@@ -214,6 +227,7 @@ class TranscriptState {
         offset = (offset + delta).coerceIn(0f, maxOffset)
         // Momentum carrying the list back into the last 70dp re-latches follow.
         if (!following && !dragging && delta > 0 && distanceFromBottom < 70f) following = true
+        loadEarlier()
         return offset - before
     }
 

@@ -409,6 +409,8 @@ pub struct TranscriptView {
     watch: Mutex<Option<commutator_client::SnapshotWatch>>,
     /// A subagent's transcript being followed instead.
     subagent: Mutex<Option<crate::client_ffi::companions::SubagentFollow>>,
+    /// The attached chat, to load its earlier messages.
+    session: Mutex<Option<commutator_client::SessionHandle>>,
     visuals: Arc<crate::visual::VisualHub>,
 }
 
@@ -424,6 +426,7 @@ impl commutator_client::SubagentSink for SubagentInput {
             working: live,
             working_since_ms: None,
             streaming: live,
+            earlier: false,
             workspace: None,
             root: None,
         };
@@ -462,6 +465,7 @@ impl TranscriptView {
             shared,
             watch: Mutex::new(None),
             subagent: Mutex::new(None),
+            session: Mutex::new(None),
             visuals,
         })
     }
@@ -505,13 +509,23 @@ impl TranscriptView {
                 working: snap.working,
                 working_since_ms: snap.working_since_ms,
                 streaming: snap.streaming,
+                earlier: snap.earlier,
                 workspace: Some(workspace.client().workspace()),
                 root: root.clone(),
             };
             let _ = tx.lock().unwrap().send(Msg::Input(input));
         });
         *self.watch.lock().unwrap() = Some(guard);
+        *self.session.lock().unwrap() = Some(handle);
         true
+    }
+
+    /// The view nears the top: load the messages before the first one here,
+    /// if there are any and they aren't on their way (call freely).
+    pub fn load_earlier(&self) {
+        if let Some(session) = self.session.lock().unwrap().as_ref() {
+            session.load_earlier();
+        }
     }
 
     /// Follow a subagent's transcript, read-only: `doc_id` (spawned in
@@ -566,6 +580,7 @@ impl TranscriptView {
 
     pub fn close(&self) {
         self.watch.lock().unwrap().take();
+        self.session.lock().unwrap().take();
         self.subagent.lock().unwrap().take();
         self.visuals.shutdown();
         self.send(Msg::Shutdown);
@@ -614,6 +629,7 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
         working,
         working_since_ms: None,
         streaming: working,
+        earlier: false,
         workspace: None,
         root: None,
     }

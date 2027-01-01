@@ -441,6 +441,77 @@ fn a_reconnect_does_not_send_the_chat_again() {
     drop(engine_rt);
 }
 
+/// A phone opens a long chat with its newest page alone, and loads the rest a
+/// page at a time as its person scrolls up, in order; what's loaded stays
+/// through a reconnect.
+#[test]
+fn a_long_chat_opens_with_its_newest_page_and_loads_back() {
+    let engine_dir = tempfile::tempdir().unwrap();
+    let (phone_dir, desktop_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let port = free_port();
+    const TURNS: usize = 150;
+    const LONG: usize = 10_000;
+    let text = |i: usize| format!("{i}:{}", " long".repeat(LONG / 5));
+
+    let engine_rt = start_engine(engine_dir.path(), port);
+    let desktop = connect(desktop_dir.path(), engine_dir.path(), port);
+    let host = engine_device(&desktop);
+    let chat = mock_chat(&desktop, &host, "Long");
+    let session = desktop.open_session(&chat).unwrap();
+    for i in 0..TURNS {
+        let sent = session.send(SendRequest::text(text(i))).unwrap();
+        let SendOutcome::Started { message_id } = sent else { panic!("an idle chat starts a turn: {sent:?}") };
+        wait_for("the turn", Duration::from_secs(30), || {
+            engine_message(&session, &message_id).is_some()
+                && !session.composer().live.turn_running
+                && session.snapshot().transcript().last().is_some_and(|e| {
+                    e.message.role == MessageRole::Assistant && !e.is_streaming()
+                })
+        });
+    }
+
+    let meter = Meter::before(port);
+    let phone = connect(phone_dir.path(), engine_dir.path(), meter.port);
+    wait_for("the chat on the phone", Duration::from_secs(30), || phone.workspace().session(&chat).is_some());
+    let before = meter.received();
+    let opened = phone.open_session(&chat).unwrap();
+    let asked = || -> Vec<String> {
+        opened
+            .snapshot()
+            .transcript()
+            .iter()
+            .filter(|e| e.message.role == MessageRole::User)
+            .map(|e| format!("{:?}", e.message.parts))
+            .collect()
+    };
+    wait_for("the newest page", Duration::from_secs(30), || opened.snapshot().earlier);
+    let held = asked().len();
+    assert!(held < TURNS, "{held} turns at once");
+    let cost = meter.received() - before;
+    assert!(cost < TURNS * LONG, "{cost} bytes to open");
+
+    while opened.snapshot().earlier {
+        let held = asked().len();
+        opened.load_earlier();
+        opened.load_earlier();
+        wait_for("the page before", Duration::from_secs(30), || asked().len() > held);
+    }
+    let all = asked();
+    assert_eq!(all.len(), TURNS);
+    let misplaced = (0..TURNS).find(|&i| !all[i].contains(&format!("\"{}\"", text(i))));
+    assert_eq!(misplaced, None, "in order");
+    meter.cut();
+    desktop.rename_session(&chat, "Renamed").unwrap();
+    wait_for("the reconnect", Duration::from_secs(30), || {
+        phone.workspace().session(&chat).is_some_and(|row| &*row.title == "Renamed")
+    });
+    assert_eq!(asked(), all);
+
+    phone.shutdown();
+    desktop.shutdown();
+    drop(engine_rt);
+}
+
 /// A change in one chat sends that chat, not the whole list, to a phone.
 #[test]
 fn a_changed_chat_does_not_send_the_whole_list() {

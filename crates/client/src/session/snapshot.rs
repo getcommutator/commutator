@@ -107,6 +107,8 @@ pub struct SessionSnapshot {
     /// Content is present (local snapshot loaded or first sync landed). False
     /// = show a loader, not an empty chat.
     pub hydrated: bool,
+    /// The chat has entries before these: `SessionHandle::load_earlier`.
+    pub earlier: bool,
     pub delta: SnapshotDelta,
     pub(crate) index: Arc<HashMap<String, usize>>,
 }

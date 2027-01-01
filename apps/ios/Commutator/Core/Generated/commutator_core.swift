@@ -5274,6 +5274,12 @@ public protocol TranscriptViewProtocol: AnyObject, Sendable {
     func frame()  -> LayoutFrame
     
     /**
+     * The view nears the top: load the messages before the first one here,
+     * if there are any and they aren't on their way (call freely).
+     */
+    func loadEarlier() 
+    
+    /**
      * Feed markdown fixtures directly (demo screens, benchmarks, tests).
      */
     func setDebugEntries(entries: [DebugEntry], working: Bool) 
@@ -5425,6 +5431,18 @@ open func frame() -> LayoutFrame  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * The view nears the top: load the messages before the first one here,
+     * if there are any and they aren't on their way (call freely).
+     */
+open func loadEarlier()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_commutator_mobile_fn_method_transcriptview_load_earlier(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -25493,6 +25511,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_transcriptview_frame() != 61306) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_commutator_mobile_checksum_method_transcriptview_load_earlier() != 18908) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_commutator_mobile_checksum_method_transcriptview_set_debug_entries() != 23052) {

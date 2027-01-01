@@ -187,6 +187,8 @@ struct CoreState {
     last_submitted: Option<String>,
     transfer_progress: Option<f64>,
     hydrated: bool,
+    /// The chat has entries before the ones held here.
+    earlier: bool,
     transcript_revision: u64,
     composer_revision: u64,
 }
@@ -209,6 +211,10 @@ pub(crate) struct SessionCore {
     /// under it, so an older read can't land after a newer one.
     recompute_gate: Mutex<()>,
     view_attached: AtomicBool,
+    /// A page before the held entries is wanted ([`Self::load_earlier`]), and
+    /// its waker.
+    loading_earlier: AtomicBool,
+    load_earlier_wake: Arc<tokio::sync::Notify>,
     /// The guest link watch, while a view is attached.
     guest_watch: Mutex<Option<tokio_util::sync::CancellationToken>>,
     /// Last open/attach/detach (warm-set eviction order).
@@ -258,6 +264,7 @@ impl SessionCore {
                 last_submitted: None,
                 transfer_progress: None,
                 hydrated: false,
+                earlier: false,
                 transcript_revision: 0,
                 composer_revision: 0,
             }),
@@ -265,6 +272,8 @@ impl SessionCore {
             composer: RwLock::new(composer),
             recompute_gate: Mutex::new(()),
             view_attached: AtomicBool::new(false),
+            loading_earlier: AtomicBool::new(false),
+            load_earlier_wake: Arc::default(),
             guest_watch: Mutex::new(None),
             touched_ms: std::sync::atomic::AtomicI64::new(now_ms()),
         });
@@ -306,6 +315,30 @@ impl SessionCore {
 
     pub(crate) fn set_hydrated(&self) {
         lock(&self.state).hydrated = true;
+    }
+
+    pub(crate) fn set_earlier(&self, earlier: bool) {
+        lock(&self.state).earlier = earlier;
+    }
+
+    /// Ask for the page before the held entries, if there's one and it isn't
+    /// on its way. Cheap: the transcript calls it as it scrolls.
+    fn load_earlier(&self) {
+        if self.snapshot().earlier && !self.loading_earlier.swap(true, Ordering::AcqRel) {
+            self.load_earlier_wake.notify_one();
+        }
+    }
+
+    pub(crate) fn loading_earlier(&self) -> bool {
+        self.loading_earlier.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn loaded_earlier(&self) {
+        self.loading_earlier.store(false, Ordering::Release);
+    }
+
+    pub(crate) fn load_earlier_wake(&self) -> Arc<tokio::sync::Notify> {
+        self.load_earlier_wake.clone()
     }
 
     /// Serialized doc write, then an incremental refresh.
@@ -393,7 +426,7 @@ impl SessionCore {
             let live_changed = previous.working != live.working
                 || previous.working_since_ms != live.working_since_ms
                 || previous.hydrated != st.hydrated
-;
+                || previous.earlier != st.earlier;
             if change.is_some()
                 || echoes_changed
                 || dirty.meta
@@ -940,6 +973,7 @@ fn build_snapshot(
         pending: st.pending.clone(),
         context_usage: st.context_usage,
         hydrated: st.hydrated,
+        earlier: st.earlier,
         delta: SnapshotDelta::default(),
         index: Arc::new(index),
     };
@@ -1023,6 +1057,12 @@ impl SessionHandle {
 
     pub fn composer(&self) -> Arc<ComposerState> {
         self.core.composer()
+    }
+
+    /// The transcript's view nears the top: load the page before it, when the
+    /// snapshot says there's one (`earlier`). Nothing while one is coming.
+    pub fn load_earlier(&self) {
+        self.core.load_earlier();
     }
 
     /// Tell the client whether a transcript view is on screen (marks seen on
