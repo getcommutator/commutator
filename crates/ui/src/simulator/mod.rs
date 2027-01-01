@@ -3,7 +3,13 @@
 //! stops watching it.
 
 #[cfg(target_os = "macos")]
+mod body;
+#[cfg(target_os = "macos")]
 mod device;
+#[cfg(target_os = "macos")]
+mod motion;
+#[cfg(target_os = "macos")]
+mod scene;
 #[cfg(target_os = "macos")]
 mod view;
 

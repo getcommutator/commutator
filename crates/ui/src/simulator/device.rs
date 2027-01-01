@@ -17,7 +17,7 @@ use std::{
     process::{Command, Stdio},
     ptr,
     sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use block2::{ManualBlockEncoding, RcBlock};
@@ -25,9 +25,12 @@ use core_foundation::base::TCFType as _;
 use core_video::pixel_buffer::{CVPixelBuffer, CVPixelBufferRef};
 use objc2::{
     rc::{Retained, autoreleasepool},
-    runtime::{AnyClass, AnyObject, Bool, Sel},
+    runtime::{AnyClass, AnyObject, Bool, ProtocolObject, Sel},
 };
 use objc2_foundation::{NSString, NSUUID};
+use objc2_metal::{MTLDevice, MTLTexture, MTLTextureDescriptor};
+
+use super::body::Body;
 
 type Id = *mut AnyObject;
 
@@ -279,6 +282,152 @@ pub fn boot(dir: &Path, udid: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `simctl <verb> <device> <args>`.
+pub fn simctl(dir: &Path, udid: &str, verb: &str, args: &[&str], input: Option<&str>) -> Result<String, String> {
+    xcrun(dir, &[&["simctl", verb, udid], args].concat(), input)
+}
+
+/// An app on the device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct App {
+    pub id: String,
+    pub name: String,
+    /// Not one of iOS's own.
+    pub added: bool,
+}
+
+/// The device's apps, the added ones first.
+pub fn apps(dir: &Path, udid: &str) -> Result<Vec<App>, String> {
+    let list = simctl(dir, udid, "listapps", &[], None)?;
+    // It prints an old-style property list.
+    let mut child = Command::new("/usr/bin/plutil")
+        .args(["-convert", "json", "-o", "-", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Couldn't run plutil: {e}"))?;
+    let stdin = child.stdin.take();
+    let written = std::thread::spawn(move || stdin.map(|mut stdin| stdin.write_all(list.as_bytes())));
+    let output = child.wait_with_output().map_err(|e| format!("Couldn't run plutil: {e}"))?;
+    let _ = written.join();
+    parse_apps(&output.stdout)
+}
+
+fn parse_apps(json: &[u8]) -> Result<Vec<App>, String> {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        #[serde(rename = "ApplicationType", default)]
+        kind: String,
+        #[serde(rename = "CFBundleDisplayName")]
+        name: Option<String>,
+        #[serde(rename = "CFBundleName")]
+        short: Option<String>,
+    }
+    let rows: std::collections::HashMap<String, Row> =
+        serde_json::from_slice(json).map_err(|e| format!("Couldn't read the list of apps: {e}"))?;
+    let mut apps: Vec<App> = rows
+        .into_iter()
+        .map(|(id, row)| App {
+            name: row.name.or(row.short).unwrap_or_else(|| id.clone()),
+            added: row.kind == "User",
+            id,
+        })
+        // iOS lists its services and wallpapers too; none of them opens.
+        .filter(|app| app.added || OPENABLE.contains(&app.id.as_str()))
+        .collect();
+    apps.sort_by_key(|app| (!app.added, app.name.to_lowercase(), app.id.clone()));
+    Ok(apps)
+}
+
+/// The apps of iOS that a person can open in a simulator.
+const OPENABLE: [&str; 16] = [
+    "com.apple.Bridge",
+    "com.apple.DocumentsApp",
+    "com.apple.Fitness",
+    "com.apple.Health",
+    "com.apple.Maps",
+    "com.apple.MobileAddressBook",
+    "com.apple.MobileSMS",
+    "com.apple.Passbook",
+    "com.apple.Passwords",
+    "com.apple.Preferences",
+    "com.apple.Preview",
+    "com.apple.mobilecal",
+    "com.apple.mobilesafari",
+    "com.apple.mobileslideshow",
+    "com.apple.news",
+    "com.apple.reminders",
+];
+
+/// A switch of Settings → Accessibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Contrast,
+    Motion,
+    Transparency,
+    Bold,
+    Shapes,
+}
+
+impl Access {
+    pub const ALL: [(Access, &str); 5] = [
+        (Access::Contrast, "Increase contrast"),
+        (Access::Motion, "Reduce motion"),
+        (Access::Transparency, "Reduce transparency"),
+        (Access::Bold, "Bold text"),
+        (Access::Shapes, "Button shapes"),
+    ];
+
+    /// Its key in `com.apple.Accessibility`, and what tells the running apps;
+    /// Increase Contrast has a command of its own.
+    fn stored(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Access::Contrast => return None,
+            Access::Motion => ("ReduceMotionEnabled", "reduce.motion"),
+            Access::Transparency => ("EnhancedBackgroundContrastEnabled", "enhance.background.contrast"),
+            Access::Bold => ("EnhancedTextLegibilityEnabled", "enhance.text.legibility"),
+            Access::Shapes => ("ButtonShapesEnabled", "button.shapes"),
+        })
+    }
+}
+
+/// How the device looks.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Looks {
+    pub dark: bool,
+    /// `simctl ui`'s name for the text size.
+    pub text: String,
+    /// In [`Access::ALL`]'s order.
+    pub access: [bool; 5],
+}
+
+pub fn looks(dir: &Path, udid: &str) -> Result<Looks, String> {
+    let ask = |option| simctl(dir, udid, "ui", &[option], None).map(|said| said.trim().to_string());
+    let stored = spawn(dir, udid, &["defaults", "read", "com.apple.Accessibility"]).unwrap_or_default();
+    let on = |key: &str| {
+        stored.lines().any(|line| {
+            line.split_once('=').is_some_and(|(name, value)| name.trim() == key && value.trim() == "1;")
+        })
+    };
+    let contrast = ask("increase_contrast")? == "enabled";
+    Ok(Looks {
+        dark: ask("appearance")? == "dark",
+        text: ask("content_size")?,
+        access: Access::ALL.map(|(access, _)| access.stored().map_or(contrast, |(key, _)| on(key))),
+    })
+}
+
+pub fn set_access(dir: &Path, udid: &str, access: Access, on: bool) -> Result<(), String> {
+    let Some((key, told)) = access.stored() else {
+        let value = if on { "enabled" } else { "disabled" };
+        return simctl(dir, udid, "ui", &["increase_contrast", value], None).map(drop);
+    };
+    let value = if on { "true" } else { "false" };
+    spawn(dir, udid, &["defaults", "write", "com.apple.Accessibility", key, "-bool", value])?;
+    spawn(dir, udid, &["notifyutil", "-p", &format!("com.apple.accessibility.cache.{told}")]).map(drop)
+}
+
 /// Puts `text` on the device's clipboard, and makes sure it is there: `pbcopy`
 /// may succeed and change nothing (seen with Xcode 27.2), and a paste would
 /// then bring whatever the person copied last.
@@ -421,8 +570,18 @@ impl Turn {
         }
     }
 
+    /// The other way: where a point of the framebuffer is in the upright picture.
+    pub fn upright(self, (x, y): (f64, f64)) -> (f64, f64) {
+        match self {
+            Turn::Up => (x, y),
+            Turn::Left => (y, 1.0 - x),
+            Turn::Down => (1.0 - x, 1.0 - y),
+            Turn::Right => (1.0 - y, x),
+        }
+    }
+
     /// vImage's quarters counterclockwise that stand the picture up.
-    fn quarters(self) -> u8 {
+    pub fn quarters(self) -> u8 {
         match self {
             Turn::Up => 0,
             Turn::Left => 1,
@@ -440,7 +599,8 @@ pub enum Phase {
 }
 
 /// The hardware buttons, by their HID usages on the consumer page: Menu and
-/// Power. (iOS 27 ignores the older `IndigoHIDMessageForButton`.)
+/// Power. (iOS 27 ignores the older `IndigoHIDMessageForButton`.) iOS takes
+/// Menu on iPhones without a home button too: it wakes the screen, and goes home.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
     Home = 0x40,
@@ -452,8 +612,54 @@ enum Input {
     /// A quick flick from one point to another.
     Swipe((f64, f64), (f64, f64)),
     Button(Button),
-    Release(Button),
+    /// A button going down or up, by its HID page and usage.
+    Hold((u32, u32), bool),
     Key(u32, bool),
+}
+
+/// Whether our Lock put the screen to sleep. A simulator doesn't wake under a
+/// finger as an iPhone does: it unlocks, and stays dim and hardly redrawn. So
+/// the first touch only wakes it.
+// ponytail: knows only of our own Lock; asking the device takes a second.
+#[derive(Default)]
+struct Sleep {
+    asleep: bool,
+    /// Lock has been down since.
+    down: Option<Instant>,
+    /// The finger that woke the screen is still down.
+    waking: bool,
+}
+
+impl Sleep {
+    /// Lock held longer than this is not the sleep button.
+    const PRESS: Duration = Duration::from_millis(500);
+
+    /// What goes to the device in place of `input`.
+    fn pass(&mut self, input: Input, now: Instant) -> Option<Input> {
+        const LOCK: u32 = Button::Lock as u32;
+        match input {
+            Input::Touch(Phase::Moved, _) if self.waking => return None,
+            Input::Touch(Phase::Up, _) if self.waking => {
+                self.waking = false;
+                return None;
+            }
+            Input::Touch(Phase::Down, _) | Input::Swipe(..) if self.asleep => {
+                self.asleep = false;
+                self.waking = matches!(input, Input::Touch(..));
+                return Some(Input::Button(Button::Home));
+            }
+            Input::Button(Button::Lock) => self.asleep = !self.asleep,
+            Input::Button(Button::Home) => self.asleep = false,
+            Input::Hold((_, LOCK), true) => self.down = Some(now),
+            Input::Hold((_, LOCK), false) => {
+                if self.down.take().is_some_and(|down| now - down < Self::PRESS) {
+                    self.asleep = !self.asleep;
+                }
+            }
+            _ => {}
+        }
+        Some(input)
+    }
 }
 
 #[derive(Default)]
@@ -500,8 +706,7 @@ pub struct Screen {
     input: mpsc::Sender<Input>,
     /// The surface as a pixel buffer, by the surface's address.
     buffer: Option<(Id, CVPixelBuffer)>,
-    /// The upright copy, while the device lies on its side.
-    upright: Option<CVPixelBuffer>,
+    body: Body,
 }
 
 // SAFETY: the surface's address is only compared, and a CVPixelBuffer is a
@@ -522,10 +727,11 @@ impl Screen {
             };
             let turn = display.get(c"screenProperties").map(|p| turn_of(&p)).unwrap_or_default();
             let feed = Arc::new(Feed::default());
+            let body = body_of(&device, &surface);
             feed.update(|shown| *shown = Shown { surface: Some(surface), turn });
             let input = connect_input(&device)?;
             let callbacks = follow(&display, &feed)?;
-            Ok(Some(Screen { display, callbacks, feed, input, buffer: None, upright: None }))
+            Ok(Some(Screen { display, callbacks, feed, input, buffer: None, body }))
         })
     }
 
@@ -537,21 +743,21 @@ impl Screen {
         self.feed.shown.lock().unwrap_or_else(|e| e.into_inner()).turn
     }
 
-    /// The picture as it is now, upright; `None` once the device shut down.
+    /// The device around the screen.
+    pub fn body(&self) -> &Body {
+        &self.body
+    }
+
+    fn surface(&self) -> Option<Obj> {
+        self.feed.shown.lock().unwrap_or_else(|e| e.into_inner()).surface.clone()
+    }
+
+    /// What the screen shows now, lying as the framebuffer does; `None` once
+    /// the device shut down.
     pub fn frame(&mut self) -> Result<Option<CVPixelBuffer>, String> {
-        let (surface, turn) = {
-            let shown = self.feed.shown.lock().unwrap_or_else(|e| e.into_inner());
-            (shown.surface.clone(), shown.turn)
-        };
-        let Some(surface) = surface else {
+        let Some(surface) = self.surface() else {
             return Ok(None);
         };
-        if turn != Turn::Up {
-            let upright = upright(&surface, turn, self.upright.take())?;
-            self.upright = Some(upright.clone());
-            return Ok(Some(upright));
-        }
-        self.upright = None;
         match &self.buffer {
             Some((id, buffer)) if *id == surface.id() => Ok(Some(buffer.clone())),
             _ => {
@@ -562,9 +768,16 @@ impl Screen {
         }
     }
 
-    /// The picture's width, height and RGBA bytes, as [`Screen::frame`] has it.
-    pub fn pixels(&mut self) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
-        self.frame()?.map(|frame| rgba(&frame)).transpose()
+    /// The upright picture's width, height and RGBA bytes.
+    pub fn pixels(&self) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+        let Some(surface) = self.surface() else {
+            return Ok(None);
+        };
+        rgba(&match self.turn() {
+            Turn::Up => wrap(&surface)?,
+            turn => upright(&surface, turn)?,
+        })
+        .map(Some)
     }
 
     /// A touch at a point of the upright picture, as fractions from its top left.
@@ -580,21 +793,12 @@ impl Screen {
     }
 
     pub fn press(&self, button: Button) {
-        let input = match button {
-            // Without a home button, Home is the swipe up from the bottom.
-            Button::Home if !self.has_home_button() => return self.swipe((0.5, 0.995), (0.5, 0.4)),
-            button => Input::Button(button),
-        };
-        let _ = self.input.send(input);
+        let _ = self.input.send(Input::Button(button));
     }
 
-    /// Only the iPhones with one are 16:9; every iPad takes the swipe too.
-    fn has_home_button(&self) -> bool {
-        let shown = self.feed.shown.lock().unwrap_or_else(|e| e.into_inner());
-        shown.surface.as_ref().is_some_and(|surface| {
-            let (w, h) = unsafe { (IOSurfaceGetWidth(surface.id()), IOSurfaceGetHeight(surface.id())) };
-            (1.6..1.9).contains(&(h.max(w) as f64 / h.min(w).max(1) as f64))
-        })
+    /// A physical button going down or up, by its HID page and usage.
+    pub fn hold(&self, button: (u32, u32), down: bool) {
+        let _ = self.input.send(Input::Hold(button, down));
     }
 
     /// A key going down or up, by its USB HID usage ([`key_usage`]).
@@ -679,6 +883,26 @@ fn built_in_display(device: &Obj) -> Option<Obj> {
         })
     });
     (!displays.is_empty()).then(|| displays.swap_remove(own.unwrap_or(0)))
+}
+
+/// The device's body, by what CoreSimulator knows of its type.
+fn body_of(device: &Obj, surface: &Obj) -> Body {
+    let kind = device.get(c"deviceType");
+    let text = |name: &CStr| kind.as_ref().and_then(|kind| kind.text(name));
+    let (w, h) = unsafe { (IOSurfaceGetWidth(surface.id()), IOSurfaceGetHeight(surface.id())) };
+    let scale = kind
+        .as_ref()
+        .filter(|kind| kind.responds(c"mainScreenScale"))
+        .map(|kind| unsafe { send!(kind.id(), sel(c"mainScreenScale"); f32) })
+        .filter(|scale| (1.0..=4.0).contains(scale))
+        .unwrap_or(3.0);
+    // Square-cornered screens have no mask.
+    let square = kind.as_ref().is_some_and(|kind| {
+        kind.responds(c"framebufferMaskURL") && kind.get(c"framebufferMaskURL").is_none()
+    });
+    let name = text(c"name").unwrap_or_default();
+    let chrome = text(c"chromeIdentifier");
+    Body::of(&name, (w as f32 / scale, h as f32 / scale), chrome.as_deref(), square)
 }
 
 fn turn_of(properties: &Obj) -> Turn {
@@ -806,6 +1030,9 @@ fn connect_input(device: &Obj) -> Result<mpsc::Sender<Input>, String> {
             const SCREEN: u32 = 0x32;
             const BUTTONS: u32 = 0x33;
             const CONSUMER_PAGE: u32 = 0x0c;
+            let hold = |(page, usage): (u32, u32), down: bool| {
+                post(unsafe { button(BUTTONS, page, usage, if down { 1 } else { 2 }) })
+            };
             let mut edge = 0;
             let mut touch = |phase: Phase, at: (f64, f64)| {
                 // NSEventTypeLeftMouseDown, Dragged and Up.
@@ -826,10 +1053,11 @@ fn connect_input(device: &Obj) -> Result<mpsc::Sender<Input>, String> {
             // is still booting may miss it: again, until there is real input.
             let claims = || [
                 Input::Touch(Phase::Up, (0.5, 0.5)),
-                Input::Release(Button::Lock),
+                Input::Hold((CONSUMER_PAGE, Button::Lock as u32), false),
                 Input::Key(MODIFIERS[1], false),
             ];
             let mut inputs: Vec<Input> = claims().into();
+            let mut sleep = Sleep::default();
             let mut claiming = CLAIMS;
             loop {
                 if inputs.is_empty() {
@@ -845,7 +1073,9 @@ fn connect_input(device: &Obj) -> Result<mpsc::Sender<Input>, String> {
                         Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     }
                 }
-                let input = inputs.remove(0);
+                let Some(input) = sleep.pass(inputs.remove(0), Instant::now()) else {
+                    continue;
+                };
                 let sent = guarded(|| {
                     match input {
                         Input::Touch(phase, at) => touch(phase, at),
@@ -861,13 +1091,11 @@ fn connect_input(device: &Obj) -> Result<mpsc::Sender<Input>, String> {
                             touch(Phase::Up, to);
                         }
                         Input::Button(source) => {
-                            post(unsafe { button(BUTTONS, CONSUMER_PAGE, source as u32, 1) });
+                            hold((CONSUMER_PAGE, source as u32), true);
                             std::thread::sleep(Duration::from_millis(80));
-                            post(unsafe { button(BUTTONS, CONSUMER_PAGE, source as u32, 2) });
+                            hold((CONSUMER_PAGE, source as u32), false);
                         }
-                        Input::Release(source) => {
-                            post(unsafe { button(BUTTONS, CONSUMER_PAGE, source as u32, 2) });
-                        }
+                        Input::Hold(source, down) => hold(source, down),
                         Input::Key(usage, down) => {
                             post(unsafe { key(usage, if down { 1 } else { 2 }) });
                         }
@@ -913,17 +1141,14 @@ fn wrap(surface: &Obj) -> Result<CVPixelBuffer, String> {
     Ok(unsafe { CVPixelBuffer::wrap_under_create_rule(buffer) })
 }
 
-/// A copy of `surface` turned upright, into `reuse` when it fits.
-fn upright(surface: &Obj, turn: Turn, reuse: Option<CVPixelBuffer>) -> Result<CVPixelBuffer, String> {
+/// A copy of `surface` turned upright.
+fn upright(surface: &Obj, turn: Turn) -> Result<CVPixelBuffer, String> {
     if unsafe { IOSurfaceGetPixelFormat(surface.id()) } != BGRA {
         return wrap(surface);
     }
     let (w, h) = unsafe { (IOSurfaceGetWidth(surface.id()), IOSurfaceGetHeight(surface.id())) };
     let (width, height) = if turn == Turn::Down { (w, h) } else { (h, w) };
-    let target = match reuse.filter(|b| b.get_width() == width && b.get_height() == height) {
-        Some(buffer) => buffer,
-        None => wrap(&new_surface(width, height)?)?,
-    };
+    let target = new_picture(width, height)?;
     let to = unsafe { CVPixelBufferGetIOSurface(target.as_concrete_TypeRef()) };
     let image = |surface: Id, width, height| unsafe {
         VImage {
@@ -972,6 +1197,23 @@ fn rgba(frame: &CVPixelBuffer) -> Result<(u32, u32, Vec<u8>), String> {
     frame.unlock_base_address(READ_ONLY);
     pixels.chunks_exact_mut(4).for_each(|pixel| pixel.swap(0, 2));
     Ok((width as u32, height as u32, pixels))
+}
+
+/// An empty BGRA picture for Metal to draw and GPUI to show.
+pub fn new_picture(width: usize, height: usize) -> Result<CVPixelBuffer, String> {
+    wrap(&new_surface(width, height)?)
+}
+
+/// A texture over the picture's own memory.
+pub fn texture(
+    device: &ProtocolObject<dyn MTLDevice>,
+    plan: &MTLTextureDescriptor,
+    picture: &CVPixelBuffer,
+) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
+    let surface = unsafe { CVPixelBufferGetIOSurface(picture.as_concrete_TypeRef()) };
+    // SAFETY: the buffer owns its surface, and the texture retains it.
+    let surface = ptr::NonNull::new(surface)?.cast();
+    device.newTextureWithDescriptor_iosurface_plane(plan, unsafe { surface.as_ref() }, 0)
 }
 
 /// An empty BGRA surface.
@@ -1076,7 +1318,7 @@ mod tests {
             IOSurfaceUnlock(surface.id(), 0, ptr::null_mut());
         }
         let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
-        let read = |turn| rgba(&upright(&surface, turn, None).unwrap()).unwrap();
+        let read = |turn| rgba(&upright(&surface, turn).unwrap()).unwrap();
         assert_eq!(rgba(&wrap(&surface).unwrap()).unwrap(), (1, 2, [red, blue].concat()));
         assert_eq!(read(Turn::Left), (2, 1, [red, blue].concat()));
         assert_eq!(read(Turn::Down), (1, 2, [blue, red].concat()));
@@ -1107,6 +1349,17 @@ mod tests {
         assert!(devices[0].booted);
     }
 
+    #[test]
+    fn lists_added_apps_first_and_no_services() {
+        let json = br#"{
+            "com.apple.Maps": {"ApplicationType": "System", "CFBundleDisplayName": "Maps"},
+            "com.apple.springboard": {"ApplicationType": "System", "CFBundleDisplayName": "SpringBoard"},
+            "dev.zebra": {"ApplicationType": "User", "CFBundleName": "Zebra"}}"#;
+        let apps = parse_apps(json).unwrap();
+        let names: Vec<_> = apps.iter().map(|app| (app.name.as_str(), app.added)).collect();
+        assert_eq!(names, [("Zebra", true), ("Maps", false)]);
+    }
+
     /// The turned copy and a touch on it agree on where a point is.
     #[test]
     fn a_touch_lands_on_the_pixel_shown_there() {
@@ -1125,7 +1378,7 @@ mod tests {
             IOSurfaceUnlock(surface.id(), 0, ptr::null_mut());
         }
         for turn in [Turn::Left, Turn::Down, Turn::Right] {
-            let picture = upright(&surface, turn, None).unwrap();
+            let picture = upright(&surface, turn).unwrap();
             let shown = unsafe { CVPixelBufferGetIOSurface(picture.as_concrete_TypeRef()) };
             let (pw, ph) = (picture.get_width(), picture.get_height());
             for (y, x) in (0..ph).flat_map(|y| (0..pw).map(move |x| (y, x))) {
@@ -1133,6 +1386,7 @@ mod tests {
                 let (fx, fy) = turn.framebuffer(at);
                 let (fx, fy) = ((fx * w as f64) as usize, (fy * h as f64) as usize);
                 assert_eq!(unsafe { *pixel(shown, x, y) }, (fy * w + fx) as u8, "{turn:?} {x},{y}");
+                assert_eq!(turn.upright(turn.framebuffer((0.25, 0.75))), (0.25, 0.75));
             }
         }
     }
@@ -1144,6 +1398,26 @@ mod tests {
             .map(|turn| edge_at(turn.framebuffer((0.5, 0.995))));
         assert_eq!(edges, [3, 2, 1, 4]);
         assert_eq!(edge_at((0.5, 0.5)), 0);
+    }
+
+    #[test]
+    fn a_touch_after_lock_only_wakes_the_screen() {
+        let (mut sleep, now, at) = (Sleep::default(), Instant::now(), (0.5, 0.5));
+        let lock = |down| Input::Hold((0x0c, Button::Lock as u32), down);
+        let touch = |sleep: &mut Sleep, phase| sleep.pass(Input::Touch(phase, at), now);
+        // A release alone, as sent to claim the input, is no press.
+        sleep.pass(lock(false), now);
+        assert!(matches!(touch(&mut sleep, Phase::Down), Some(Input::Touch(..))));
+        sleep.pass(lock(true), now);
+        sleep.pass(lock(false), now + Duration::from_millis(100));
+        assert!(matches!(touch(&mut sleep, Phase::Down), Some(Input::Button(Button::Home))));
+        assert!(touch(&mut sleep, Phase::Moved).is_none());
+        assert!(touch(&mut sleep, Phase::Up).is_none());
+        assert!(matches!(touch(&mut sleep, Phase::Down), Some(Input::Touch(..))));
+        // Held, it brings up the power slider.
+        sleep.pass(lock(true), now);
+        sleep.pass(lock(false), now + Duration::from_secs(2));
+        assert!(matches!(touch(&mut sleep, Phase::Down), Some(Input::Touch(..))));
     }
 
     #[test]

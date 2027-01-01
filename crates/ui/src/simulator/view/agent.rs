@@ -41,7 +41,7 @@ impl SimulatorSurface {
     pub fn device(&self) -> Option<&Device> {
         match &self.stage {
             Stage::Choosing => None,
-            Stage::Starting(device) | Stage::Live(device, _) => Some(device),
+            Stage::Starting(device) | Stage::Live(device, ..) => Some(device),
         }
     }
 
@@ -71,9 +71,9 @@ impl SimulatorSurface {
         }
     }
 
-    fn pixels(&mut self) -> Result<(u32, u32, Vec<u8>), String> {
-        match (self.ready()?, &mut self.stage) {
-            (true, Stage::Live(_, screen)) => {
+    pub(super) fn pixels(&self) -> Result<(u32, u32, Vec<u8>), String> {
+        match (self.ready()?, &self.stage) {
+            (true, Stage::Live(_, screen, _)) => {
                 screen.pixels()?.ok_or_else(|| "The simulator was shut down.".into())
             }
             _ => Err("The simulator is still starting: call simulator_open again to wait for it.".into()),
@@ -93,12 +93,7 @@ pub async fn screenshot(surface: &Entity<SimulatorSurface>, cx: &mut AsyncApp) -
         .background_spawn(async move {
             let full = image::RgbaImage::from_raw(width, height, pixels).ok_or("the screen has no picture")?;
             let shot = image::imageops::resize(&full, w, h, image::imageops::FilterType::Triangle);
-            let mut png = std::io::Cursor::new(Vec::new());
-            image::DynamicImage::from(shot)
-                .into_rgb8()
-                .write_to(&mut png, image::ImageFormat::Png)
-                .map_err(|e| format!("couldn't make the screenshot: {e}"))?;
-            Ok::<_, String>(base64::engine::general_purpose::STANDARD.encode(png.into_inner()))
+            Ok::<_, String>(base64::engine::general_purpose::STANDARD.encode(png(shot)?))
         })
         .await?;
     let mut shot = json!({
@@ -111,6 +106,15 @@ pub async fn screenshot(surface: &Entity<SimulatorSurface>, cx: &mut AsyncApp) -
         shot["note"] = json!(notice);
     }
     Ok(shot)
+}
+
+pub(super) fn png(picture: image::RgbaImage) -> Result<Vec<u8>, String> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::from(picture)
+        .into_rgb8()
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|e| format!("couldn't make the screenshot: {e}"))?;
+    Ok(png.into_inner())
 }
 
 /// Does what `request` says, and looks.

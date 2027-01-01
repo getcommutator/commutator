@@ -1,28 +1,34 @@
-//! The simulator tab: a list of the installed devices, then the chosen one's
-//! screen.
+//! The simulator tab: a list of the installed devices, then the chosen one, in
+//! 3D or from the front, with its controls beside it.
 
 pub mod agent;
+mod tools;
 
 use std::{
-    cell::Cell,
     path::PathBuf,
-    rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
+use core_video::pixel_buffer::CVPixelBuffer;
+
 use gpui::{
-    AnyElement, App, Bounds, Context, Corners, FocusHandle, Focusable, IntoElement, KeyDownEvent,
-    KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, SharedString, Size,
-    Subscription, Task, TouchPhase, Window, div, point, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, Corners, CursorStyle, FocusHandle, Focusable, HitboxBehavior,
+    IntoElement, KeyDownEvent, KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollDelta,
+    ScrollWheelEvent, SharedString, Subscription, Task, TouchPhase, Window, div, prelude::*, px,
 };
 
 use super::{
     TitleChanged,
+    body::{Hit, Pose},
     device::{self, Button, Device, Phase, Screen, Turn},
+    motion::Motion,
+    scene::{Color, Scene},
 };
 use crate::{
     icons,
+    popover::{self, Popup},
     surface_chrome,
     theme::Theme,
 };
@@ -35,6 +41,12 @@ const BOOT_LIMIT: Duration = Duration::from_secs(300);
 const INPUT_LIMIT: Duration = Duration::from_secs(8);
 /// A mouse wheel has no end: the finger lifts when it has been still this long.
 const WHEEL_LIFT: Duration = Duration::from_millis(150);
+/// A touch may begin this far past the screen's edge, where iOS's own swipes do.
+const EDGE: f64 = 0.03;
+
+/// The view last chosen, for the next device.
+// ponytail: until the app quits; a setting, if anyone misses it after that.
+static FLAT: AtomicBool = AtomicBool::new(false);
 
 /// Whether this Mac has simulators to show.
 pub fn available() -> bool {
@@ -44,7 +56,33 @@ pub fn available() -> bool {
 enum Stage {
     Choosing,
     Starting(Device),
-    Live(Device, Screen),
+    Live(Device, Screen, Box<Scene>),
+}
+
+/// What the pressed mouse has hold of.
+#[derive(Clone, Copy)]
+enum Grip {
+    Touch,
+    /// The device, to turn it; the pointer was last here.
+    Turn(Point<Pixels>),
+    /// A physical button, by its place among the body's.
+    Key(usize),
+}
+
+/// Everything the drawn device depends on but its screen.
+#[derive(Clone, Copy, PartialEq)]
+struct Look {
+    pose: Pose,
+    view: (f32, f32),
+    size: (usize, usize),
+    background: Color,
+    pressed: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RailMenu {
+    Text,
+    More,
 }
 
 /// A finger the scroll wheel moves.
@@ -59,9 +97,20 @@ pub struct SimulatorSurface {
     /// `None` while the list loads.
     devices: Option<Vec<Device>>,
     notice: Option<String>,
-    /// Where the picture was last painted.
-    picture: Rc<Cell<Bounds<Pixels>>>,
-    touching: bool,
+    /// Where the device was last painted.
+    area: Bounds<Pixels>,
+    motion: Motion,
+    /// When the motion last went on.
+    moved: Instant,
+    /// The device as last drawn.
+    drawn: Option<(Look, CVPixelBuffer)>,
+    /// The screen has changed since.
+    fresh: bool,
+    grip: Option<Grip>,
+    /// The physical button under the pointer.
+    hovered: Option<usize>,
+    menu: Popup<(RailMenu, Point<Pixels>)>,
+    tools: tools::Tools,
     scroll: Option<ScrollTouch>,
     /// Fingers are on the trackpad; what comes after them is momentum, which
     /// iOS makes itself.
@@ -74,6 +123,8 @@ pub struct SimulatorSurface {
     /// Listing, starting, or following the screen: one at a time.
     work: Task<()>,
     lift: Task<()>,
+    /// The tab's width, as last laid out.
+    width: Pixels,
     _blur: Subscription,
 }
 
@@ -94,8 +145,15 @@ impl SimulatorSurface {
             stage: Stage::Choosing,
             devices: None,
             notice: None,
-            picture: Rc::default(),
-            touching: false,
+            area: Bounds::default(),
+            motion: Motion::new(FLAT.load(Ordering::Relaxed)),
+            moved: Instant::now(),
+            drawn: None,
+            fresh: true,
+            grip: None,
+            hovered: None,
+            menu: Popup::default(),
+            tools: tools::Tools::new(cx),
             scroll: None,
             trackpad: false,
             keys: Vec::new(),
@@ -103,6 +161,7 @@ impl SimulatorSurface {
             held: None,
             work: Task::ready(()),
             lift: Task::ready(()),
+            width: px(0.0),
             _blur: blur,
         };
         this.choose(None, cx);
@@ -112,22 +171,27 @@ impl SimulatorSurface {
     pub fn title(&self) -> SharedString {
         match &self.stage {
             Stage::Choosing => "Simulator".into(),
-            Stage::Starting(device) | Stage::Live(device, _) => device.name.clone().into(),
+            Stage::Starting(device) | Stage::Live(device, ..) => device.name.clone().into(),
         }
     }
 
     fn screen(&self) -> Option<&Screen> {
         match &self.stage {
-            Stage::Live(_, screen) => Some(screen),
+            Stage::Live(_, screen, _) => Some(screen),
             _ => None,
         }
     }
 
     fn set_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
         self.release_keys();
-        self.touching = false;
+        self.release_grip(None);
         self.scroll = None;
         self.held = None;
+        self.hovered = None;
+        self.drawn = None;
+        self.motion = Motion::new(FLAT.load(Ordering::Relaxed));
+        self.moved = Instant::now();
+        self.menu = Popup::default();
         self.stage = stage;
         cx.emit(TitleChanged);
         cx.notify();
@@ -159,10 +223,11 @@ impl SimulatorSurface {
         self.set_stage(Stage::Starting(device.clone()), cx);
         self.work = cx.spawn(async move |this, cx| {
             match start(&device, cx).await {
-                Ok(screen) => {
+                Ok((screen, scene)) => {
                     let changes = screen.changes();
                     let live = this.update(cx, |this, cx| {
-                        this.set_stage(Stage::Live(device.clone(), screen), cx);
+                        this.set_stage(Stage::Live(device.clone(), screen, Box::new(scene)), cx);
+                        this.load_tools(cx);
                     });
                     if live.is_err() {
                         return;
@@ -177,7 +242,11 @@ impl SimulatorSurface {
                                 break;
                             }
                         }
-                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        let shown = this.update(cx, |this, cx| {
+                            this.fresh = true;
+                            cx.notify();
+                        });
+                        if shown.is_err() {
                             return;
                         }
                     }
@@ -192,14 +261,26 @@ impl SimulatorSurface {
         });
     }
 
-    /// The point of the picture under a window position, as fractions of it.
-    fn at(&self, position: Point<Pixels>) -> (f64, f64) {
-        let picture = self.picture.get();
-        let offset = position - picture.origin;
-        (
-            f64::from(offset.x / picture.size.width.max(px(1.0))),
-            f64::from(offset.y / picture.size.height.max(px(1.0))),
-        )
+    /// The point of the view under a window position, and the view's size.
+    fn aim(&self, position: Point<Pixels>) -> ((f32, f32), (f32, f32)) {
+        let at = position - self.area.origin;
+        ((at.x.into(), at.y.into()), view_size(self.area))
+    }
+
+    /// The part of the device under a window position.
+    fn under(&self, position: Point<Pixels>) -> Option<Hit> {
+        let (at, view) = self.aim(position);
+        let screen = self.screen().filter(|_| self.area.contains(&position))?;
+        screen.body().hit(self.motion.pose(), view, at)
+    }
+
+    /// The point of the upright picture under a window position, as fractions
+    /// of it, be it past the picture's edge.
+    fn at(&self, position: Point<Pixels>) -> Option<(f64, f64)> {
+        let (at, view) = self.aim(position);
+        let screen = self.screen()?;
+        let at = screen.body().on_screen(self.motion.pose(), view, at)?;
+        Some(screen.turn().upright(at))
     }
 
     fn touch(&self, phase: Phase, at: (f64, f64)) {
@@ -210,23 +291,105 @@ impl SimulatorSurface {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        if !self.picture.get().contains(&event.position) {
-            return;
-        }
         self.end_scroll();
-        self.touching = true;
-        self.touch(Phase::Down, self.at(event.position));
+        let hit = self.under(event.position);
+        let touched = self.at(event.position).filter(|(x, y)| {
+            let near = -EDGE..=1.0 + EDGE;
+            match hit {
+                Some(Hit::Screen(_)) => true,
+                Some(Hit::Body) => near.contains(x) && near.contains(y),
+                _ => false,
+            }
+        });
+        let turns = !self.motion.flat;
+        self.grip = match (hit, touched) {
+            _ if turns && event.modifiers.alt => Some(Grip::Turn(event.position)),
+            (Some(Hit::Key(ix)), _) => {
+                self.hold(ix, true);
+                Some(Grip::Key(ix))
+            }
+            (_, Some(at)) => {
+                self.touch(Phase::Down, at);
+                Some(Grip::Touch)
+            }
+            _ if turns && event.click_count == 2 => {
+                self.motion.settle();
+                None
+            }
+            _ => turns.then_some(Grip::Turn(event.position)),
+        };
+        cx.notify();
+    }
+
+    fn mouse_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        match self.grip {
+            Some(Grip::Touch) => {
+                if let Some(at) = self.at(event.position) {
+                    self.touch(Phase::Moved, at);
+                }
+            }
+            Some(Grip::Turn(from)) => {
+                let by = event.position - from;
+                self.motion.drag((by.x.into(), by.y.into()));
+                self.grip = Some(Grip::Turn(event.position));
+                cx.notify();
+            }
+            Some(Grip::Key(_)) => {}
+            None => {
+                let hovered = match self.under(event.position) {
+                    Some(Hit::Key(ix)) => Some(ix),
+                    _ => None,
+                };
+                if std::mem::replace(&mut self.hovered, hovered) != hovered {
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// Lets go of what the mouse held; `at` is where, if anywhere.
+    fn release_grip(&mut self, at: Option<Point<Pixels>>) -> bool {
+        let grip = self.grip.take();
+        match grip {
+            Some(Grip::Touch) => {
+                let at = at.and_then(|at| self.at(at)).unwrap_or((0.5, 0.5));
+                self.touch(Phase::Up, at);
+            }
+            Some(Grip::Turn(_)) => self.motion.let_go(),
+            Some(Grip::Key(ix)) => self.hold(ix, false),
+            None => {}
+        }
+        grip.is_some()
+    }
+
+    fn hold(&self, key: usize, down: bool) {
+        if let Some(screen) = self.screen()
+            && let Some(key) = screen.body().keys.get(key)
+        {
+            screen.hold(key.sends, down);
+        }
     }
 
     /// A trackpad or wheel scroll, as a finger dragging what is under it.
     fn scrolled(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
-        if self.touching || self.screen().is_none() {
+        let Some(screen) = self.screen().filter(|_| self.grip.is_none()) else {
             return;
-        }
+        };
+        let size = screen.body().shown(self.motion.pose(), view_size(self.area));
         let (delta, wheel) = match event.delta {
             ScrollDelta::Pixels(delta) => (delta, false),
             ScrollDelta::Lines(lines) => (lines.map(|n| px(n * 20.0)), true),
         };
+        let over = matches!(self.under(event.position), Some(Hit::Screen(_)));
+        if self.scroll.is_none() && !over {
+            // Beside the screen it turns the device.
+            if !self.motion.flat && event.touch_phase == TouchPhase::Moved {
+                self.motion.drag((delta.x.into(), delta.y.into()));
+                self.motion.let_go();
+                cx.notify();
+            }
+            return;
+        }
         match event.touch_phase {
             TouchPhase::Started => self.trackpad = true,
             TouchPhase::Ended | TouchPhase::Cancelled => {
@@ -239,20 +402,20 @@ impl SimulatorSurface {
         if !wheel && !self.trackpad || delta == Point::default() {
             return;
         }
-        let picture = self.picture.get().size;
         let mut touch = match self.scroll.take() {
             Some(touch) => touch,
-            None if self.picture.get().contains(&event.position) => {
+            None => {
+                let Some((x, y)) = self.at(event.position) else {
+                    return;
+                };
                 // Clear of the edges, where iOS has gestures of its own.
-                let (x, y) = self.at(event.position);
                 let from = (x.clamp(0.1, 0.9), y.clamp(0.1, 0.9));
                 self.touch(Phase::Down, from);
                 ScrollTouch { from, at: from }
             }
-            None => return,
         };
-        touch.at.0 += f64::from(delta.x / picture.width.max(px(1.0)));
-        touch.at.1 += f64::from(delta.y / picture.height.max(px(1.0)));
+        touch.at.0 += f64::from(f32::from(delta.x) / size.0);
+        touch.at.1 += f64::from(f32::from(delta.y) / size.1);
         self.touch(Phase::Moved, touch.at);
         // Out of screen: the finger lifts, and the next move sets it down anew.
         let inside = |v: f64| (0.03..=0.97).contains(&v);
@@ -363,7 +526,7 @@ impl SimulatorSurface {
 
     /// Puts `text` on the device's clipboard, and presses ⌘V there.
     fn enter(&self, text: String, cx: &mut Context<Self>) -> Task<Result<(), String>> {
-        let Stage::Live(device, _) = &self.stage else {
+        let Some(device) = self.live_device() else {
             return Task::ready(Ok(()));
         };
         let udid = device.udid.clone();
@@ -374,7 +537,7 @@ impl SimulatorSurface {
         cx.spawn(async move |this, cx| {
             copied.await?;
             let _ = this.update(cx, |this, _| match &this.stage {
-                Stage::Live(device, screen) if device.udid == udid => {
+                Stage::Live(device, screen, _) if device.udid == udid => {
                     let (command, v) = (device::MODIFIERS[3], 0x19);
                     for (usage, down) in [(command, true), (v, true), (v, false), (command, false)] {
                         screen.key(usage, down);
@@ -387,7 +550,7 @@ impl SimulatorSurface {
     }
 
     fn rotate(&mut self, cx: &mut Context<Self>) {
-        let Stage::Live(device, screen) = &self.stage else {
+        let Stage::Live(device, screen, _) = &self.stage else {
             return;
         };
         let udid = device.udid.clone();
@@ -405,6 +568,20 @@ impl SimulatorSurface {
         .detach();
     }
 
+    fn live_device(&self) -> Option<&Device> {
+        match &self.stage {
+            Stage::Live(device, ..) => Some(device),
+            _ => None,
+        }
+    }
+
+    fn set_flat(&mut self, flat: bool, cx: &mut Context<Self>) {
+        FLAT.store(flat, Ordering::Relaxed);
+        self.motion.flat = flat;
+        self.motion.settle();
+        cx.notify();
+    }
+
     fn fail(&mut self, error: String, cx: &mut Context<Self>) {
         self.notice = Some(error);
         cx.notify();
@@ -420,7 +597,7 @@ impl SimulatorSurface {
         };
         let device = match &self.stage {
             Stage::Choosing => None,
-            Stage::Starting(device) | Stage::Live(device, _) => Some(device),
+            Stage::Starting(device) | Stage::Live(device, ..) => Some(device),
         };
         surface_chrome::toolbar(theme)
             .when(device.is_some(), |el| {
@@ -447,21 +624,6 @@ impl SimulatorSurface {
                     button("simulator-refresh", "Refresh", icons::REFRESH)
                         .on_click(cx.listener(|this, _, _, cx| this.choose(None, cx))),
                 )
-            })
-            .when(self.screen().is_some(), |el| {
-                let press = |button: Button| {
-                    cx.listener(move |this, _: &gpui::ClickEvent, _, _| {
-                        if let Some(screen) = this.screen() {
-                            screen.press(button);
-                        }
-                    })
-                };
-                el.child(button("simulator-home", "Home", icons::HOME).on_click(press(Button::Home)))
-                    .child(button("simulator-lock", "Lock", icons::LOCK).on_click(press(Button::Lock)))
-                    .child(
-                        button("simulator-rotate", "Rotate left", icons::RESTART)
-                            .on_click(cx.listener(|this, _, _, cx| this.rotate(cx))),
-                    )
             })
     }
 
@@ -503,21 +665,60 @@ impl SimulatorSurface {
             .into_any_element()
     }
 
-    fn live(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Stage::Live(_, screen) = &mut self.stage else {
-            return div().into_any_element();
+    /// Draws the device into `bounds`, anew only if it looks different.
+    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.area = bounds;
+        let time = self.moved.elapsed().as_secs_f32();
+        self.moved = Instant::now();
+        let touching = matches!(self.grip, Some(Grip::Touch)) || self.scroll.is_some();
+        let Stage::Live(_, screen, scene) = &mut self.stage else {
+            return;
         };
-        let frame = match screen.frame() {
-            Ok(Some(frame)) => frame,
-            Ok(None) => return div().size_full().into_any_element(),
-            Err(error) => {
-                return centered().p(px(24.0)).child(error).into_any_element();
+        self.motion.roll_to(screen.turn().quarters());
+        if crate::motion::reduced_motion(cx) {
+            self.motion.jump();
+        }
+        // Under a finger it keeps still.
+        let moving = !touching && self.motion.step(time);
+        let view = view_size(bounds);
+        let pixels = |side: f32| ((side * window.scale_factor()).round() as usize).max(1);
+        let look = Look {
+            pose: self.motion.pose(),
+            view,
+            size: (pixels(view.0), pixels(view.1)),
+            background: backdrop(Theme::of(cx)),
+            pressed: match self.grip {
+                Some(Grip::Key(ix)) => Some(ix),
+                _ => None,
+            },
+        };
+        if self.fresh || self.drawn.as_ref().is_none_or(|(drawn, _)| *drawn != look) {
+            self.fresh = false;
+            let drawn = screen.frame().and_then(|frame| {
+                let Some(frame) = frame else { return Ok(None) };
+                scene.draw(&frame, look.pose, look.view, look.size, look.background, look.pressed).map(Some)
+            });
+            match drawn {
+                Ok(Some(picture)) => self.drawn = Some((look, picture)),
+                // It is shutting down, or its screen is being replaced.
+                Ok(None) => {}
+                Err(error) => {
+                    if self.notice.as_ref() != Some(&error) {
+                        self.fail(error, cx);
+                    }
+                }
             }
-        };
-        let pixels = size(frame.get_width() as f32, frame.get_height() as f32);
-        let natural = pixels.map(|side| px(side / window.scale_factor()));
-        let radius = corner_radius(pixels);
-        let (picture, view) = (self.picture.clone(), cx.weak_entity());
+        }
+        if let Some((_, picture)) = &self.drawn {
+            window.paint_surface(bounds, Corners::default(), picture.clone());
+        }
+        if moving {
+            window.request_animation_frame();
+        }
+    }
+
+    fn live(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
         div()
             .id("simulator-screen")
             .debug_selector(|| "simulator-screen".into())
@@ -526,28 +727,28 @@ impl SimulatorSurface {
             .on_scroll_wheel(cx.listener(|this, event, _, cx| this.scrolled(event, cx)))
             .child(
                 gpui::canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        let shown = fit(bounds, natural);
-                        picture.set(shown);
-                        let corners = Corners::all(shown.size.width.min(shown.size.height) * radius);
-                        window.paint_surface(shown, corners, frame);
-                        // A drag goes on past the picture and the pane.
-                        let moved = view.clone();
+                    |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |bounds, hitbox, window, cx| {
+                        let key = view.update(cx, |this, cx| {
+                            this.paint(bounds, window, cx);
+                            this.hovered.is_some() || matches!(this.grip, Some(Grip::Key(_)))
+                        });
+                        if key {
+                            window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+                        }
+                        // A drag goes on past the device and the pane.
+                        let moved = view.downgrade();
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                             if phase.bubble() {
-                                let _ = moved.update(cx, |this, _| {
-                                    if this.touching {
-                                        this.touch(Phase::Moved, this.at(event.position));
-                                    }
-                                });
+                                let _ = moved.update(cx, |this, cx| this.mouse_moved(event, cx));
                             }
                         });
+                        let view = view.downgrade();
                         window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                             if phase.bubble() && event.button == MouseButton::Left {
-                                let _ = view.update(cx, |this, _| {
-                                    if std::mem::take(&mut this.touching) {
-                                        this.touch(Phase::Up, this.at(event.position));
+                                let _ = view.update(cx, |this, cx| {
+                                    if this.release_grip(Some(event.position)) {
+                                        cx.notify();
                                     }
                                 });
                             }
@@ -558,10 +759,154 @@ impl SimulatorSurface {
             )
             .into_any_element()
     }
+
+    /// The controls beside the device.
+    fn rail(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let button = |id: &'static str, label: &'static str, glyph: &'static str, on: bool| {
+            crate::files::toolbar_button(id, label)
+                .size(px(30.0))
+                .debug_selector(move || id.into())
+                .when(on, |el| el.bg(crate::theme::wash(0.10)))
+                .child(icons::icon(glyph).size(px(16.0)).text_color(if on { theme.text } else { theme.text_muted }))
+        };
+        let press = |button: Button| {
+            cx.listener(move |this, _: &gpui::ClickEvent, _, _| {
+                if let Some(screen) = this.screen() {
+                    screen.press(button);
+                }
+            })
+        };
+        let menu = |which: RailMenu| {
+            cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                this.menu.open((which, event.position()));
+                cx.notify();
+            })
+        };
+        let line = || div().h(px(1.0)).w(px(18.0)).my(px(3.0)).bg(crate::theme::hairline(0.10));
+        let dark = self.tools.looks.as_ref().is_some_and(|looks| looks.dark);
+        let (flat, shown) = (self.motion.flat, self.menu.as_open().map(|(menu, _)| *menu));
+        div().flex_none().h_full().flex().items_center().pr(px(8.0)).child(
+            div()
+                .id("simulator-rail")
+                .max_h_full()
+                .overflow_y_scroll()
+                .p(px(4.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(2.0))
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(theme.border)
+                .bg(crate::theme::wash(0.03))
+                .child(button("simulator-home", "Home", icons::HOME, false).on_click(press(Button::Home)))
+                .child(button("simulator-lock", "Lock", icons::LOCK, false).on_click(press(Button::Lock)))
+                .child(
+                    button("simulator-rotate", "Rotate left", icons::RESTART, false)
+                        .on_click(cx.listener(|this, _, _, cx| this.rotate(cx))),
+                )
+                .child(line())
+                .child(
+                    button(
+                        "simulator-appearance",
+                        if dark { "Light appearance" } else { "Dark appearance" },
+                        if dark { icons::SUN } else { icons::MOON },
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_dark(!dark, cx))),
+                )
+                .child(
+                    button("simulator-text", "Text size", icons::LUCIDE_TEXT_SIZE, shown == Some(RailMenu::Text))
+                        .on_click(menu(RailMenu::Text)),
+                )
+                .child(
+                    button("simulator-tools", "Device tools", icons::TUNING, self.tools.open)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_tools(cx))),
+                )
+                .child(line())
+                .child(
+                    button("simulator-shot", "Save screenshot", icons::LUCIDE_CAMERA, false)
+                        .on_click(cx.listener(|this, _, _, cx| this.save_screenshot(cx))),
+                )
+                .child(
+                    button("simulator-more", "More", icons::MORE_HORIZONTAL, shown == Some(RailMenu::More))
+                        .on_click(menu(RailMenu::More)),
+                )
+                .child(line())
+                .child(
+                    button("simulator-3d", "3D view", icons::LUCIDE_BOX, !flat)
+                        .on_click(cx.listener(|this, _, _, cx| this.set_flat(false, cx))),
+                )
+                .child(
+                    button("simulator-flat", "Flat view", icons::SMARTPHONE, flat)
+                        .on_click(cx.listener(|this, _, _, cx| this.set_flat(true, cx))),
+                )
+                // Always there, so that the others keep their places.
+                .child(
+                    button("simulator-settle", "Turn back", icons::REFRESH, false)
+                        .when(self.motion.settled(), |el| el.opacity(0.35).cursor_default())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.motion.settle();
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.begin_close() {
+            popover::reap_popup(cx, |this: &mut Self| &mut this.menu);
+        }
+        cx.notify();
+    }
+
+    fn rail_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (menu, position) = *self.menu.get()?;
+        let theme = theme.for_popup();
+        let row = |id: &'static str, label: &'static str, on: bool| {
+            popover::menu_row(&theme, on, id)
+                .id(id)
+                .debug_selector(move || id.into())
+                .role(gpui::Role::MenuItem)
+                .aria_label(label)
+                .child(label)
+        };
+        let card = popover::popover_card(&theme)
+            .w(px(180.0))
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_menu(cx)));
+        let card = match menu {
+            RailMenu::Text => {
+                let now = self.tools.looks.as_ref().map(|looks| looks.text.as_str());
+                card.children(tools::TEXT_SIZES.map(|(label, size)| {
+                    row(label, label, now == Some(size)).on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_menu(cx);
+                        this.set_text_size(size, cx);
+                    }))
+                }))
+            }
+            RailMenu::More => card
+                .child(row("simulator-copy-shot", "Copy screenshot", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.close_menu(cx);
+                    this.copy_screenshot(cx);
+                })))
+                .child(popover::menu_separator())
+                .child(
+                    row("simulator-shutdown", "Shut down", false).text_color(theme.danger).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.close_menu(cx);
+                            this.command(None, |dir, udid| device::simctl(dir, udid, "shutdown", &[], None).map(drop), cx);
+                        },
+                    )),
+                ),
+        };
+        Some(popover::menu_at("simulator-rail-menu", position, card.into_any_element(), self.menu.closing_since()))
+    }
 }
 
 impl Render for SimulatorSurface {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
         let body = match &self.stage {
             Stage::Choosing => self.device_list(&theme, cx),
@@ -573,23 +918,36 @@ impl Render for SimulatorSurface {
                 .child(crate::loaders::ring_spinner("simulator-start", 16.0, theme.text_muted))
                 .child(format!("Starting {}…", device.name))
                 .into_any_element(),
-            Stage::Live(..) => self.live(window, cx),
+            Stage::Live(..) => self.live(cx),
         };
+        let live = self.screen().is_some();
         div()
             .size_full()
             .flex()
             .flex_col()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event, _, cx| this.key_down(event, cx)))
+            // The tools' fields keep what is typed into them.
+            .on_key_down(cx.listener(|this, event, window, cx| {
+                if this.focus.is_focused(window) {
+                    this.key_down(event, cx)
+                }
+            }))
             .on_key_up(cx.listener(|this, event, _, _| this.key_up(event)))
-            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, window, _| {
+                if !this.focus.is_focused(window) {
+                    return;
+                }
                 // macOS keeps back the releases of keys let go under ⌘.
                 if event.modifiers.platform {
                     this.release_keys();
                 }
                 this.sync_modifiers(event.modifiers)
             }))
-            .on_action(cx.listener(|this, _: &crate::composer::Paste, _, cx| this.paste(cx)))
+            .on_action(cx.listener(|this, _: &crate::composer::Paste, window, cx| {
+                if this.focus.is_focused(window) {
+                    this.paste(cx)
+                }
+            }))
             .child(self.toolbar(&theme, cx))
             .children(self.notice.clone().map(|notice| {
                 div()
@@ -600,7 +958,52 @@ impl Render for SimulatorSurface {
                     .text_color(theme.text_muted)
                     .child(notice)
             }))
-            .child(div().flex_1().min_h_0().p(px(12.0)).child(body))
+            .child(match live {
+                false => div().flex_1().min_h_0().p(px(12.0)).child(body).into_any_element(),
+                // The tools go beside the device, or under it in a narrow pane.
+                true => {
+                    let wide = self.width > px(tools::BESIDE);
+                    let (width, this) = (self.width, cx.weak_entity());
+                    let [r, g, b] = backdrop(&theme);
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        // The scene's own, which has no transparency.
+                        .bg(gpui::Rgba { r, g, b, a: 1.0 })
+                        .flex()
+                        .when(!wide, |el| el.flex_col())
+                        .child(
+                            gpui::canvas(
+                                move |bounds, window, _| {
+                                    if bounds.size.width != width {
+                                        window.on_next_frame(move |_, cx| {
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.width = bounds.size.width;
+                                                cx.notify();
+                                            });
+                                        });
+                                    }
+                                },
+                                |_, _, _, _| (),
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .relative()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .flex()
+                                .child(div().flex_1().min_w_0().h_full().child(body))
+                                .child(self.rail(&theme, cx)),
+                        )
+                        .when(self.tools.open, |el| el.child(self.tools_panel(wide, &theme, cx)))
+                        .into_any_element()
+                }
+            })
+            .children(self.rail_menu(&theme, cx))
     }
 }
 
@@ -612,7 +1015,7 @@ fn developer_dir() -> Result<PathBuf, String> {
     device::developer_dir().ok_or_else(|| "Simulators need Xcode, which isn't installed.".into())
 }
 
-async fn start(device: &Device, cx: &gpui::AsyncApp) -> Result<Screen, String> {
+async fn start(device: &Device, cx: &gpui::AsyncApp) -> Result<(Screen, Scene), String> {
     let dir = developer_dir()?;
     let (boot_dir, udid) = (dir.clone(), device.udid.clone());
     let booted = cx.background_spawn(async move { device::boot(&boot_dir, &udid) });
@@ -629,8 +1032,19 @@ async fn start(device: &Device, cx: &gpui::AsyncApp) -> Result<Screen, String> {
     let since = Instant::now();
     while since.elapsed() < BOOT_LIMIT {
         let (dir, udid) = (dir.clone(), device.udid.clone());
-        if let Some(screen) = cx.background_spawn(async move { Screen::attach(&dir, &udid) }).await? {
-            return Ok(screen);
+        let attached = cx.background_spawn(async move {
+            let Some(mut screen) = Screen::attach(&dir, &udid)? else {
+                return Ok::<_, String>(None);
+            };
+            // Drawn once here: the first time SceneKit takes its time.
+            let mut scene = Scene::new(screen.body().clone())?;
+            if let Some(frame) = screen.frame()? {
+                scene.draw(&frame, Pose::default(), (64.0, 64.0), (64, 64), [0.0; 3], None)?;
+            }
+            Ok(Some((screen, scene)))
+        });
+        if let Some(live) = attached.await? {
+            return Ok(live);
         }
         cx.background_executor().timer(Duration::from_millis(300)).await;
     }
@@ -641,42 +1055,12 @@ fn held(modifiers: Modifiers) -> [bool; 3] {
     [modifiers.control, modifiers.shift, modifiers.alt]
 }
 
-/// `natural` centred in `bounds`, shrunk to fit but never blown up.
-fn fit(bounds: Bounds<Pixels>, natural: Size<Pixels>) -> Bounds<Pixels> {
-    let scale = (bounds.size.width / natural.width)
-        .min(bounds.size.height / natural.height)
-        .clamp(0.0, 1.0);
-    let shown = natural.map(|side| side * scale);
-    let origin = bounds.origin
-        + point((bounds.size.width - shown.width) / 2.0, (bounds.size.height - shown.height) / 2.0);
-    Bounds { origin, size: shown }
+fn view_size(area: Bounds<Pixels>) -> (f32, f32) {
+    (f32::from(area.size.width).max(1.0), f32::from(area.size.height).max(1.0))
 }
 
-/// The glass's corner radius, as a share of the short side: iPhones with a
-/// home button are square and no longer than 16:9, iPads are squarer still.
-// ponytail: one radius per family; the exact mask is in each device type's
-// profile, if a model ever looks wrong.
-fn corner_radius(pixels: Size<f32>) -> f32 {
-    let (short, long) = (pixels.width.min(pixels.height), pixels.width.max(pixels.height));
-    match long / short.max(1.0) {
-        ratio if ratio > 1.9 => 0.14,
-        ratio if ratio > 1.6 => 0.0,
-        _ => 0.022,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_picture_fits_centred_and_is_never_blown_up() {
-        let pane = Bounds { origin: point(px(10.0), px(20.0)), size: size(px(400.0), px(400.0)) };
-        let tall = fit(pane, size(px(400.0), px(800.0)));
-        assert_eq!(tall.origin, point(px(110.0), px(20.0)));
-        assert_eq!(tall.size, size(px(200.0), px(400.0)));
-        let small = fit(pane, size(px(100.0), px(200.0)));
-        assert_eq!(small.origin, point(px(160.0), px(120.0)));
-        assert_eq!(small.size, size(px(100.0), px(200.0)));
-    }
+/// What is behind the device: the pane's own color, opaque.
+fn backdrop(theme: &Theme) -> Color {
+    let color = gpui::Rgba::from(crate::theme::flatten(theme.panel_bg(), theme.surface));
+    [color.r, color.g, color.b]
 }
