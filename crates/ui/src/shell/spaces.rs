@@ -5318,7 +5318,7 @@ impl Shell {
                     if group == SIDEBAR_VIEW_WORKSPACE {
                         if key != "right" {
                             self.close_sidebar_view_menu(cx);
-                            self.open_workspace_dialog(None, cx);
+                            self.open_workspace_dialog(None, None, cx);
                         }
                     } else if group == SIDEBAR_VIEW_COMPACT || group == SIDEBAR_VIEW_DEVICES {
                         if key != "right" && !event.is_held {
@@ -5761,7 +5761,7 @@ impl Shell {
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.close_sidebar_view_menu(cx);
-                this.open_workspace_dialog(None, cx);
+                this.open_workspace_dialog(None, None, cx);
             }))
             .child("New workspace…")
             .into_any_element(),

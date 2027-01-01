@@ -97,6 +97,7 @@ mod side_chats;
 mod sidebar_pins;
 mod sleep;
 mod worktree_cleanup;
+mod workspace_dialog;
 mod workspaces;
 mod project_reorder;
 mod search_warm;

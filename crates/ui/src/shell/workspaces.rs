@@ -9,14 +9,13 @@
 //! with the workspace: the open chat stays, and opening a chat of another
 //! workspace (search, a notification) brings its workspace along.
 
+use super::workspace_dialog::{WorkspaceDialog, workspace_mark, workspace_tone};
 use super::*;
 use crate::settings::SidebarWorkspace;
 use crate::state::ProjectScope;
-use commutator_proto::{ChatIndicator, view::project_key};
+use commutator_proto::ChatIndicator;
 use gpui::{DispatchPhase, HitboxBehavior, ScrollDelta, ScrollWheelEvent, TouchPhase};
-use std::collections::HashSet;
 use std::time::Instant;
-use unicode_segmentation::UnicodeSegmentation as _;
 
 /// Past this a swipe goes to the next workspace when the fingers lift; short
 /// of it, the list springs back.
@@ -62,16 +61,6 @@ struct Beside {
     scroll: f32,
 }
 
-/// New workspace… (`id` is `None`) or Edit….
-pub(super) struct WorkspaceDialog {
-    id: Option<String>,
-    name: Entity<ComposerInput>,
-    /// The project keys checked.
-    projects: HashSet<String>,
-    focus_pending: bool,
-    _events: Subscription,
-}
-
 /// Shepherd's: a spring damped just short of no overshoot, 0 to 1 over `t`.
 fn spring(t: f32) -> f32 {
     if t >= 1.0 {
@@ -90,15 +79,6 @@ fn swipe_offset(travel: f32, width: f32, has_next: bool) -> f32 {
     let over = (travel.abs() - reach).max(0.0);
     travel.signum()
         * (travel.abs().min(reach) + (1.0 - 1.0 / (over * 0.4 / width + 1.0)) * width)
-}
-
-/// A workspace's mark: its name's first letter, or the emoji it starts with.
-fn mark(name: &str) -> String {
-    name.trim()
-        .graphemes(true)
-        .next()
-        .unwrap_or("?")
-        .to_uppercase()
 }
 
 fn scope_of(workspaces: &[SidebarWorkspace], ix: usize) -> ProjectScope {
@@ -141,7 +121,7 @@ impl Shell {
         active_ix(&self.settings)
     }
 
-    fn workspace_ix(&self, id: &str) -> Option<usize> {
+    pub(super) fn workspace_ix(&self, id: &str) -> Option<usize> {
         self.settings
             .sidebar_workspaces
             .iter()
@@ -192,7 +172,7 @@ impl Shell {
     }
 
     /// Show workspace `ix`, sliding in from its side of the bar.
-    fn show_workspace(&mut self, ix: usize, cx: &mut Context<Self>) {
+    pub(super) fn show_workspace(&mut self, ix: usize, cx: &mut Context<Self>) {
         let width = self.sidebar_content_width();
         let from = if ix > self.active_workspace_ix() { width } else { -width };
         self.land_workspace(ix, from, cx);
@@ -286,7 +266,7 @@ impl Shell {
     }
 
     /// Its projects go back to the first workspace, which can't be removed.
-    fn remove_workspace(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn remove_workspace(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(ix) = self.workspace_ix(id).filter(|ix| *ix > 0) else {
             return;
         };
@@ -567,7 +547,6 @@ impl Shell {
                     .cursor_pointer()
                     .text_size(crate::typography::ui_rems(12.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(if ix == active { theme.accent } else { theme.text_muted })
                     .when(ix != active, |el| el.hover(move |el| el.bg(hover)))
                     .tooltip(crate::settings::widgets::text_tooltip_above(
                         workspace.name.clone(),
@@ -584,7 +563,16 @@ impl Shell {
                             cx.notify();
                         }),
                     )
-                    .child(mark(&workspace.name))
+                    .child(workspace_mark(
+                        workspace.icon.as_deref(),
+                        &workspace.name,
+                        16.0,
+                        if ix == active {
+                            workspace_tone(workspace.color, theme)
+                        } else {
+                            theme.text_muted
+                        },
+                    ))
                     .when_some(waiting[ix], |el, status| {
                         el.child(
                             div()
@@ -646,101 +634,11 @@ impl Shell {
                         .cursor_pointer()
                         .hover(move |el| el.bg(hover))
                         .tooltip(crate::settings::widgets::text_tooltip_above("New workspace"))
-                        .on_click(cx.listener(|this, _, _, cx| this.open_workspace_dialog(None, cx)))
+                        .on_click(cx.listener(|this, _, _, cx| this.open_workspace_dialog(None, None, cx)))
                         .child(icon(icons::PLUS).size(px(14.0)).text_color(theme.text_muted)),
                 )
                 .into_any_element(),
         )
-    }
-
-    // ---- dialog ----
-
-    /// New workspace…, or `id`'s Edit….
-    pub(super) fn open_workspace_dialog(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        self.workspaces.menu = None;
-        let ix = id.as_deref().and_then(|id| self.workspace_ix(id));
-        let name = cx.new(|cx| ComposerInput::new("Workspace name", cx));
-        if let Some(ix) = ix {
-            let current = self.settings.sidebar_workspaces[ix].name.clone();
-            name.update(cx, |input, cx| {
-                input.set_text(current, cx);
-                input.select_all_text(cx);
-            });
-        }
-        let projects = ix
-            .filter(|ix| *ix > 0)
-            .map(|ix| {
-                let state = self.state.read(cx);
-                let held = state.in_scope(&scope_of(&self.settings.sidebar_workspaces, ix));
-                state
-                    .spaces
-                    .iter()
-                    .filter(|space| held(Some(&space.id)))
-                    .map(project_key)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let events = cx.subscribe(&name, |this: &mut Shell, _, event, cx| {
-            if matches!(event, ComposerInputEvent::Submitted) {
-                this.submit_workspace_dialog(cx);
-            }
-        });
-        self.workspaces.dialog = Some(WorkspaceDialog {
-            id,
-            name,
-            projects,
-            focus_pending: true,
-            _events: events,
-        });
-        cx.notify();
-    }
-
-    fn submit_workspace_dialog(&mut self, cx: &mut Context<Self>) {
-        let Some(dialog) = &self.workspaces.dialog else {
-            return;
-        };
-        let name = dialog.name.read(cx).text().trim().to_string();
-        if name.is_empty() {
-            return; // the field is still there to fill in
-        }
-        let ids: Vec<String> = self
-            .state
-            .read(cx)
-            .spaces
-            .iter()
-            .filter(|space| dialog.projects.contains(&project_key(space)))
-            .map(|space| space.id.clone())
-            .collect();
-        let id = dialog.id.clone();
-        self.workspaces.dialog = None;
-        let workspaces = &mut self.settings.sidebar_workspaces;
-        let ix = match &id {
-            Some(id) => workspaces.iter().position(|workspace| workspace.id == *id),
-            None => {
-                let new = |name: &str| SidebarWorkspace {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    name: name.to_owned(),
-                    spaces: Vec::new(),
-                };
-                // The first one made leaves the rest a workspace too.
-                if workspaces.is_empty() {
-                    workspaces.push(new("Main"));
-                }
-                workspaces.push(new(&name));
-                Some(workspaces.len() - 1)
-            }
-        };
-        if let Some(ix) = ix {
-            let workspace = &mut self.settings.sidebar_workspaces[ix];
-            workspace.name = name;
-            workspace.spaces.clear();
-            self.move_to_workspace(ids, ix, cx);
-            if id.is_none() {
-                self.show_workspace(ix, cx);
-            }
-        }
-        self.schedule_save(cx);
-        cx.notify();
     }
 
     /// A mark's menu and the New/Edit dialog.
@@ -767,7 +665,7 @@ impl Shell {
                     popover::menu_row(&theme, false, "workspace-menu-edit")
                         .id("workspace-menu-edit")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_workspace_dialog(Some(edit.clone()), cx)
+                            this.open_workspace_dialog(Some(edit.clone()), None, cx)
                         }))
                         .child(icon(icons::PEN).size(px(16.0)).text_color(theme.text_muted))
                         .child("Edit…"),
@@ -795,148 +693,6 @@ impl Shell {
         overlays.extend(self.render_workspace_dialog(&theme, viewport, window, cx));
         overlays
     }
-
-    fn render_workspace_dialog(
-        &mut self,
-        theme: &Theme,
-        viewport: gpui::Size<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let dialog = self.workspaces.dialog.as_mut()?;
-        if std::mem::take(&mut dialog.focus_pending) {
-            window.focus(&dialog.name.focus_handle(cx), cx);
-        }
-        let input = dialog.name.clone();
-        let checked = dialog.projects.clone();
-        let editing = dialog.id.clone();
-        let first = editing.is_some() && editing.as_deref().and_then(|id| self.workspace_ix(id)) == Some(0);
-        // (key, name, a checkout for its icon, the other workspace it's in)
-        let projects: Vec<(String, String, commutator_proto::Space, Option<String>)> = if first {
-            Vec::new()
-        } else {
-            let state = self.state.read(cx);
-            let projects = state.projects();
-            let named: Vec<_> = projects
-                .iter()
-                .map(|members| (state.representative_space(members[0]).display_name(), members[0]))
-                .collect();
-            projects
-                .iter()
-                .map(|members| {
-                    let name = state.representative_space(members[0]).display_name();
-                    let ix = self.workspace_ix_of(Some(&members[0].id), cx);
-                    let other = self
-                        .settings
-                        .sidebar_workspaces
-                        .get(ix)
-                        .filter(|other| ix > 0 && Some(&other.id) != editing.as_ref());
-                    (
-                        project_key(members[0]),
-                        match spaces::project_suffix(&named, name, members[0], state) {
-                            Some(suffix) => format!("{name} · {suffix}"),
-                            None => name.to_string(),
-                        },
-                        members[0].clone(),
-                        other.map(|other| other.name.clone()),
-                    )
-                })
-                .collect()
-        };
-        let rows: Vec<AnyElement> = projects
-            .into_iter()
-            .map(|(key, name, space, other)| {
-                let on = checked.contains(&key);
-                let id = SharedString::from(format!("workspace-project-{key}"));
-                popover::menu_row(theme, false, id.clone())
-                    .id(id)
-                    .flex_none()
-                    .role(gpui::Role::CheckBox)
-                    .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(dialog) = this.workspaces.dialog.as_mut()
-                            && !dialog.projects.remove(&key)
-                        {
-                            dialog.projects.insert(key.clone());
-                        }
-                        cx.notify();
-                    }))
-                    .child(self.render_space_icon(&space, 16.0, cx))
-                    .child(div().flex_1().min_w_0().truncate().child(name))
-                    .children(other.filter(|_| !on).map(|other| {
-                        div()
-                            .flex_none()
-                            .max_w(px(110.0))
-                            .truncate()
-                            .text_color(theme.text_faint)
-                            .child(other)
-                    }))
-                    .child(crate::settings::widgets::select_check(theme, on))
-                    .into_any_element()
-            })
-            .collect();
-        let card = popover::dialog_card(theme)
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    this.workspaces.dialog = None;
-                    cx.notify();
-                    cx.stop_propagation();
-                }
-            }))
-            .child(popover::dialog_title(
-                theme,
-                if editing.is_some() { "Edit workspace" } else { "New workspace" },
-            ))
-            .child(div().mt(px(6.0)).child(popover::dialog_body(
-                theme,
-                if first {
-                    "It holds every project that isn’t in another workspace. Start the name with an emoji to use it as the mark."
-                } else {
-                    "Pick its projects. Start the name with an emoji to use it as the mark."
-                },
-            )))
-            .child(
-                div()
-                    .mt(px(12.0))
-                    .child(popover::dialog_field(input.into_any_element())),
-            )
-            .when(!rows.is_empty(), |card| {
-                card.child(
-                    div()
-                        .id("workspace-projects")
-                        .mt(px(12.0))
-                        .max_h(px(260.0))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .children(rows),
-                )
-            })
-            .child(
-                div()
-                    .mt(px(16.0))
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(
-                        popover::btn_ghost(theme, "Cancel", "workspace-cancel")
-                            .id("workspace-cancel")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.workspaces.dialog = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        popover::btn_primary(theme, if editing.is_some() { "Save" } else { "Create" })
-                            .id("workspace-save")
-                            .on_click(cx.listener(|this, _, _, cx| this.submit_workspace_dialog(cx))),
-                    ),
-            )
-            .into_any_element();
-        Some(popover::modal("workspace-dialog", viewport, card))
-    }
 }
 
 /// A workspace to draw beside the one shown: which, where, scrolled how far.
@@ -949,6 +705,7 @@ pub(super) struct WorkspaceBeside {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use gpui::{TestAppContext, WindowHandle, point};
 
     fn workspace(id: &str, spaces: &[&str]) -> SidebarWorkspace {
@@ -956,6 +713,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             spaces: spaces.iter().map(|id| id.to_string()).collect(),
+            ..Default::default()
         }
     }
 
@@ -1137,7 +895,7 @@ mod tests {
                 shell.settings.sidebar_workspaces.clear();
                 shell.sync_project_scope(cx);
                 assert_eq!(shown(shell, cx).len(), 4);
-                shell.open_workspace_dialog(None, cx);
+                shell.open_workspace_dialog(None, None, cx);
                 let dialog = shell.workspaces.dialog.as_mut().unwrap();
                 dialog.projects.insert("repo:o/app".into());
                 let name = dialog.name.clone();
@@ -1152,10 +910,80 @@ mod tests {
                 assert_eq!(names, ["Main", "🚀 Work"]);
                 assert_eq!(shell.active_workspace_ix(), 1);
                 assert_eq!(shown(shell, cx), ["c-app"]);
-                assert_eq!(mark("🚀 Work"), "🚀");
-                assert_eq!(mark("work"), "W");
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_dialog_finds_and_ticks_projects_from_the_keyboard(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = shell(cx, dir.path());
+        let names = |shell: &Shell, cx: &App| {
+            shell.workspace_project_rows(cx).into_iter().map(|row| row.name).collect::<Vec<_>>()
+        };
+        let search = window
+            .update(cx, |shell, _, cx| {
+                shell.open_workspace_dialog(Some("web".into()), None, cx);
+                assert_eq!(names(shell, cx)[0], "site", "its own projects come first");
+                shell.open_workspace_dialog(None, Some("notes"), cx);
+                assert_eq!(names(shell, cx)[0], "notes", "the one it was opened on");
+                let dialog = shell.workspaces.dialog.as_ref().unwrap();
+                assert_eq!(dialog.projects, HashSet::from(["notes".to_string()]));
+                dialog.name.update(cx, |name, cx| name.set_text("Both", cx));
+                let search = dialog.search.clone();
+                search.update(cx, |search, cx| {
+                    search.set_text("SIT", cx);
+                    cx.emit(ComposerInputEvent::Edited);
+                });
+                assert_eq!(names(shell, cx), ["site"]);
+                search
+            })
+            .unwrap();
+        search.update(cx, |_, cx| cx.emit(ComposerInputEvent::Submitted));
+        search.update(cx, |_, cx| cx.emit(ComposerInputEvent::ModifiedSubmitted));
+        window
+            .update(cx, |shell, _, cx| {
+                assert!(shell.workspaces.dialog.is_none());
+                assert_eq!(shell.active_workspace_ix(), 3);
+                assert_eq!(shown(shell, cx).len(), 2);
+                let left = &shell.settings.sidebar_workspaces[2];
+                assert!(left.spaces.is_empty(), "a project is in one workspace");
+            })
+            .unwrap();
+    }
+
+    struct DialogHost(Entity<Shell>);
+
+    impl Render for DialogHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let viewport = window.viewport_size();
+            self.0.update(cx, |shell, cx| {
+                div().size_full().children(shell.render_workspace_overlays(viewport, window, cx))
+            })
+        }
+    }
+
+    /// Only a workspace after the first lists projects and can be removed.
+    #[gpui::test]
+    fn the_dialog_draws_for_any_workspace(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = shell(cx, dir.path()).root(cx).unwrap();
+        let (_, cx) = cx.add_window_view(|_, _| DialogHost(shell.clone()));
+        for id in [Some("main"), Some("web"), None] {
+            shell.update(cx, |shell, cx| {
+                shell.open_workspace_dialog(id.map(str::to_owned), None, cx)
+            });
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+            let focused = cx.update(|window, cx| {
+                let dialog = shell.read(cx).workspaces.dialog.as_ref().unwrap();
+                dialog.name.focus_handle(cx).is_focused(window)
+            });
+            assert!(focused, "{id:?} starts in the name");
+        }
+        shell.update(cx, |shell, _| shell.workspaces.dialog = None);
     }
 
     struct SidebarHost(Entity<Shell>);
@@ -1178,7 +1006,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let shell = shell(cx, dir.path()).root(cx).unwrap();
         let (_, cx) = cx.add_window_view(|_, _| SidebarHost(shell.clone()));
-        let mut draw = |view, travel: Option<f32>, cx: &mut gpui::VisualTestContext| {
+        let draw = |view, travel: Option<f32>, cx: &mut gpui::VisualTestContext| {
             shell.update(cx, |shell, _| {
                 shell.settings.sidebar_view = view;
                 shell.workspaces.swipe = travel.map(|travel| Swipe {

@@ -3,6 +3,7 @@
 //! dialog, and removing a linked worktree once nothing active runs in it:
 //! offered after its last active chat is deleted, and from its row's menu.
 //! Archiving never asks — an archived chat can come back.
+use super::workspace_dialog::{workspace_mark, workspace_tone};
 use super::*;
 use crate::composer::{ComposerInput, ComposerInputEvent};
 use commutator_proto::{ChangeRequestState, Chat};
@@ -692,16 +693,21 @@ impl Shell {
             // offers it.
             let here = self.workspace_ix_of(Some(&menu.space_id), cx);
             let workspaces = &self.settings.sidebar_workspaces;
-            if workspaces.len() > 1 {
-                card = card.child(popover::menu_separator());
-            }
+            card = card.child(popover::menu_separator());
             for (ix, workspace) in workspaces.iter().enumerate().filter(|(ix, _)| *ix != here) {
                 let space_id = menu.space_id.clone();
                 let id = SharedString::from(format!("row-menu-workspace-{}", workspace.id));
                 card = card.child(
                     popover::menu_row_nav(theme, false, false, id.clone())
                         .id(id)
-                        .child(icon(icons::FOLDER).size(px(14.0)).text_color(theme.text_muted))
+                        .child(
+                            div().w(px(14.0)).flex().justify_center().child(workspace_mark(
+                                workspace.icon.as_deref(),
+                                &workspace.name,
+                                14.0,
+                                workspace_tone(workspace.color, theme),
+                            )),
+                        )
                         .child(
                             div()
                                 .min_w_0()
@@ -716,6 +722,18 @@ impl Shell {
                         })),
                 );
             }
+            let space_id = menu.space_id.clone();
+            card = card.child(
+                popover::menu_row_nav(theme, false, false, "row-menu-new-workspace")
+                    .id("row-menu-new-workspace")
+                    .child(icon(icons::PLUS).size(px(14.0)).text_color(theme.text_muted))
+                    .child("Move to new workspace…")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.worktree_menu = None;
+                        this.open_workspace_dialog(None, Some(&space_id), cx);
+                    })),
+            );
             // A project row: the same confirm as the space menu's Remove….
             let space_id = menu.space_id.clone();
             card = card.child(popover::menu_separator()).child(

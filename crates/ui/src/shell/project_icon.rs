@@ -68,6 +68,14 @@ const MONOGRAM_PALETTE: [(u32, u32); 8] = [
     (0xfdba74, 0xc2410c), // orange
 ];
 
+pub(super) const TONES: usize = MONOGRAM_PALETTE.len();
+
+/// The palette's `ix`th tone (wrapping), for the theme's appearance.
+pub(super) fn tone(ix: usize, theme: &Theme) -> gpui::Hsla {
+    let (dark, light) = MONOGRAM_PALETTE[ix % TONES];
+    gpui::rgb(if theme.appearance.is_dark() { dark } else { light }).into()
+}
+
 fn monogram(name: &str, seed: &str, selected: bool, theme: &Theme) -> AnyElement {
     // FNV-1a selects a stable entry from the curated palette.
     let hash = seed.bytes().fold(2166136261u32, |hash, byte| {
@@ -80,12 +88,7 @@ fn monogram(name: &str, seed: &str, selected: bool, theme: &Theme) -> AnyElement
         .unwrap_or('?')
         .to_uppercase()
         .to_string();
-    let (dark, light) = MONOGRAM_PALETTE[hash as usize % MONOGRAM_PALETTE.len()];
-    let tone = gpui::Hsla::from(gpui::rgb(if theme.appearance.is_dark() {
-        dark
-    } else {
-        light
-    }));
+    let tone = tone(hash as usize, theme);
     let mut hover_text = tone;
     hover_text.l = if theme.appearance.is_dark() {
         (tone.l + 0.12).min(0.95)

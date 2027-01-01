@@ -1041,6 +1041,10 @@ pub enum SidebarOrganization {
 pub struct SidebarWorkspace {
     pub id: String,
     pub name: String,
+    /// Its mark (an `icons` path); the name's first letter without one.
+    pub icon: Option<String>,
+    /// An index into the project tiles' palette; the accent without one.
+    pub color: Option<u8>,
     /// Its projects, each by its checkouts' space ids. Not read on the first
     /// workspace, which holds the rest.
     pub spaces: Vec<String>,
@@ -3077,6 +3081,8 @@ mod tests {
             sidebar_workspaces: vec![SidebarWorkspace {
                 id: "w1".into(),
                 name: "Work".into(),
+                icon: Some(crate::icons::HOME.into()),
+                color: Some(2),
                 spaces: vec!["space-1".into()],
             }],
             active_workspace: Some("w1".into()),
