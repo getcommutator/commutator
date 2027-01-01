@@ -284,6 +284,8 @@ icon_assets![
     (LUCIDE_SHIELD_CHECK, "lucide-shield-check"),
     (LUCIDE_LOCK_OPEN, "lucide-lock-open"),
     (LUCIDE_BOX, "lucide-box"),
+    (LUCIDE_POWER, "lucide-power"),
+    (LUCIDE_ROTATE_LEFT, "lucide-rotate-ccw-square"),
     (LUCIDE_CAMERA, "lucide-camera"),
     (LUCIDE_TEXT_SIZE, "lucide-a-large-small"),
     (LUCIDE_SEND, "lucide-send"),

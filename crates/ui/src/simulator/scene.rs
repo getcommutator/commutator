@@ -26,6 +26,7 @@ use objc2_scene_kit::{
 use super::{
     body::{Body, FIELD_OF_VIEW, Mesh, Pose, Vec3},
     device,
+    model::Source,
 };
 
 type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
@@ -57,7 +58,7 @@ pub struct Scene {
     node: Retained<SCNNode>,
     shadow: Retained<SCNNode>,
     picture: Retained<SCNMaterial>,
-    /// The buttons, in the body's order.
+    /// The buttons, in the body's order; none on one of Apple's models.
     keys: Vec<Retained<SCNNode>>,
     screen: Option<Texture>,
     target: Option<Target>,
@@ -68,7 +69,8 @@ pub struct Scene {
 unsafe impl Send for Scene {}
 
 impl Scene {
-    pub fn new(body: Body) -> Result<Scene, String> {
+    /// The device as Apple's `model` of it, or else as its measures have it.
+    pub fn new(body: Body, model: Option<&Source>) -> Result<Scene, String> {
         let device = MTLCreateSystemDefaultDevice().ok_or("This Mac has no Metal device.")?;
         let queue = device.newCommandQueue().ok_or("Metal gave no command queue.")?;
         // SAFETY: SceneKit's own calls, on objects made here, on one thread.
@@ -82,8 +84,6 @@ impl Scene {
             let camera = SCNNode::new();
             let lens = SCNCamera::new();
             lens.setFieldOfView(FIELD_OF_VIEW.into());
-            lens.setZNear(50.0);
-            lens.setZFar(12_000.0);
             camera.setCamera(Some(&lens));
             root.addChildNode(&camera);
 
@@ -114,21 +114,26 @@ impl Scene {
             diffuse.setMaxAnisotropy(16.0);
             picture.setBlendMode(SCNBlendMode::Replace);
             diffuse.setContents(Some(&NSColor::blackColor()));
-            for (mesh, material) in [
-                (&meshes.frame, &metal),
-                (&meshes.front, &glass),
-                (&meshes.back, &matte),
-                (&meshes.bump, &matte),
-                (&meshes.picture, &picture),
-                (&meshes.sensors, &black),
+            let model = model.map(|source| source.load(&body)).transpose()?;
+            for (mesh, material, own) in [
+                (&meshes.frame, &metal, true),
+                (&meshes.front, &glass, true),
+                (&meshes.back, &matte, true),
+                (&meshes.bump, &matte, true),
+                (&meshes.picture, &picture, false),
+                (&meshes.sensors, &black, false),
             ] {
-                if mesh.triangles.is_empty() {
+                if mesh.triangles.is_empty() || own && model.is_some() {
                     continue;
                 }
                 node.addChildNode(&SCNNode::nodeWithGeometry(Some(&geometry(mesh, material))));
             }
 
-            let (lenses, radius) = body.lenses();
+            let (mut lenses, radius) = body.lenses();
+            if let Some(model) = &model {
+                node.addChildNode(model);
+                lenses.clear();
+            }
             let lens = finish([0.05, 0.06, 0.13], 0.6, 0.12);
             for at in lenses {
                 for (radius, height, material) in [
@@ -150,6 +155,8 @@ impl Scene {
             let keys = body
                 .keys
                 .iter()
+                // ponytail: a model's buttons don't move when pressed.
+                .filter(|_| model.is_none())
                 .map(|key| {
                     let [x, y, z] = key.half.map(|half| f64::from(half) * 2.0);
                     let round = x.min(y).min(z) / 2.0;
@@ -173,7 +180,12 @@ impl Scene {
             let renderer = SCNRenderer::rendererWithDevice_options(Some(&device), None);
             renderer.setScene(Some(&scene));
             renderer.setPointOfView(Some(&camera));
-            Ok(Scene { body, device, queue, renderer, camera, node, shadow, picture, keys, screen: None, target: None })
+            let mut scene =
+                Scene { body, device, queue, renderer, camera, node, shadow, picture, keys, screen: None, target: None };
+            // Drawn once here: the first time SceneKit takes its time.
+            let nothing = device::new_picture(64, 64)?;
+            scene.draw(&nothing, Pose::default(), (64.0, 64.0), (64, 64), [0.0; 3], None)?;
+            Ok(scene)
         }
     }
 
@@ -245,7 +257,15 @@ impl Scene {
         floor[1] = floor[1].map(|v| v * (sin.abs() * narrow + cos.abs() * short).min(1.0));
         // SAFETY: nodes of this scene, drawn only from this thread.
         unsafe {
-            self.camera.setPosition(SCNVector3 { x: 0.0, y: 0.0, z: self.body.camera(pose, view).into() });
+            let away = f64::from(self.body.camera(pose, view));
+            self.camera.setPosition(SCNVector3 { x: 0.0, y: 0.0, z: away });
+            if let Some(lens) = self.camera.camera() {
+                // No more depth than the body can take, turned any way: its
+                // glass and frame are a hair apart.
+                let reach = f64::from(w.hypot(h)) * 0.6;
+                lens.setZNear((away - reach).max(10.0));
+                lens.setZFar(away + reach);
+            }
             self.node.setTransform(placed(pose.axes(), [0.0; 3]));
             self.shadow.setTransform(placed(floor, [0.0, -0.02 * h.min(w * 2.0), -self.body.depth]));
             for (ix, (node, key)) in self.keys.iter().zip(&self.body.keys).enumerate() {
@@ -338,7 +358,7 @@ fn standing(home: bool) -> [Vec3; 3] {
 }
 
 /// The transform that points x, y and z along `axes`, at `at`.
-fn placed([x, y, z]: [Vec3; 3], at: Vec3) -> SCNMatrix4 {
+pub fn placed([x, y, z]: [Vec3; 3], at: Vec3) -> SCNMatrix4 {
     let [x, y, z, at] = [x, y, z, at].map(|v| v.map(f64::from));
     SCNMatrix4 {
         m11: x[0], m12: x[1], m13: x[2], m14: 0.0,

@@ -14,6 +14,8 @@ const MAX_WIDTH: f32 = 360.0;
 /// How far a [`text_tooltip_above`] chip sits over the pointer; clears a
 /// small control the pointer is anywhere inside.
 const ABOVE_GAP: f32 = 20.0;
+/// The same for [`text_tooltip_left`].
+const LEFT_GAP: f32 = 26.0;
 
 /// The tooltip chip, unfilled. Pass the popup theme (`Theme::for_popup`),
 /// whose text colors hold their contrast on glass.
@@ -40,14 +42,30 @@ pub fn frosted(card: impl IntoElement) -> AnyElement {
 /// A one-line hover note.
 pub struct TextTooltip {
     text: SharedString,
-    above: bool,
+    side: Side,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Below,
+    Above,
+    Left,
 }
 
 impl Render for TextTooltip {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let card = frosted(card(&Theme::of(cx).for_popup()).child(self.text.clone()));
-        if !self.above {
-            return card;
+        match self.side {
+            Side::Below => return card,
+            Side::Left => {
+                return div()
+                    .w(px(0.0))
+                    .flex()
+                    .justify_end()
+                    .child(div().flex_none().whitespace_nowrap().relative().right(px(LEFT_GAP)).bottom(px(14.0)).child(card))
+                    .into_any_element();
+            }
+            Side::Above => {}
         }
         // gpui hangs a tooltip below-right of the pointer. A zero-height box
         // with end-aligned content makes the chip overflow upward instead.
@@ -66,7 +84,7 @@ pub fn text_tooltip(
     text: impl Into<SharedString>,
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView + 'static {
     let text: SharedString = text.into();
-    move |_, cx| cx.new(|_| TextTooltip { text: text.clone(), above: false }).into()
+    move |_, cx| cx.new(|_| TextTooltip { text: text.clone(), side: Side::Below }).into()
 }
 
 /// Like [`text_tooltip`], shown above the pointer instead of below it, for
@@ -75,5 +93,14 @@ pub fn text_tooltip_above(
     text: impl Into<SharedString>,
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView + 'static {
     let text: SharedString = text.into();
-    move |_, cx| cx.new(|_| TextTooltip { text: text.clone(), above: true }).into()
+    move |_, cx| cx.new(|_| TextTooltip { text: text.clone(), side: Side::Above }).into()
+}
+
+/// Like [`text_tooltip`], shown to the left of the pointer, for a column of
+/// controls at the window's right edge.
+pub fn text_tooltip_left(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView + 'static {
+    let text: SharedString = text.into();
+    move |_, cx| cx.new(|_| TextTooltip { text: text.clone(), side: Side::Left }).into()
 }

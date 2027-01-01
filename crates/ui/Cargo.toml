@@ -133,7 +133,8 @@ objc2-web-kit = { version = "0.3.2", features = ["block2", "objc2-app-kit", "WKW
 core-foundation = "0.10"
 # The simulator's device in 3D (src/simulator/scene.rs).
 objc2-metal = { version = "0.3.2", features = ["objc2-io-surface"] }
-objc2-scene-kit = { version = "0.3.2", default-features = false, features = ["std", "SCNCamera", "SCNGeometry", "SCNMaterial", "SCNMaterialProperty", "SCNNode", "SCNParametricGeometry", "SCNRenderer", "SCNScene", "SCNSceneRenderer", "SCNTransaction", "SceneKitTypes", "objc2-core-foundation", "objc2-metal", "objc2-quartz-core"] }
+tempfile.workspace = true
+objc2-scene-kit = { version = "0.3.2", default-features = false, features = ["std", "SCNBoundingVolume", "SCNCamera", "SCNGeometry", "SCNMaterial", "SCNMaterialProperty", "SCNNode", "SCNParametricGeometry", "SCNRenderer", "SCNScene", "SCNSceneRenderer", "SCNSceneSource", "SCNTransaction", "SceneKitTypes", "objc2-core-foundation", "objc2-metal", "objc2-quartz-core"] }
 # The simulator's screen as GPUI draws it (src/simulator/device.rs); GPUI's own version.
 core-video = "0.5.2"
 core-graphics = { version = "0.24", features = ["elcapitan", "highsierra", "link"] }

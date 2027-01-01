@@ -392,6 +392,89 @@ impl Access {
     }
 }
 
+/// The ids of the apps that run on the device.
+pub fn running(dir: &Path, udid: &str) -> Result<Vec<String>, String> {
+    let list = spawn(dir, udid, &["launchctl", "list"])?;
+    Ok(parse_running(&list))
+}
+
+fn parse_running(list: &str) -> Vec<String> {
+    // "42582 0 UIKitApplication:com.apple.mobilesafari[7c70][rb-legacy]"
+    list.lines()
+        .filter_map(|line| line.split_once("UIKitApplication:")?.1.split_once('['))
+        .map(|(id, _)| id.to_string())
+        .collect()
+}
+
+/// What an app was told when it asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Answer {
+    /// Nothing yet: it will ask.
+    #[default]
+    None,
+    Allowed,
+    /// The place, with the app closed too.
+    Always,
+    Denied,
+}
+
+/// What an app has to ask for: `simctl privacy`'s name for it, TCC's, and ours.
+pub const PERMISSIONS: [(&str, &str, &str); 10] = [
+    // The place is locationd's business, not TCC's.
+    ("location", "", "Location"),
+    ("photos", "kTCCServicePhotos", "Photos"),
+    ("photos-add", "kTCCServicePhotosAdd", "Adding photos"),
+    ("contacts", "kTCCServiceAddressBook", "Contacts"),
+    ("calendar", "kTCCServiceCalendar", "Calendar"),
+    ("reminders", "kTCCServiceReminders", "Reminders"),
+    ("microphone", "kTCCServiceMicrophone", "Microphone"),
+    ("media-library", "kTCCServiceMediaLibrary", "Media library"),
+    ("motion", "kTCCServiceMotion", "Motion"),
+    ("siri", "kTCCServiceSiri", "Siri"),
+];
+
+pub type Answers = [Answer; PERMISSIONS.len()];
+
+/// What `app` may use, read from the device's own files: `simctl` only sets it.
+/// A file that isn't there yet has no answers.
+pub fn answers(udid: &str, app: &str) -> Answers {
+    let Some(home) = std::env::var_os("HOME") else {
+        return Answers::default();
+    };
+    let library = Path::new(&home).join("Library/Developer/CoreSimulator/Devices").join(udid).join("data/Library");
+    let told = tcc_answers(&library.join("TCC/TCC.db"), app).unwrap_or_default();
+    PERMISSIONS.map(|(_, service, _)| match service {
+        "" => place_answer(&library.join("Caches/locationd/clients.plist"), app),
+        _ => told.iter().find(|(name, _)| name == service).map(|(_, answer)| *answer).unwrap_or_default(),
+    })
+}
+
+fn tcc_answers(file: &Path, app: &str) -> rusqlite::Result<Vec<(String, Answer)>> {
+    let tcc = rusqlite::Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut rows = tcc.prepare("SELECT service, auth_value FROM access WHERE client = ?1")?;
+    rows.query_map([app], |row| {
+        // 1 is "unknown"; 3 is some of the photos.
+        let answer = match row.get::<_, i64>(1)? {
+            0 => Answer::Denied,
+            2 | 3 => Answer::Allowed,
+            _ => Answer::None,
+        };
+        Ok((row.get(0)?, answer))
+    })?
+    .collect()
+}
+
+fn place_answer(file: &Path, app: &str) -> Answer {
+    let key = format!("i{}:.Authorization", app.replace('.', "\\."));
+    let told = Command::new("/usr/bin/plutil").args(["-extract", &key, "raw", "-o", "-"]).arg(file).output();
+    match told.as_ref().map(|told| told.stdout.trim_ascii()) {
+        Ok(b"1") => Answer::Denied,
+        Ok(b"2") => Answer::Allowed,
+        Ok(b"4") => Answer::Always,
+        _ => Answer::None,
+    }
+}
+
 /// How the device looks.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Looks {
@@ -1347,6 +1430,30 @@ mod tests {
         let order: Vec<_> = devices.iter().map(|d| (d.udid.as_str(), d.runtime.as_str())).collect();
         assert_eq!(order, [("A", "iOS 18.6"), ("B", "iOS 27.2"), ("C", "iOS 27.2"), ("O", "iOS 9.3")]);
         assert!(devices[0].booted);
+    }
+
+    #[test]
+    fn running_apps_and_their_answers_are_read() {
+        let list = "PID\tStatus\tLabel\n42582\t0\tUIKitApplication:com.a.b[7c70][rb-legacy]\n-\t0\tcom.apple.x\n";
+        assert_eq!(parse_running(list), ["com.a.b"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("TCC.db");
+        let tcc = rusqlite::Connection::open(&file).unwrap();
+        tcc.execute_batch(
+            "CREATE TABLE access (service TEXT, client TEXT, auth_value INTEGER);
+             INSERT INTO access VALUES ('kTCCServicePhotos', 'com.a.b', 3), ('kTCCServiceSiri', 'com.a.b', 0),
+                                       ('kTCCServiceMotion', 'com.other', 2);",
+        )
+        .unwrap();
+        let told = tcc_answers(&file, "com.a.b").unwrap();
+        assert_eq!(told, [("kTCCServicePhotos".into(), Answer::Allowed), ("kTCCServiceSiri".into(), Answer::Denied)]);
+        assert!(tcc_answers(&dir.path().join("none.db"), "com.a.b").is_err());
+
+        let places = dir.path().join("clients.plist");
+        std::fs::write(&places, r#"{"icom.a.b:" = {Authorization = 4;};}"#).unwrap();
+        assert_eq!(place_answer(&places, "com.a.b"), Answer::Always);
+        assert_eq!(place_answer(&places, "com.a"), Answer::None);
     }
 
     #[test]

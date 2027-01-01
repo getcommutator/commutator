@@ -7,6 +7,8 @@ mod body;
 #[cfg(target_os = "macos")]
 mod device;
 #[cfg(target_os = "macos")]
+mod model;
+#[cfg(target_os = "macos")]
 mod motion;
 #[cfg(target_os = "macos")]
 mod scene;

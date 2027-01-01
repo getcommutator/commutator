@@ -23,6 +23,7 @@ use super::{
     TitleChanged,
     body::{Hit, Pose},
     device::{self, Button, Device, Phase, Screen, Turn},
+    model,
     motion::Motion,
     scene::{Color, Scene},
 };
@@ -79,12 +80,6 @@ struct Look {
     pressed: Option<usize>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum RailMenu {
-    Text,
-    More,
-}
-
 /// A finger the scroll wheel moves.
 struct ScrollTouch {
     from: (f64, f64),
@@ -109,7 +104,8 @@ pub struct SimulatorSurface {
     grip: Option<Grip>,
     /// The physical button under the pointer.
     hovered: Option<usize>,
-    menu: Popup<(RailMenu, Point<Pixels>)>,
+    /// The rail's "More", and where it opened.
+    menu: Popup<Point<Pixels>>,
     tools: tools::Tools,
     scroll: Option<ScrollTouch>,
     /// Fingers are on the trackpad; what comes after them is momentum, which
@@ -192,6 +188,7 @@ impl SimulatorSurface {
         self.motion = Motion::new(FLAT.load(Ordering::Relaxed));
         self.moved = Instant::now();
         self.menu = Popup::default();
+        self.tools.forget();
         self.stage = stage;
         cx.emit(TitleChanged);
         cx.notify();
@@ -228,6 +225,7 @@ impl SimulatorSurface {
                     let live = this.update(cx, |this, cx| {
                         this.set_stage(Stage::Live(device.clone(), screen, Box::new(scene)), cx);
                         this.load_tools(cx);
+                        this.dress(cx);
                     });
                     if live.is_err() {
                         return;
@@ -259,6 +257,37 @@ impl SimulatorSurface {
                 }
             }
         });
+    }
+
+    /// Has Apple's model of the device take the place of ours, once this Mac has
+    /// it. Without one, ours stays.
+    fn dress(&self, cx: &mut Context<Self>) {
+        let Stage::Live(device, screen, _) = &self.stage else {
+            return;
+        };
+        let Some(source) = model::of(&screen.body().kind) else {
+            return;
+        };
+        let (udid, body) = (device.udid.clone(), screen.body().clone());
+        let made = cx.background_spawn(async move {
+            if !source.here() {
+                source.fetch()?;
+            }
+            Scene::new(body, Some(source))
+        });
+        cx.spawn(async move |this, cx| {
+            let made = made.await;
+            let _ = this.update(cx, |this, cx| match (&mut this.stage, made) {
+                (Stage::Live(device, _, scene), Ok(made)) if device.udid == udid => {
+                    **scene = made;
+                    this.fresh = true;
+                    cx.notify();
+                }
+                (_, Err(error)) => tracing::warn!("Apple's model of the simulator: {error}"),
+                _ => {}
+            });
+        })
+        .detach();
     }
 
     /// The point of the view under a window position, and the view's size.
@@ -639,7 +668,7 @@ impl SimulatorSurface {
                 .child("No iOS simulators yet. Add one in Xcode, under Window → Devices and Simulators.")
                 .into_any_element();
         }
-        let rows = devices.iter().enumerate().map(|(ix, device)| {
+        let row = |ix: usize, device: &Device| {
             let chosen = device.clone();
             crate::popover::menu_row(theme, false, format!("simulator-device-{ix}"))
                 .id(("simulator-device", ix))
@@ -649,19 +678,36 @@ impl SimulatorSurface {
                     window.focus(&this.focus, cx);
                     this.open(chosen.clone(), cx);
                 }))
-                .child(icons::icon(icons::SMARTPHONE).size(px(14.0)).flex_none().text_color(theme.text_muted))
+                .py(px(8.0))
+                .child(icons::icon(icons::SMARTPHONE).size(px(15.0)).flex_none().text_color(theme.text_muted))
                 .child(div().flex_1().min_w_0().truncate().child(device.name.clone()))
-                .when(device.booted, |el| {
-                    el.child(div().flex_none().text_color(theme.success).child("Running"))
-                })
-                .child(div().flex_none().text_color(theme.text_faint).child(device.runtime.clone()))
+                .when(device.booted, |el| el.child(div().size(px(7.0)).flex_none().rounded_full().bg(theme.success)))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(crate::typography::ui_rems(12.0))
+                        .text_color(theme.text_faint)
+                        .child(device.runtime.clone()),
+                )
+        };
+        let tablet = |device: &Device| device.name.contains("iPad");
+        let groups: [(&str, &dyn Fn(&Device) -> bool); 3] = [
+            ("Running", &|device| device.booted),
+            ("iPhone", &|device| !device.booted && !tablet(device)),
+            ("iPad", &|device| !device.booted && tablet(device)),
+        ];
+        let groups = groups.into_iter().filter_map(|(name, has)| {
+            let rows: Vec<_> =
+                devices.iter().enumerate().filter(|(_, device)| has(device)).map(|(ix, device)| row(ix, device)).collect();
+            (!rows.is_empty()).then(|| {
+                div().pb(px(14.0)).flex().flex_col().child(crate::settings::widgets::section_label(theme, name).pb(px(4.0))).children(rows)
+            })
         });
         div()
             .id("simulator-devices-list")
             .size_full()
             .overflow_y_scroll()
-            .p(px(8.0))
-            .children(rows)
+            .children(groups)
             .into_any_element()
     }
 
@@ -763,10 +809,25 @@ impl SimulatorSurface {
     /// The controls beside the device.
     fn rail(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let button = |id: &'static str, label: &'static str, glyph: &'static str, on: bool| {
-            crate::files::toolbar_button(id, label)
-                .size(px(30.0))
+            div()
+                .id(id)
                 .debug_selector(move || id.into())
-                .when(on, |el| el.bg(crate::theme::wash(0.10)))
+                .role(gpui::Role::Button)
+                .aria_label(label)
+                .size(px(32.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .when(on, |el| el.bg(crate::theme::wash(0.14)))
+                .hover(|el| el.bg(crate::theme::wash(if on { 0.18 } else { 0.10 })))
+                .active(|el| el.bg(crate::theme::wash(0.20)))
+                // The device keeps the keyboard.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .tooltip(crate::tooltip::text_tooltip_left(label))
+                .tooltip_show_delay(Duration::from_millis(350))
                 .child(icons::icon(glyph).size(px(16.0)).text_color(if on { theme.text } else { theme.text_muted }))
         };
         let press = |button: Button| {
@@ -776,33 +837,28 @@ impl SimulatorSurface {
                 }
             })
         };
-        let menu = |which: RailMenu| {
-            cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                this.menu.open((which, event.position()));
-                cx.notify();
-            })
-        };
-        let line = || div().h(px(1.0)).w(px(18.0)).my(px(3.0)).bg(crate::theme::hairline(0.10));
+        let line = || div().flex_none().h(px(1.0)).w(px(16.0)).my(px(4.0)).bg(crate::theme::hairline(0.12));
         let dark = self.tools.looks.as_ref().is_some_and(|looks| looks.dark);
-        let (flat, shown) = (self.motion.flat, self.menu.as_open().map(|(menu, _)| *menu));
-        div().flex_none().h_full().flex().items_center().pr(px(8.0)).child(
+        let flat = self.motion.flat;
+        div().flex_none().h_full().py(px(8.0)).pr(px(10.0)).flex().items_center().child(
             div()
                 .id("simulator-rail")
                 .max_h_full()
                 .overflow_y_scroll()
-                .p(px(4.0))
+                .occlude()
+                .p(px(5.0))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(2.0))
-                .rounded(px(12.0))
+                .rounded(px(22.0))
                 .border_1()
-                .border_color(theme.border)
-                .bg(crate::theme::wash(0.03))
+                .border_color(crate::theme::hairline(0.08))
+                .bg(crate::theme::wash(0.05))
                 .child(button("simulator-home", "Home", icons::HOME, false).on_click(press(Button::Home)))
                 .child(button("simulator-lock", "Lock", icons::LOCK, false).on_click(press(Button::Lock)))
                 .child(
-                    button("simulator-rotate", "Rotate left", icons::RESTART, false)
+                    button("simulator-rotate", "Rotate left", icons::LUCIDE_ROTATE_LEFT, false)
                         .on_click(cx.listener(|this, _, _, cx| this.rotate(cx))),
                 )
                 .child(line())
@@ -816,8 +872,8 @@ impl SimulatorSurface {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_dark(!dark, cx))),
                 )
                 .child(
-                    button("simulator-text", "Text size", icons::LUCIDE_TEXT_SIZE, shown == Some(RailMenu::Text))
-                        .on_click(menu(RailMenu::Text)),
+                    button("simulator-shot", "Save screenshot", icons::LUCIDE_CAMERA, false)
+                        .on_click(cx.listener(|this, _, _, cx| this.save_screenshot(cx))),
                 )
                 .child(
                     button("simulator-tools", "Device tools", icons::TUNING, self.tools.open)
@@ -825,30 +881,25 @@ impl SimulatorSurface {
                 )
                 .child(line())
                 .child(
-                    button("simulator-shot", "Save screenshot", icons::LUCIDE_CAMERA, false)
-                        .on_click(cx.listener(|this, _, _, cx| this.save_screenshot(cx))),
-                )
-                .child(
-                    button("simulator-more", "More", icons::MORE_HORIZONTAL, shown == Some(RailMenu::More))
-                        .on_click(menu(RailMenu::More)),
-                )
-                .child(line())
-                .child(
-                    button("simulator-3d", "3D view", icons::LUCIDE_BOX, !flat)
-                        .on_click(cx.listener(|this, _, _, cx| this.set_flat(false, cx))),
-                )
-                .child(
-                    button("simulator-flat", "Flat view", icons::SMARTPHONE, flat)
-                        .on_click(cx.listener(|this, _, _, cx| this.set_flat(true, cx))),
+                    button("simulator-3d", if flat { "3D view" } else { "Flat view" }, icons::LUCIDE_BOX, !flat)
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_flat(!flat, cx))),
                 )
                 // Always there, so that the others keep their places.
                 .child(
-                    button("simulator-settle", "Turn back", icons::REFRESH, false)
+                    button("simulator-settle", "Turn back", icons::RESTART, false)
                         .when(self.motion.settled(), |el| el.opacity(0.35).cursor_default())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.motion.settle();
                             cx.notify();
                         })),
+                )
+                .child(
+                    button("simulator-more", "More", icons::MORE_HORIZONTAL, self.menu.is_open()).on_click(cx.listener(
+                        |this, event: &gpui::ClickEvent, _, cx| {
+                            this.menu.open(event.position());
+                            cx.notify();
+                        },
+                    )),
                 ),
         )
     }
@@ -861,46 +912,38 @@ impl SimulatorSurface {
     }
 
     fn rail_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (menu, position) = *self.menu.get()?;
+        let position = *self.menu.get()?;
         let theme = theme.for_popup();
-        let row = |id: &'static str, label: &'static str, on: bool| {
-            popover::menu_row(&theme, on, id)
+        let row = |id: &'static str, label: &'static str, glyph: &'static str, color: gpui::Hsla| {
+            popover::menu_row(&theme, false, id)
                 .id(id)
                 .debug_selector(move || id.into())
                 .role(gpui::Role::MenuItem)
                 .aria_label(label)
+                .text_color(color)
+                .child(icons::icon(glyph).size(px(14.0)).text_color(color))
                 .child(label)
         };
         let card = popover::popover_card(&theme)
-            .w(px(180.0))
+            .w(px(190.0))
             .flex()
             .flex_col()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_menu(cx)));
-        let card = match menu {
-            RailMenu::Text => {
-                let now = self.tools.looks.as_ref().map(|looks| looks.text.as_str());
-                card.children(tools::TEXT_SIZES.map(|(label, size)| {
-                    row(label, label, now == Some(size)).on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_menu(cx);
-                        this.set_text_size(size, cx);
-                    }))
-                }))
-            }
-            RailMenu::More => card
-                .child(row("simulator-copy-shot", "Copy screenshot", false).on_click(cx.listener(|this, _, _, cx| {
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_menu(cx)))
+            .child(row("simulator-copy-shot", "Copy screenshot", icons::COPY, theme.text).on_click(cx.listener(
+                |this, _, _, cx| {
                     this.close_menu(cx);
                     this.copy_screenshot(cx);
-                })))
-                .child(popover::menu_separator())
-                .child(
-                    row("simulator-shutdown", "Shut down", false).text_color(theme.danger).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.close_menu(cx);
-                            this.command(None, |dir, udid| device::simctl(dir, udid, "shutdown", &[], None).map(drop), cx);
-                        },
-                    )),
-                ),
-        };
+                },
+            )))
+            .child(popover::menu_separator())
+            .child(row("simulator-shutdown", "Shut down", icons::LUCIDE_POWER, theme.danger).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.close_menu(cx);
+                    // Whatever hangs in the device is not waited for.
+                    this.tools.forget();
+                    this.command(None, |dir, udid| device::simctl(dir, udid, "shutdown", &[], None).map(drop), cx);
+                },
+            )));
         Some(popover::menu_at("simulator-rail-menu", position, card.into_any_element(), self.menu.closing_since()))
     }
 }
@@ -1033,14 +1076,10 @@ async fn start(device: &Device, cx: &gpui::AsyncApp) -> Result<(Screen, Scene), 
     while since.elapsed() < BOOT_LIMIT {
         let (dir, udid) = (dir.clone(), device.udid.clone());
         let attached = cx.background_spawn(async move {
-            let Some(mut screen) = Screen::attach(&dir, &udid)? else {
+            let Some(screen) = Screen::attach(&dir, &udid)? else {
                 return Ok::<_, String>(None);
             };
-            // Drawn once here: the first time SceneKit takes its time.
-            let mut scene = Scene::new(screen.body().clone())?;
-            if let Some(frame) = screen.frame()? {
-                scene.draw(&frame, Pose::default(), (64.0, 64.0), (64, 64), [0.0; 3], None)?;
-            }
+            let scene = Scene::new(screen.body().clone(), None)?;
             Ok(Some((screen, scene)))
         });
         if let Some(live) = attached.await? {

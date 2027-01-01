@@ -8,6 +8,14 @@ use std::path::Path;
 
 pub type Vec3 = [f32; 3];
 
+pub fn dot(a: Vec3, b: Vec3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
 /// The camera's vertical field of view.
 pub const FIELD_OF_VIEW: f32 = 32.0;
 /// How far the glass stands out of the frame, and the picture out of the glass.
@@ -26,6 +34,8 @@ pub struct Key {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Body {
+    /// The device type's name.
+    pub kind: String,
     /// The screen's width and height.
     pub screen: (f32, f32),
     /// From the screen's edge to the body's: left, right, top, bottom.
@@ -137,6 +147,7 @@ impl Body {
             None => ([20.0; 4], 72.0),
         };
         let mut body = Body {
+            kind: name.into(),
             screen,
             bezel,
             radius,
@@ -197,7 +208,7 @@ impl Body {
     }
 
     /// The middle of the screen.
-    fn screen_center(&self) -> Vec3 {
+    pub fn screen_center(&self) -> Vec3 {
         let [left, right, top, bottom] = self.bezel;
         [(left - right) / 2.0, (bottom - top) / 2.0, self.depth / 2.0 + GLASS + PICTURE]
     }
@@ -369,7 +380,7 @@ impl Body {
         let to = [(at.0 - view.0 / 2.0) * scale, (view.1 / 2.0 - at.1) * scale, -1.0];
         let length = to.iter().map(|v| v * v).sum::<f32>().sqrt();
         let axes = pose.axes();
-        let turned = |v: Vec3| axes.map(|axis| axis[0] * v[0] + axis[1] * v[1] + axis[2] * v[2]);
+        let turned = |v: Vec3| axes.map(|axis| dot(axis, v));
         (turned([0.0, 0.0, self.distance(pose.roll, view)]), turned(to.map(|v| v / length)))
     }
 
