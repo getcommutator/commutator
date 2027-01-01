@@ -1035,6 +1035,17 @@ pub enum SidebarOrganization {
     InOneList,
 }
 
+/// A named set of projects the sidebar shows on its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SidebarWorkspace {
+    pub id: String,
+    pub name: String,
+    /// Its projects, each by its checkouts' space ids. Not read on the first
+    /// workspace, which holds the rest.
+    pub spaces: Vec<String>,
+}
+
 /// Which sidebar the window shows, picked under ⋯ → Sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -1219,6 +1230,13 @@ pub struct UiSettings {
     /// (Once spaces' sidebar order; stale ids there just match nothing.)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub space_order: Vec<String>,
+    /// The sidebar's workspaces in bar order, device-local. The first holds
+    /// every project the others don't list; fewer than two is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sidebar_workspaces: Vec<SidebarWorkspace>,
+    /// The workspace shown, by id; the first when unset or gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_workspace: Option<String>,
     /// Sidebar names the user gave worktrees (Rename…), by `device:path`.
     /// Device-local; an unnamed worktree shows its first chat's title.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -1456,6 +1474,8 @@ impl Default for UiSettings {
             sidebar_pinned_session_ids_by_profile: HashMap::new(),
             tab_order: std::collections::HashMap::new(),
             space_order: Vec::new(),
+            sidebar_workspaces: Vec::new(),
+            active_workspace: None,
             worktree_names: HashMap::new(),
             sound_enabled: true,
             sound_completion_enabled: true,
@@ -2106,6 +2126,8 @@ impl UiSettings {
             sidebar_pinned_session_ids_by_profile,
             tab_order,
             space_order,
+            sidebar_workspaces,
+            active_workspace,
             worktree_names,
             sound_enabled,
             sound_completion_enabled,
@@ -3052,6 +3074,12 @@ mod tests {
                 vec!["b".to_string(), "a".to_string()],
             )]),
             space_order: vec!["space-2".to_string(), "space-1".to_string()],
+            sidebar_workspaces: vec![SidebarWorkspace {
+                id: "w1".into(),
+                name: "Work".into(),
+                spaces: vec!["space-1".into()],
+            }],
+            active_workspace: Some("w1".into()),
             worktree_names: HashMap::from([("local:/wt/a".to_string(), "Login".to_string())]),
             sound_enabled: false,
             sound_completion_enabled: false,

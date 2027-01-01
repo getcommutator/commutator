@@ -141,6 +141,8 @@ impl Shell {
             || self.delete_space_confirm.is_some()
             || self.chat_rename.is_some()
             || self.rename_space_dialog.is_some()
+            || self.workspaces.menu.is_some()
+            || self.workspaces.dialog.is_some()
             || self.discard_working_tree.is_some()
             || self.chat_menu.get().is_some()
             || self.pull_request_pane.menu.get().is_some()
@@ -270,9 +272,13 @@ impl Shell {
                 .ok()
                 .filter(|id| state.chats.iter().any(|chat| &chat.id == id));
             wanted.or_else(|| {
-                state
-                    .overview_chats(Utc::now())
-                    .first()
+                // The workspace shown goes first.
+                let in_scope = state.in_scope(&state.project_scope);
+                let chats = state.overview_chats(Utc::now());
+                chats
+                    .iter()
+                    .find(|(_, c)| in_scope(c.space_id.as_deref()))
+                    .or(chats.first())
                     .map(|(_, c)| c.id.clone())
             })
         };
@@ -330,6 +336,7 @@ impl Shell {
                 .or_else(|| self.settings.space_filter.clone())
                 .filter(|id| state.space_row(id).is_some())
         };
+        let chosen = target.is_some();
         // The No project filter starts its chats outside any project too.
         let no_project_filter = target.is_none()
             && self.settings.space_filter.as_deref() == Some(crate::state::NO_PROJECT_FILTER);
@@ -350,6 +357,9 @@ impl Shell {
                 if let Some(device) = defaults.device {
                     s.select_device(device, cx);
                 }
+            }
+            if !chosen {
+                s.keep_canvas_in_scope(cx);
             }
         });
         // The canvas never restores a drawer: a previously opened canvas

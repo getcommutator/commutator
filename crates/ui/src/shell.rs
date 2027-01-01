@@ -97,6 +97,7 @@ mod side_chats;
 mod sidebar_pins;
 mod sleep;
 mod worktree_cleanup;
+mod workspaces;
 mod project_reorder;
 mod search_warm;
 pub(crate) mod spaces;
@@ -2315,6 +2316,9 @@ pub struct Shell {
     /// Space-row context menu (dropdown rows): (space id, window position).
     space_menu: popover::Popup<(String, Point<Pixels>)>,
     rename_space_dialog: Option<RenameSpaceDialog>,
+    /// The sidebar's workspaces: the swipe, the slide, the mark's menu
+    /// and the edit dialog.
+    workspaces: workspaces::Workspaces,
     /// Space id awaiting delete confirmation (hard delete + session cascade).
     delete_space_confirm: Option<String>,
     /// The add-space palette (device tabs + folder search), `Some`
@@ -2654,6 +2658,8 @@ impl Shell {
         let transcript_events = cx.subscribe(&transcript, Self::on_transcript_event);
         let data_dir = boot.data_dir.clone();
         let mut settings = settings::current(cx);
+        let scope = workspaces::shown_scope(&settings);
+        state.update(cx, |state, _| state.project_scope = scope);
         state.update(cx, |state, cx| {
             state.watch_clock_transitions(cx);
             state.set_change_requests_visible(settings.sidebar_show_pull_request, cx)
@@ -2842,6 +2848,7 @@ impl Shell {
             discard_working_tree_task: None,
             space_menu: popover::Popup::default(),
             rename_space_dialog: None,
+            workspaces: Default::default(),
             delete_space_confirm: None,
             add_space: None,
             project_crumb_menu: popover::Popup::default(),
@@ -3347,6 +3354,7 @@ impl Shell {
                     .update(&self.active_chat, |panels| panels.right_expanded = expanded);
             }
             self.active_chat = selected;
+            self.follow_chat_workspace(cx);
             // Route history: a chat switch is a navigation. The very first
             // selection off the untouched boot canvas REPLACES that entry —
             // commutator's `/` route redirected into the last-used chat, leaving no
@@ -9999,6 +10007,150 @@ impl Shell {
             self.sidebar_drag_pending = None;
         }
 
+        // The place a swipe goes to (or came from) first: what it leaves on
+        // Shell (row heights) is the live list's to overwrite.
+        let (list_offset, beside) = self.workspace_offset();
+        let beside = beside.map(|beside| self.render_workspace_beside(beside, theme, cx));
+        let list = self.render_sidebar_list(theme, cx);
+        let workspace_heading = self.render_workspace_heading(self.active_workspace_ix(), theme);
+
+        let primary_actions = self.render_sidebar_primary_actions(theme, cx);
+        // The space filter lives ABOVE the scroll region (fixed) so its
+        // dropdown can float without being clipped by the list's overflow.
+        let filter_row = self.render_spaces_filter(theme, cx);
+
+        // The (filtered) Sessions list scrolls inside an EdgeFade scope —
+        // a true per-glyph gradient at active overflow edges. Glass-safe
+        // (no painted overlay can fade content over see-through blur) and
+        // equivalent on opaque themes: alpha→0 reveals the surface tone
+        // underneath, same as the gradient overlays it replaced. Overflow
+        // is read at PAINT time via the scroll handle — render-time gating
+        // rode the previous frame's offset, so the last frame of a content
+        // shrink (row archived while scrolled) left a phantom fade stuck
+        // over an unscrollable list (user report).
+        let sidebar_lists = crate::edge_fade::edge_faded(
+            SIDEBAR_GLASS_FADE_BAND,
+            true,
+            true,
+            div().relative().flex_1().min_h_0().child(crate::overscroll::overscroll(
+                "sidebar-overscroll",
+                crate::overscroll::OverscrollSource::Handle(self.sidebar_scroll.clone()),
+                div()
+                    .id("sidebar-lists")
+                    .relative()
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.sidebar_scroll)
+                    .on_drag_move::<SidebarSessionDrag>(cx.listener(
+                        move |this, event: &gpui::DragMoveEvent<SidebarSessionDrag>, _, cx| {
+                            if let Some(transfer) = this.sidebar_session_transfer.as_mut() {
+                                transfer.viewport = Some(event.bounds);
+                            }
+                            if !event.bounds.contains(&event.event.position) {
+                                if let Some(transfer) = this.sidebar_session_transfer.as_mut() {
+                                    transfer.preview = None;
+                                }
+                                return;
+                            }
+                            let payload = event.drag(cx).clone();
+                            this.track_pinned_session_drag_pointer(
+                                payload,
+                                f32::from(event.event.position.y),
+                                f32::from(event.bounds.top()),
+                                f32::from(event.bounds.bottom()),
+                                cx,
+                            );
+                        },
+                    ))
+                    // Empty space and Archived are not transfer targets.
+                    .on_drop::<SidebarSessionDrag>(cx.listener(
+                        |this, _: &SidebarSessionDrag, _, cx| {
+                            this.cancel_sidebar_session_transfer(cx);
+                        },
+                    ))
+                    .px(px(Theme::SPACE_SM))
+                    .flex()
+                    .flex_col()
+                    // No "Sessions" header (user request) — the list
+                    // is the whole column; a little air stands in.
+                    .pt(px(SIDEBAR_LIST_PAD_TOP))
+                    .children(list),
+            )),
+        )
+        .fade_overflow_y(&self.sidebar_scroll);
+
+        let agents_panel = self.render_agents_panel(theme, cx);
+        let update_strip = self
+            .render_update_strip(theme, cx)
+            .or_else(|| self.render_engine_reload_strip(theme, cx));
+        // Stacked above the update strip, the banner needs its own gap; alone
+        // it leans on the user-menu block's padding like the strip does.
+        let github_star_banner = self.render_github_star_banner(update_strip.is_some(), theme, cx);
+
+        div()
+            .w(px(self.sidebar_content_width()))
+            .h_full()
+            .flex()
+            .flex_col()
+            // (No titlebar strip: the unified window titlebar spans the whole
+            // window above this column.)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.workspace_swipe_region(cx))
+                    .child(primary_actions)
+                    .child(filter_row)
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .children(beside)
+                            .child(
+                                div()
+                                    .relative()
+                                    .left(px(list_offset))
+                                    .size_full()
+                                    .flex()
+                                    .flex_col()
+                                    .children(workspace_heading)
+                                    .child(sidebar_lists),
+                            ),
+                    )
+                    .children(agents_panel),
+            )
+            // Global connection pill (durable-by-design UI truth): appears
+            // whenever the edge posture is degraded; hidden while healthy —
+            // appearing IS the signal.
+            .when_some(self.render_connection_pill(theme, cx), |el, pill| {
+                el.child(pill)
+            })
+            // "Star on GitHub" banner until dismissed (persisted), then the
+            // update strip — both above the user menu, below the lists.
+            .when_some(github_star_banner, |el, banner| el.child(banner))
+            .when_some(update_strip, |el, strip| el.child(strip))
+            .children(self.render_workspace_bar(list_offset, theme, cx))
+            .child(
+                div()
+                    .p(px(Theme::SPACE_SM))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(self.render_sidebar_footer_row(theme, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// The scrolled column's rows: the sessions, then Asleep and Archived.
+    /// Also drawn for a workspace a swipe shows beside this one
+    /// (`workspaces.preview`), then without the resort glide.
+    fn render_sidebar_list(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let preview = self.workspaces.preview;
         // Keyed rows: (stable key, estimated height, element) — the key + height
         // list drives the §1.6 resort FLIP diff below (attention-bucket
         // promotions glide; cleared rows just go).
@@ -10090,7 +10242,8 @@ impl Shell {
         if let Some((key, height, _)) = &working_section {
             order.push((key.clone(), *height));
         }
-        if self.pinned_session_drag.is_none()
+        if !preview
+            && self.pinned_session_drag.is_none()
             && self.sidebar_session_transfer.is_none()
             && self.sidebar_prev_order != order
         {
@@ -10182,7 +10335,7 @@ impl Shell {
                         )
                         .into_any_element();
                 }
-                if self.sidebar_session_transfer.is_some() {
+                if preview || self.sidebar_session_transfer.is_some() {
                     return element;
                 }
                 if let Some(dy) = self.sidebar_resort.get(&key).copied() {
@@ -10205,11 +10358,6 @@ impl Shell {
         // t3code's archived accordion, below the active list; Asleep over it.
         let asleep_section = self.render_asleep_section(theme, cx);
         let archived_section = self.render_archived_section(theme, cx);
-
-        let primary_actions = self.render_sidebar_primary_actions(theme, cx);
-        // The space filter lives ABOVE the scroll region (fixed) so its
-        // dropdown can float without being clipped by the list's overflow.
-        let filter_row = self.render_spaces_filter(theme, cx);
         let working_section = working_section.map(|(_, _, element)| element);
         let active_list = if working_section.is_some() && list_items.is_empty() {
             div().into_any_element()
@@ -10313,114 +10461,19 @@ impl Shell {
                 .into_any_element()
         };
 
-        // The (filtered) Sessions list scrolls inside an EdgeFade scope —
-        // a true per-glyph gradient at active overflow edges. Glass-safe
-        // (no painted overlay can fade content over see-through blur) and
-        // equivalent on opaque themes: alpha→0 reveals the surface tone
-        // underneath, same as the gradient overlays it replaced. Overflow
-        // is read at PAINT time via the scroll handle — render-time gating
-        // rode the previous frame's offset, so the last frame of a content
-        // shrink (row archived while scrolled) left a phantom fade stuck
-        // over an unscrollable list (user report).
-        let sidebar_lists = crate::edge_fade::edge_faded(
-            SIDEBAR_GLASS_FADE_BAND,
-            true,
-            true,
-            div().relative().flex_1().min_h_0().child(crate::overscroll::overscroll(
-                "sidebar-overscroll",
-                crate::overscroll::OverscrollSource::Handle(self.sidebar_scroll.clone()),
-                div()
-                    .id("sidebar-lists")
-                    .relative()
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.sidebar_scroll)
-                    .on_drag_move::<SidebarSessionDrag>(cx.listener(
-                        move |this, event: &gpui::DragMoveEvent<SidebarSessionDrag>, _, cx| {
-                            if let Some(transfer) = this.sidebar_session_transfer.as_mut() {
-                                transfer.viewport = Some(event.bounds);
-                            }
-                            if !event.bounds.contains(&event.event.position) {
-                                if let Some(transfer) = this.sidebar_session_transfer.as_mut() {
-                                    transfer.preview = None;
-                                }
-                                return;
-                            }
-                            let payload = event.drag(cx).clone();
-                            this.track_pinned_session_drag_pointer(
-                                payload,
-                                f32::from(event.event.position.y),
-                                f32::from(event.bounds.top()),
-                                f32::from(event.bounds.bottom()),
-                                cx,
-                            );
-                        },
-                    ))
-                    // Empty space and Archived are not transfer targets.
-                    .on_drop::<SidebarSessionDrag>(cx.listener(
-                        |this, _: &SidebarSessionDrag, _, cx| {
-                            this.cancel_sidebar_session_transfer(cx);
-                        },
-                    ))
-                    .px(px(Theme::SPACE_SM))
-                    .flex()
-                    .flex_col()
-                    // No "Sessions" header (user request) — the list
-                    // is the whole column; a little air stands in.
-                    .pt(px(SIDEBAR_LIST_PAD_TOP))
-                    // Working sits at the bottom, over Archived: the list
-                    // takes the room above it. Archived is always last.
-                    .map(|el| match working_section {
-                        Some(working) => el
-                            .child(div().flex_grow(1.0).flex_shrink_0().child(active_list))
-                            .child(div().flex_shrink_0().child(working)),
-                        None => el.child(active_list),
-                    })
-                    .children(asleep_section)
-                    .children(archived_section)
-                    .children(moving_row),
-            )),
-        )
-        .fade_overflow_y(&self.sidebar_scroll);
-
-        let agents_panel = self.render_agents_panel(theme, cx);
-        let update_strip = self
-            .render_update_strip(theme, cx)
-            .or_else(|| self.render_engine_reload_strip(theme, cx));
-        // Stacked above the update strip, the banner needs its own gap; alone
-        // it leans on the user-menu block's padding like the strip does.
-        let github_star_banner = self.render_github_star_banner(update_strip.is_some(), theme, cx);
-
-        div()
-            .w(px(self.sidebar_content_width()))
-            .h_full()
-            .flex()
-            .flex_col()
-            // (No titlebar strip: the unified window titlebar spans the whole
-            // window above this column.)
-            .child(primary_actions)
-            .child(filter_row)
-            .child(sidebar_lists)
-            .children(agents_panel)
-            // Global connection pill (durable-by-design UI truth): appears
-            // whenever the edge posture is degraded; hidden while healthy —
-            // appearing IS the signal.
-            .when_some(self.render_connection_pill(theme, cx), |el, pill| {
-                el.child(pill)
-            })
-            // "Star on GitHub" banner until dismissed (persisted), then the
-            // update strip — both above the user menu, below the lists.
-            .when_some(github_star_banner, |el, banner| el.child(banner))
-            .when_some(update_strip, |el, strip| el.child(strip))
-            .child(
-                div()
-                    .p(px(Theme::SPACE_SM))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(self.render_sidebar_footer_row(theme, cx)),
-            )
-            .into_any_element()
+        // Working sits at the bottom, over Archived: the list takes the room
+        // above it. Archived is always last.
+        let mut list = match working_section {
+            Some(working) => vec![
+                div().flex_grow(1.0).flex_shrink_0().child(active_list).into_any_element(),
+                div().flex_shrink_0().child(working).into_any_element(),
+            ],
+            None => vec![active_list],
+        };
+        list.extend(asleep_section);
+        list.extend(archived_section);
+        list.extend(moving_row);
+        list
     }
 
     /// "Star on GitHub" banner, styled like the update strip. Clicking it
@@ -11215,6 +11268,7 @@ impl Shell {
             || self.delete_space_confirm.is_some()
             || self.chat_menu.get().is_some()
             || self.space_menu.get().is_some()
+            || self.workspaces.menu.is_some()
             || self.user_menu.get().is_some()
         {
             return true;
@@ -11229,6 +11283,10 @@ impl Shell {
         }
         if self.rename_space_dialog.is_some() {
             self.rename_space_dialog = None;
+            cx.notify();
+            return true;
+        }
+        if self.workspaces.dialog.take().is_some() {
             cx.notify();
             return true;
         }
@@ -11588,6 +11646,7 @@ impl Shell {
         }
 
         overlays.extend(self.render_space_overlays(viewport, window, cx));
+        overlays.extend(self.render_workspace_overlays(viewport, window, cx));
         overlays.extend(self.render_worktree_cleanup_overlays(viewport, window, cx));
         if let Some(overlay) = self.render_command_palette(viewport, window, cx) {
             overlays.push(overlay);

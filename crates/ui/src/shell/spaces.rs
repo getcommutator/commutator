@@ -2609,6 +2609,25 @@ fn project_place_hint(path: &str) -> String {
     parts.next().filter(|part| !part.is_empty()).unwrap_or(path).to_string()
 }
 
+/// What tells a project from the others of its name: its device, or its
+/// folder's place when they share one. `None` when the name is enough.
+pub(super) fn project_suffix(
+    projects: &[(&str, &commutator_proto::Space)],
+    name: &str,
+    space: &commutator_proto::Space,
+    state: &AppState,
+) -> Option<String> {
+    let same: Vec<_> = projects.iter().filter(|(other, _)| *other == name).collect();
+    if same.len() < 2 {
+        return None;
+    }
+    Some(if same.iter().all(|(_, other)| other.device_id == space.device_id) {
+        project_place_hint(&space.path)
+    } else {
+        state.device_name(&space.device_id).unwrap_or("Unknown device").to_string()
+    })
+}
+
 #[test]
 fn project_place_hint_names_the_parent_folder() {
     assert_eq!(project_place_hint("/Users/me/work/app"), "work");
@@ -2890,13 +2909,21 @@ const SIDEBAR_VIEW_GROUPS: [(&str, std::ops::Range<usize>); 5] = [
 const SIDEBAR_VIEW_COMPACT: usize = SIDEBAR_VIEW_GROUPS.len();
 /// The Projects sidebar's Devices toggle, after Compact.
 const SIDEBAR_VIEW_DEVICES: usize = SIDEBAR_VIEW_COMPACT + 1;
+/// New workspace…, last in both.
+const SIDEBAR_VIEW_WORKSPACE: usize = SIDEBAR_VIEW_DEVICES + 1;
 
 /// Top-level view-menu items in order. Organize, Sort and Show only shape
 /// the Chats sidebar, so the Projects sidebar offers just the view switch.
 fn sidebar_view_menu_items(view: SidebarView) -> &'static [usize] {
     match view {
-        SidebarView::Projects => &[0, 4, SIDEBAR_VIEW_COMPACT, SIDEBAR_VIEW_DEVICES],
-        _ => &[0, 1, 2, 3, SIDEBAR_VIEW_COMPACT],
+        SidebarView::Projects => &[
+            0,
+            4,
+            SIDEBAR_VIEW_COMPACT,
+            SIDEBAR_VIEW_DEVICES,
+            SIDEBAR_VIEW_WORKSPACE,
+        ],
+        _ => &[0, 1, 2, 3, SIDEBAR_VIEW_COMPACT, SIDEBAR_VIEW_WORKSPACE],
     }
 }
 
@@ -4065,6 +4092,7 @@ impl Shell {
     /// sidebar's current project filter.
     pub(super) fn land_in_space(&mut self, space_id: String, cx: &mut Context<Self>) {
         self.cancel_pinned_session_drag(cx);
+        self.follow_workspace(Some(&space_id), cx);
         self.set_route(Route::Chat, cx);
         self.focus_composer(cx);
         // "All" stays as-is; an explicit project filter follows the new
@@ -4781,7 +4809,9 @@ impl Shell {
             .map(|menu| menu.search.read(cx).text().to_string())
             .unwrap_or_default();
         let state = self.state.read(cx);
+        let in_scope = state.in_scope(&state.project_scope);
         let mut projects = state.projects();
+        projects.retain(|members| in_scope(Some(&members[0].id)));
         // The Projects sidebar's order; rows drag to change it.
         let order = &self.settings.space_order;
         projects.sort_by_cached_key(|members| {
@@ -4792,8 +4822,8 @@ impl Shell {
             .map(|members| state.representative_space(members[0]).display_name().to_string())
             .collect();
         let mut rows: Vec<SpacesMenuRow> = Vec::new();
-        let no_project =
-            popover::filter_indices(&query, &["No project".to_string()]).len() == 1;
+        let no_project = in_scope(None)
+            && popover::filter_indices(&query, &["No project".to_string()]).len() == 1;
         if query.trim().is_empty() {
             rows.push(SpacesMenuRow::All);
         } else if no_project {
@@ -5285,7 +5315,12 @@ impl Shell {
                     }
                 } else {
                     let group = menu.active.unwrap_or(0);
-                    if group == SIDEBAR_VIEW_COMPACT || group == SIDEBAR_VIEW_DEVICES {
+                    if group == SIDEBAR_VIEW_WORKSPACE {
+                        if key != "right" {
+                            self.close_sidebar_view_menu(cx);
+                            self.open_workspace_dialog(None, cx);
+                        }
+                    } else if group == SIDEBAR_VIEW_COMPACT || group == SIDEBAR_VIEW_DEVICES {
                         if key != "right" && !event.is_held {
                             self.activate_sidebar_view_row(
                                 if group == SIDEBAR_VIEW_COMPACT {
@@ -5708,6 +5743,29 @@ impl Shell {
                     .into_any_element(),
             );
         }
+        groups.push(popover::menu_separator().into_any_element());
+        groups.push(
+            popover::menu_row_nav(
+                theme,
+                false,
+                active == Some(SIDEBAR_VIEW_WORKSPACE),
+                "sidebar-view-workspace",
+            )
+            .id("sidebar-view-workspace")
+            .h(px(30.0))
+            .py(px(0.0))
+            // Over it no submenu stays open, as over the toggles.
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                this.hover_sidebar_view_group(SIDEBAR_VIEW_WORKSPACE, event.position, true, cx);
+            }))
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.close_sidebar_view_menu(cx);
+                this.open_workspace_dialog(None, cx);
+            }))
+            .child("New workspace…")
+            .into_any_element(),
+        );
         popover::popover_card(theme)
             // Fixed at the minimum sidebar's content width; the menu must
             // not swell with a dragged-out sidebar (user request).
@@ -6422,6 +6480,9 @@ impl Shell {
         project_keys: &HashSet<String>,
         cx: &mut Context<Self>,
     ) {
+        if self.workspaces.preview {
+            return; // what it last read does for a swipe's neighbour
+        }
         let (spaces, local, engine) = {
             let state = self.state.read(cx);
             let spaces: Vec<commutator_proto::Space> = state
@@ -6450,7 +6511,10 @@ impl Shell {
         if fresh {
             return;
         }
-        self.sidebar_worktrees.retain(|id, _| ids.contains(id));
+        // Other workspaces' stay, for a swipe to them.
+        let known = &self.state.read(cx).spaces;
+        self.sidebar_worktrees
+            .retain(|id, _| known.iter().any(|space| space.id == *id));
         self.sidebar_worktrees_for = Some((ids, std::time::Instant::now()));
         let Some(engine) = engine else {
             return;
@@ -7131,8 +7195,9 @@ impl Shell {
             return Vec::new();
         };
         let key = self.sidebar_group_key(state, selected);
+        // The open chat's, whichever workspace the sidebar shows meanwhile.
         let mut chats: Vec<_> = state
-            .sidebar_chats(Utc::now(), self.settings.space_filter.as_deref())
+            .awake_chats(Utc::now())
             .into_iter()
             .filter(|(_, chat)| self.sidebar_group_key(state, chat) == key)
             .collect();
@@ -7361,6 +7426,7 @@ impl Shell {
     /// clear), or a synced section could not be expanded. Either way the
     /// sidebar notice says why.
     pub(super) fn reveal_sidebar_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) -> bool {
+        self.follow_workspace_of_chat(chat_id, cx);
         if self
             .asleep_sidebar_chats(Utc::now(), cx)
             .iter()
@@ -7647,7 +7713,11 @@ impl Shell {
                 .collect();
             // Every project gets its row, with chats or without (one whose
             // own folder has none still heads its worktrees).
+            let in_scope = state.in_scope(&state.project_scope);
             for space in &state.spaces {
+                if !in_scope(Some(&space.id)) {
+                    continue; // another workspace's
+                }
                 let key = commutator_proto::view::project_key(space);
                 if !regular_groups
                     .iter()
@@ -7962,21 +8032,12 @@ impl Shell {
                     Some((key, label, project_spaces.get(key)?))
                 })
                 .collect();
-            let same_name =
-                |label: &String| roots.iter().filter(|(_, l, _)| *l == label).collect::<Vec<_>>();
+            let named: Vec<_> =
+                roots.iter().map(|(_, label, space)| (label.as_str(), *space)).collect();
             roots
                 .iter()
-                .filter(|(_, label, _)| same_name(label).len() > 1)
-                .map(|(key, label, space)| {
-                    let one_device = same_name(label)
-                        .iter()
-                        .all(|(_, _, other)| other.device_id == space.device_id);
-                    let suffix = if one_device {
-                        project_place_hint(&space.path)
-                    } else {
-                        state.device_name(&space.device_id).unwrap_or("Unknown device").to_string()
-                    };
-                    ((*key).clone(), suffix)
+                .filter_map(|(key, label, space)| {
+                    Some(((*key).clone(), project_suffix(&named, label, space, state)?))
                 })
                 .collect()
         };
@@ -9796,6 +9857,9 @@ impl Shell {
                 match result {
                     Ok(_) => {
                         shell.close_add_space(cx);
+                        // A new project joins the workspace it was added in.
+                        let ix = shell.active_workspace_ix();
+                        shell.move_to_workspace(vec![submit_id.clone()], ix, cx);
                         shell.land_in_space(submit_id.clone(), cx);
                     }
                     Err(err) => {

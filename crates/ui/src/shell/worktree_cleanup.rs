@@ -688,6 +688,34 @@ impl Shell {
                     .child("Delete worktree…"),
             );
         } else {
+            // A project goes to another workspace whole, so any of its rows
+            // offers it.
+            let here = self.workspace_ix_of(Some(&menu.space_id), cx);
+            let workspaces = &self.settings.sidebar_workspaces;
+            if workspaces.len() > 1 {
+                card = card.child(popover::menu_separator());
+            }
+            for (ix, workspace) in workspaces.iter().enumerate().filter(|(ix, _)| *ix != here) {
+                let space_id = menu.space_id.clone();
+                let id = SharedString::from(format!("row-menu-workspace-{}", workspace.id));
+                card = card.child(
+                    popover::menu_row_nav(theme, false, false, id.clone())
+                        .id(id)
+                        .child(icon(icons::FOLDER).size(px(14.0)).text_color(theme.text_muted))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("Move to {}", workspace.name)),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.worktree_menu = None;
+                            let ids = this.project_space_ids(&space_id, cx);
+                            this.move_to_workspace(ids, ix, cx);
+                        })),
+                );
+            }
             // A project row: the same confirm as the space menu's Remove….
             let space_id = menu.space_id.clone();
             card = card.child(popover::menu_separator()).child(

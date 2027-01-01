@@ -574,6 +574,22 @@ pub use commutator_proto::view::{
 /// chats outside any project. Never a space id.
 pub const NO_PROJECT_FILTER: &str = "~no-project";
 
+/// The projects the sidebar's workspace holds, each by any of its checkouts'
+/// space ids.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProjectScope {
+    Only(Vec<String>),
+    /// The first workspace: whatever the others don't list, chats with no
+    /// project included.
+    Except(Vec<String>),
+}
+
+impl Default for ProjectScope {
+    fn default() -> Self {
+        Self::Except(Vec::new())
+    }
+}
+
 /// What a session row shows that ticks with the clock rather than with its
 /// content: the staleness-checked indicator and running-subagent count. A
 /// change in either must repaint even when the row itself is untouched.
@@ -727,6 +743,8 @@ pub struct AppState {
     /// [`Self::apply_spaces`] when the row vanishes; selecting a chat implies
     /// its project.
     pub selected_space: Option<String>,
+    /// What the sidebar's lists are narrowed to (`Shell::sync_project_scope`).
+    pub(crate) project_scope: ProjectScope,
     /// Deliberate "Don't work in a project" pick: while set, the canvas mints
     /// project-less sessions (cwd `~` on the picked device) and
     /// [`Self::selected_space_row`] reads as `None` — healing must NOT
@@ -917,6 +935,7 @@ impl AppState {
             sidebar_preferences: SidebarPreferencesState::default(),
             session_presentation: None,
             selected_space: None,
+            project_scope: ProjectScope::default(),
             no_project: false,
             selected_device: None,
             canvas_target: None,
@@ -2177,10 +2196,59 @@ impl AppState {
         space_filter: Option<&str>,
     ) -> Vec<(ChatIndicator, &Chat)> {
         let in_filter = self.project_filter(space_filter);
-        self.overview_chats(now)
-            .into_iter()
-            .filter(|(_, chat)| in_filter(chat) && asleep_until(chat, now).is_none())
-            .collect()
+        let mut chats = self.awake_chats(now);
+        chats.retain(|(_, chat)| in_filter(chat));
+        chats
+    }
+
+    /// [`Self::overview_chats`] less the ones asleep, in every workspace.
+    pub fn awake_chats(&self, now: DateTime<Utc>) -> Vec<(ChatIndicator, &Chat)> {
+        let mut chats = self.overview_chats(now);
+        chats.retain(|(_, chat)| asleep_until(chat, now).is_none());
+        chats
+    }
+
+    /// Whether a project, by one of its space ids (`None`: no project), is in
+    /// `scope`. Checkouts of one repository go together.
+    pub fn in_scope<'a>(&'a self, scope: &ProjectScope) -> impl Fn(Option<&str>) -> bool + use<'a> {
+        let (listed, except) = match scope {
+            ProjectScope::Only(ids) => (ids, false),
+            ProjectScope::Except(ids) => (ids, true),
+        };
+        let ids: std::collections::HashSet<String> = listed.iter().cloned().collect();
+        let keys: std::collections::HashSet<String> = ids
+            .iter()
+            .filter_map(|id| self.space_row(id))
+            .map(commutator_proto::view::project_key)
+            .collect();
+        move |space_id| {
+            let held = space_id.is_some_and(|id| {
+                ids.contains(id)
+                    || (!keys.is_empty()
+                        && self.space_row(id).is_some_and(|space| {
+                            keys.contains(&commutator_proto::view::project_key(space))
+                        }))
+            });
+            held != except
+        }
+    }
+
+    /// A new chat starts in the workspace shown: a canvas left on another
+    /// one's project moves to this one's first, if it has any.
+    pub(crate) fn keep_canvas_in_scope(&mut self, cx: &mut Context<Self>) {
+        let target = {
+            let in_scope = self.in_scope(&self.project_scope);
+            if in_scope(self.selected_space_row().map(|space| space.id.as_str())) {
+                return;
+            }
+            self.projects()
+                .into_iter()
+                .map(|members| members[0].id.clone())
+                .find(|id| in_scope(Some(id)))
+        };
+        if target.is_some() {
+            self.select_space(target, cx);
+        }
     }
 
     /// The Asleep shelf: chats put to sleep that haven't woken yet, under the
@@ -2205,6 +2273,7 @@ impl AppState {
     /// checkout's space id, and a chat in ANY checkout of that repository
     /// (clones and worktrees on every device, [`commutator_proto::view::project_key`])
     /// matches. A filter naming a space not synced here matches its own id.
+    /// Either way only the workspace's own projects ([`ProjectScope`]) pass.
     pub fn project_filter<'a>(&'a self, filter: Option<&str>) -> impl Fn(&Chat) -> bool + 'a {
         let no_project = filter == Some(NO_PROJECT_FILTER);
         let filter = filter.filter(|_| !no_project).map(|id| {
@@ -2213,7 +2282,11 @@ impl AppState {
                 self.space_row(id).map(commutator_proto::view::project_key),
             )
         });
+        let in_scope = self.in_scope(&self.project_scope);
         move |chat| {
+            if !in_scope(chat.space_id.as_deref()) {
+                return false;
+            }
             if no_project {
                 return chat.space_id.is_none();
             }
